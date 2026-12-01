@@ -203,10 +203,49 @@ def support_check(text, refs, stats=None):
     return re.sub(r"[ \t]{2,}", " ", " ".join(s for s in sents if s.strip()))
 
 
+_ATTR_LAT = re.compile(r"(?:دراسة|دراسات|نتائج|بحث|ورقة|أشار|أشارت|أكد|أكدت|أظهر|أظهرت|وجد|وجدت|بين|بينت|study by|according to)\s+(?:الباحث\w*\s+)?([A-Z][A-Za-z'’\-]{2,}(?:\s+et\s+al\.?)?)")
+
+
+def foreign_check(text, refs, stats=None):
+    """Delete sentences that attribute something to a researcher/study that is NOT in the verified reference list
+    (plain-word mentions the parenthetical citation checker cannot see). Regex for Latin names, model-judged for the rest. Never raises."""
+    stats = stats if stats is not None else {}
+    lock = stats.setdefault("_lock", threading.Lock())
+    allowed = set()
+    for r in refs:
+        allowed |= _surnames(r)
+    sents = re.split(r"(?<=[.؟!])\s+", text)
+    kill = set()
+    for si, snt in enumerate(sents):
+        for m in _ATTR_LAT.finditer(snt):
+            nm = _norm(m.group(1).split()[0])
+            if not any(a and (a in nm or nm in a) for a in allowed):
+                kill.add(si)
+    try:
+        if len(text) > 200:
+            lst = "; ".join(sorted({(r["authors"][0][1] if r.get("authors") else "") + " " + str(r.get("year")) for r in refs})) or "(none)"
+            got = llm.ask("Allowed studies (verified reference list): " + lst + "\nList every OTHER researcher name or specific named study/report that the TEXT attributes a finding or claim to "
+                          "(not generic words like 'الدراسة' or 'الباحثون'). Copy each name exactly as written in the text. Return ONLY JSON: {\"names\":[\"...\"]}\nTEXT:\n" + text[:6000],
+                          json_mode=True, temperature=0.0, timeout=40)
+            for nm in got.get("names", []) or []:
+                nm = str(nm).strip()
+                if len(nm) < 3: continue
+                if any(a and a in _norm(nm) for a in allowed): continue
+                for si, snt in enumerate(sents):
+                    if nm in snt: kill.add(si)
+    except Exception:
+        with lock: stats["foreign_unchecked"] = stats.get("foreign_unchecked", 0) + 1
+    if not kill: return text
+    with lock: stats["foreign_removed"] = stats.get("foreign_removed", 0) + len(kill)
+    keep = [snt for i, snt in enumerate(sents) if i not in kill]
+    return re.sub(r"[ \t]{2,}", " ", " ".join(x for x in keep if x.strip())) or text
+
+
 def process(text, refs, lang="ar", stats=None):
     """Full per-part pipeline used on every generated part."""
     t = enforce_text(text, refs, lang, stats)
-    return support_check(t, refs, stats)
+    t = support_check(t, refs, stats)
+    return foreign_check(t, refs, stats)
 
 
 def final_report(parts, refs, listed):
