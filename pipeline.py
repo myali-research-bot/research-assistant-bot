@@ -38,7 +38,7 @@ def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="a
         ab = integrity.abstract_of(r)[:450]
         note = (f"Abstract (the ONLY facts you may attribute to this study; paraphrase in your own words, never copy phrases): {ab}" if ab
                 else "No abstract available: cite only for general topical relevance, attribute NO specific finding or number to it")
-        return f"- {r['authors'][0][1]} ({r['year']}): {r['title']}. {note}"
+        return f"- {r['authors'][0][1][:1].upper() + r['authors'][0][1][1:]} ({r['year']}): {r['title']}. {note}"
     cites = "\n".join(_cl(r) for r in ref_list[:12]) if ref_list else "(none: write this part without any citation)"
     if lang == "en":
         p = (f"Write the {kind} of a research paper titled \"{title}\" (topic: {topic}), about {words} words.\n"
