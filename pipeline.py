@@ -50,6 +50,19 @@ def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="a
          f"\nالأجزاء الأخرى في البحث: {', '.join(prev_heads)}. افصل الفقرات بسطر فارغ. بدون عناوين فرعية. ابدأ بالنص مباشرة: لا تكتب العنوان نفسه ولا كلمة 'المبحث' ولا أي ترقيم في بداية النص أو داخله." + (f" اكتب {paras} فقرات بالضبط، كل فقرة حوالي {words // paras} كلمة، ولا تزد." if paras else ""))
     return llm.ask(p, SYS_AR, temperature=0.7).replace("*", "").replace("#", "").strip()
 def pad_words(pages): return int(pages * 230)  # ~230 words/page at 14pt, 1.5 spacing, A4
+def keep_relevant(topic, cands):
+    """Drop sources whose subject is not the research topic (a DOI-valid paper can still be off-topic). Model-judged; never raises.
+    Keeps at least 4 sources (or all if fewer) so a strict judge cannot starve the paper."""
+    if len(cands) <= 4: return cands
+    try:
+        lines = "\n".join(f"{i}. {c['title']} | {(c.get('abstract') or '')[:220]}" for i, c in enumerate(cands))
+        r = llm.ask(f"موضوع البحث: {topic}\nفيما يلي مصادر مرشحة. اختر أرقام المصادر التي يتناول موضوعها الرئيسي نفس موضوع البحث أو جزءاً مباشراً منه (متغيراته الأساسية)، واستبعد ما يتناول موضوعاً مختلفاً حتى لو تشابهت بعض الكلمات.\n{lines}\n"
+                    'أعد JSON فقط: {"keep": [أرقام]}', json_mode=True, temperature=0.1, timeout=40)
+        idx = [int(i) for i in (r.get("keep") or []) if isinstance(i, (int, float)) and 0 <= int(i) < len(cands)]
+        kept = [cands[i] for i in dict.fromkeys(idx)]
+        return kept if len(kept) >= 4 else cands
+    except Exception:
+        return cands
 def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None):
     cache = {} if cache is None else cache
     cnt = {"d": 0, "t": 0}
@@ -75,7 +88,8 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         seen, out = set(), []
         for r in ar + en:
             if r["doi"] not in seen: seen.add(r["doi"]); out.append(r)
-        return out[:want + max(3, want // 3)]
+        out = out[:want + max(3, want // 3)]
+        return keep_relevant(topic, out)
     found = memo("refs", get_refs)
     cap = 6 if pages <= 6 else (12 if pages <= 12 else max(12, pages))
     ordered = refs.sort_refs(found)
