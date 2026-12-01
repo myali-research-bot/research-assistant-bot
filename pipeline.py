@@ -210,11 +210,14 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             rs = ref_start(); fullw = max([lines(k) for k in range(3, max(4, rs))] or [200]); lastw = lines(rs - 1) if rs > 3 else 0
             body_now = rs - 1; body_want = pages - (n - rs + 1)
             def grow_all(need):
-                per = max(30, int(need * 0.92 / len(secs)))
+                nonlocal secs
+                src = [(h, t) for h, t in secs]
+                per = max(30, int(need * 0.92 / len(src)))
                 def grow(j, per=per):
-                    ex_t = wp(K_GROW, pl["title"], topic + " - " + secs[j][0], per, sub.get(secs[j][0], []), heads, 1, lang).strip()
-                    ps = secs[j][1].split("\n\n"); ps[-1] = ps[-1] + " " + ex_t; return (secs[j][0], "\n\n".join(ps))
-                with ThreadPoolExecutor(3) as ex2: secs = list(ex2.map(grow, range(len(secs))))
+                    h, t = src[j]
+                    ex_t = wp(K_GROW, pl["title"], topic + " - " + h, per, sub.get(h, []), heads, 1, lang).strip()
+                    ps = t.split("\n\n"); ps[-1] = ps[-1] + " " + ex_t; return (h, "\n\n".join(ps))
+                with ThreadPoolExecutor(3) as ex2: secs = list(ex2.map(grow, range(len(src))))
                 return secs
             if body_now > body_want:       # too long: cut the overflow
                 spill = (body_now - body_want - 1) * fullw + lastw
@@ -237,6 +240,18 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             else: trim_units(60)
             pdf, n = render()
         except Exception: break
+    try:   # final guard: growth/trim text never re-entered citation checks, so re-check the assembled text
+        def _guard(t):
+            out = []
+            for p in t.split("\n\n"):
+                p2, _cs = integrity.check_citations(p, ordered_live)
+                out.append(p2)
+            return "\n\n".join(x for x in out if x.strip())
+        intro = _guard(intro); secs = [(h, _guard(t)) for h, t in secs]; concl = _guard(concl)
+        drop_refs(len(ordered_live))          # trimming may have orphaned a reference: list only what is cited
+        pdf, n = render()
+    except Exception:
+        import traceback; traceback.print_exc()
     try:
         rep_i = integrity.final_report([intro] + [t for _, t in secs] + [concl], ordered_live, ordered_live)
         rep_i.update({k: v for k, v in stats.items() if k != "_lock"})
