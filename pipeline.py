@@ -56,7 +56,7 @@ def keep_relevant(topic, cands):
     if len(cands) <= 6: return cands
     try:
         lines = "\n".join(f"{i}. {c['title']} | {(c.get('abstract') or '')[:220]}" for i, c in enumerate(cands))
-        r = llm.ask(f"موضوع البحث: {topic}\nفيما يلي مصادر مرشحة. اختر أرقام المصادر التي يتناول موضوعها الرئيسي نفس موضوع البحث أو جزءاً مباشراً منه (متغيراته الأساسية)، واستبعد ما يتناول موضوعاً مختلفاً حتى لو تشابهت بعض الكلمات.\n{lines}\n"
+        r = llm.ask(f"موضوع البحث: {topic}\nفيما يلي مصادر مرشحة. اختر أرقام المصادر التي يتناول موضوعها الرئيسي نفس موضوع البحث أو جزءاً مباشراً منه (متغيراته الأساسية)، واستبعد ما يتناول موضوعاً مختلفاً حتى لو تشابهت بعض الكلمات. استبعد أيضاً من يذكر متغيرات الموضوع عرضاً بينما تركيزه الرئيسي ظاهرة أو تقنية أو فئة مختلفة (مثال: دراسة عن ChatGPT تذكر وسائل التواصل عرضاً لا تصلح لبحث عن وسائل التواصل).\n{lines}\n"
                     'أعد JSON فقط: {"keep": [أرقام]}', json_mode=True, temperature=0.1, timeout=40)
         idx = [int(i) for i in (r.get("keep") or []) if isinstance(i, (int, float)) and 0 <= int(i) < len(cands)]
         kept = [cands[i] for i in dict.fromkeys(idx)]
@@ -154,6 +154,9 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         return True
     drop_refs(len(ordered_live))      # the reference list holds only works actually cited in the text
     def render():
+        def clean(t): return re.sub(r"[ \t]{2,}", " ", t).strip()
+        nonlocal intro, secs, concl
+        intro = clean(intro); secs = [(h, clean(t)) for h, t in secs]; concl = clean(concl)
         docgen.build_docx(path, meta, intro, secs, concl, fmt, logo=meta.get("logo"), lang=lang)
         pdf = docgen.to_pdf(path); return pdf, docgen.pdf_pages(pdf)
     def trim_last_sentence(t):
@@ -206,16 +209,21 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             progress(f"أضبط عدد الصفحات وأجهّز الملف النهائي (محاولة {it + 1}: الحالي {n} والمطلوب {pages})...")
             rs = ref_start(); fullw = max([lines(k) for k in range(3, max(4, rs))] or [200]); lastw = lines(rs - 1) if rs > 3 else 0
             body_now = rs - 1; body_want = pages - (n - rs + 1)
-            if body_now > body_want:       # too long: cut the overflow
-                spill = (body_now - body_want - 1) * fullw + lastw
-                trim_units(spill * 1.1 + 10)
-            elif body_now < body_want:     # too short: add what is missing (slightly under, then fine-tune)
-                need = (body_want - body_now) * fullw - lastw
+            def grow_all(need):
                 per = max(30, int(need * 0.92 / len(secs)))
                 def grow(j, per=per):
                     ex_t = wp(K_GROW, pl["title"], topic + " - " + secs[j][0], per, sub.get(secs[j][0], []), heads, 1, lang).strip()
                     ps = secs[j][1].split("\n\n"); ps[-1] = ps[-1] + " " + ex_t; return (secs[j][0], "\n\n".join(ps))
                 with ThreadPoolExecutor(3) as ex2: secs = list(ex2.map(grow, range(len(secs))))
+                return secs
+            if body_now > body_want:       # too long: cut the overflow
+                spill = (body_now - body_want - 1) * fullw + lastw
+                trim_units(spill * 1.1 + 10)
+            elif body_now < body_want:     # too short: add what is missing (overshoot ~30%: the model underwrites, and trimming back is deterministic)
+                need = ((body_want - body_now) * fullw - lastw) * 1.3
+                secs = grow_all(need)
+            elif rs > 3 and lastw < 0.55 * fullw:  # right page count but the last body page is half-empty: fill it
+                secs = grow_all(int((fullw - lastw) * 0.85))
             else:                          # body right but refs page count differs: drop uncited refs to fit
                 if len(fmt) > 6: drop_refs(min(3, len(fmt) - 6))
             pdf, n = render()
