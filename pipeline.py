@@ -113,7 +113,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     n_ar = sum(1 for r in ordered if r["ar"]); n_en = len(ordered) - n_ar
     pl["title"] = re.split(r"[:：]", pl["title"])[0].strip() or pl["title"]
     heads = pl["sections"]
-    refs_pages = max(1, -(-len(ordered) // 6))
+    refs_pages = max(1, -(-len(ordered) // 9))   # refs render at 1.15 spacing: ~9 entries per page
     avail = max(1.0, pages - 2 - refs_pages)             # pages left for topics + conclusion
     concl_w = int(230 * 0.45); intro_w = 300
     body_pages = max(0.6, avail - 0.45 - 0.12 * len(heads))
@@ -292,12 +292,16 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         drop_refs(len(ordered_live))          # trimming may have orphaned a reference: list only what is cited
         if len(fmt) < 5:   # sources floor: re-cite dropped verified refs in the conclusion instead of going under 5
             back = [r for r in ordered if r not in ordered_live][: 5 - len(fmt)]
-            if back:
+            for _try in range(2):
+                if not back: break
                 add = wp(K_WEAVE, pl["title"], topic, 60 * len(back), back, heads, 1, lang).strip()
-                if add:
-                    ps = concl.split("\n\n"); ps[-1] += " " + add; concl = "\n\n".join(ps)
-                    ordered_live = refs.sort_refs(ordered_live + back)
+                if not add: break
+                ps = concl.split("\n\n"); ps[-1] += " " + add; concl = "\n\n".join(ps)
+                got = [r for i, r in enumerate(back) if i in integrity.used_indices(add, back)]
+                if got:
+                    ordered_live = refs.sort_refs(ordered_live + got)
                     fmt = [refs.fmt_apa(r) for r in ordered_live]
+                back = [r for r in back if r not in got]   # a ref the weaver could not cite stays dropped: the list holds only cited works
         pdf, n = render()
     except Exception:
         import traceback; traceback.print_exc()
