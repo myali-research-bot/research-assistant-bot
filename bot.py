@@ -35,6 +35,92 @@ def logo_for(uni):
                 except Exception: return None
             return None
 OTHER = {"trans": ("🌐 ترجمة", "ترجمة"), "rewrite": ("✍️ إعادة صياغة", "إعادة صياغة"), "format": ("🧾 تنسيق ملف", "تنسيق"), "transcribe": ("🎙 تفريغ صوت أو صورة", "تفريغ"), "sim": ("🔍 فحص التشابه", "فحص التشابه")}
+TL_LANGS = {"en": "English", "ar": "عربي", "fr": "Français", "de": "Deutsch", "es": "Español", "tr": "Türkçe"}
+RW_MODES = [("paraphrase", "🔄 صياغة مختلفة"), ("formal", "🎓 رسمي أكاديمي"), ("simplify", "💡 تبسيط"), ("shorten", "✂️ اختصار"), ("expand", "➕ توسيع")]
+RW_LABELS = dict(RW_MODES)
+PREFS = {}
+def prefs_load():
+    if PREFS or not store.ON: return
+    try:
+        t, _s = store._get("prefs.json")
+        if t: PREFS.update(json.loads(t))
+    except Exception: pass
+def pref_get(cid, k, default=None):
+    prefs_load(); return PREFS.get(str(cid), {}).get(k, default)
+def pref_set(cid, k, v):
+    prefs_load(); PREFS.setdefault(str(cid), {})[k] = v
+    if store.ON:
+        try: store.put("prefs.json", PREFS)
+        except Exception: pass
+def _split_msg(t, lim=3900):
+    out, cur = [], ""
+    for p in t.split("\n"):
+        if len(cur) + len(p) + 1 > lim:
+            if cur: out.append(cur)
+            cur = p
+            while len(cur) > lim: out.append(cur[:lim]); cur = cur[lim:]
+        else: cur = (cur + "\n" + p) if cur else p
+    if cur: out.append(cur)
+    return out
+def _mostly_ar(s):
+    import re as _re
+    letters = [c for c in s if c.isalpha()]
+    return bool(letters) and sum(1 for c in letters if _re.match(r"[\u0600-\u06FF]", c)) / len(letters) >= 0.4
+def text_docx(text, path):
+    from docx import Document
+    d = Document()
+    for para in text.split("\n"): d.add_paragraph(para)
+    d.save(path); return path
+def format_docx(src, out):
+    """Deterministic academic formatting of a .docx. Returns number of paragraphs adjusted."""
+    from docx import Document
+    from docx.shared import Pt, Cm
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    import re as _re
+    d = Document(src)
+    def _cs(run, size_pt, bold=None):
+        run.font.name = "Times New Roman"
+        if bold is not None: run.font.bold = bold
+        run.font.size = Pt(size_pt)
+        rPr = run._element.get_or_add_rPr()
+        rf = rPr.find(qn("w:rFonts"))
+        if rf is None:
+            rf = rPr.makeelement(qn("w:rFonts"), {}); rPr.append(rf)
+        rf.set(qn("w:cs"), "Simplified Arabic")
+        szCs = rPr.find(qn("w:szCs"))
+        if szCs is None:
+            szCs = rPr.makeelement(qn("w:szCs"), {}); rPr.append(szCs)
+        szCs.set(qn("w:val"), str(int(size_pt * 2)))
+    def _bidi(p):
+        pPr = p._p.get_or_add_pPr()
+        if pPr.find(qn("w:bidi")) is None: pPr.append(pPr.makeelement(qn("w:bidi"), {}))
+    paras = [p for p in d.paragraphs]
+    first_done = False; n = 0
+    for i, p in enumerate(paras):
+        t = p.text.strip()
+        if not t: continue
+        ar = _mostly_ar(t)
+        is_head = (len(t) <= 70 and not t.endswith((".", "\u060c", "\u061b", ":"))
+                   and (p.style.name.startswith("Heading") or any(r.font.bold for r in p.runs)))
+        is_title = not first_done
+        first_done = True
+        pf = p.paragraph_format
+        pf.line_spacing = 1.5
+        if is_title:
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            for r in p.runs: _cs(r, 16, bold=True)
+        elif is_head:
+            p.alignment = WD_ALIGN_PARAGRAPH.RIGHT if ar else WD_ALIGN_PARAGRAPH.LEFT
+            pf.space_before = Pt(10); pf.space_after = Pt(6)
+            for r in p.runs: _cs(r, 15, bold=True)
+        else:
+            p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            pf.first_line_indent = Cm(0.75); pf.space_after = Pt(6)
+            for r in p.runs: _cs(r, 14 if ar else 12)
+        if ar: _bidi(p)
+        n += 1
+    d.save(out); return n
 def kb(rows): return json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in r] for r in rows]}, ensure_ascii=False)
 
 def ask(cid, text, rows):
@@ -172,6 +258,68 @@ def do_similarity(cid, msg, text):
     else: return send(cid, "ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل).")
     wd = tempfile.mkdtemp()
     run_feature(cid, "فحص التشابه", lambda prog: modA_similarity.check_similarity(src, wd, prog))
+def _transcript_of(msg, text):
+    media = media_of(msg)
+    if media:
+        try:
+            j = pipeline.classify("", media)
+            return (j.get("text") or j.get("topic") or "").strip()
+        except Exception: return ""
+    return (text or "").strip()
+def do_translate(cid, msg, text):
+    lang = pref_get(cid, "trans_lang", "English")
+    src = _transcript_of(msg, text)
+    if not src: return send(cid, "ابعتلي النص اللي عايز تترجمه (أو صوت أو صورة).")
+    active[cid] = {"last": "بترجم"}
+    try:
+        out = llm.ask(f"Translate the text inside <text> into {lang}. Reply with the translation only: no explanations, no notes, no introductions, no advice. Names and proper nouns: transliterate them the standard natural way, never explain them. Short phrase in, one line out.\n<text>\n{src}\n</text>")
+        out = (out or "").strip()
+        if not out: raise llm.LLMError("empty translation")
+        if len(out) > 3500:
+            path = os.path.join(tempfile.mkdtemp(), "translation.docx"); text_docx(out, path)
+            sendfile(cid, path, "الترجمة")
+        else:
+            for chunk in _split_msg(out): send(cid, chunk)
+    except llm.LLMError: send(cid, "خدمة الذكاء الاصطناعي مشغولة دلوقتي، جرّب تاني بعد دقيقة.")
+    except Exception: traceback.print_exc(); send(cid, "حصل خطأ، جرّب تاني.")
+    finally: active.pop(cid, None)
+def do_rewrite(cid, msg, text, mode):
+    import modA_similarity
+    src = _transcript_of(msg, text)
+    if not src: return send(cid, "ابعتلي النص اللي عايز إعادة صياغته.")
+    def fn(prog):
+        out = modA_similarity.rewrite(src, mode, "ar" if _mostly_ar(src) else "en", prog)
+        if not (out or "").strip(): raise llm.LLMError("empty rewrite")
+        res = {"text": out, "files": [], "notes": "; ".join(getattr(modA_similarity, "LAST_NOTES", []) or [])}
+        if len(out) > 3500:
+            path = os.path.join(tempfile.mkdtemp(), "rewritten.docx"); text_docx(out, path)
+            res["files"] = [{"path": path, "caption": "النص بعد إعادة الصياغة"}]
+            res["text"] = "النص طويل فجهزتهولك في ملف Word."
+        return res
+    run_feature(cid, "إعادة صياغة (" + RW_LABELS.get(mode, mode) + ")", fn)
+def _format_fn(path, out, prog):
+    prog("بنسق الملف…")
+    n = format_docx(path, out)
+    prog("@w 1/1")
+    return {"files": [{"path": out, "caption": "الملف بعد التنسيق"}],
+            "text": f"✅ خلص التنسيق الأكاديمي ({n} فقرة). لو عايز خط أو حجم مختلف قولي.", "notes": ""}
+def do_format(cid, msg):
+    path, mime = get_file(msg)
+    if not path or not (path.lower().endswith(".docx") or "wordprocessingml" in (mime or "")):
+        return send(cid, "ابعتلي ملف Word (صيغة docx) عشان أنسقه.")
+    out = os.path.join(tempfile.mkdtemp(), "formatted.docx")
+    run_feature(cid, "تنسيق ملف", lambda prog: _format_fn(path, out, prog))
+def do_transcribe(cid, msg):
+    media = media_of(msg)
+    if not media: return send(cid, "ابعتلي رسالة صوتية أو صورة فيها نص.")
+    active[cid] = {"last": "بفرّغ"}
+    try:
+        j = pipeline.classify("", media)
+        t = (j.get("text") or "").strip()
+        if not t: return send(cid, "مقدرتش أطلع نص واضح من الملف، جرّب تسجيل أو صورة أوضح.")
+        for chunk in _split_msg(t): send(cid, chunk)
+    except Exception: traceback.print_exc(); send(cid, "حصل خطأ أثناء التفريغ، جرّب تاني.")
+    finally: active.pop(cid, None)
 def step(cid):
     """Ask the next missing piece with buttons, or start the job."""
     st = state[cid]; job = st["job"]
@@ -218,6 +366,16 @@ def on_callback(cq):
     if k == "m":
         if v == "help": send(cid, "اختار نوع الشغل من القائمة وبعدها الأزرار. تقدر برضه تكتب طلبك عادي: «اكتب بحث 8 صفحات عن ...»."); return menu(cid)
         return menu(cid)
+    if k == "tl":
+        if v == "change":
+            rows = [[("🇬🇧 English", "tl:en"), ("🇪🇬 عربي", "tl:ar")], [("🇫🇷 Français", "tl:fr"), ("🇩🇪 Deutsch", "tl:de")], [("🇪🇸 Español", "tl:es"), ("🇹🇷 Türkçe", "tl:tr")]]
+            return ask(cid, "ترجم إلى أي لغة؟", rows)
+        pref_set(cid, "trans_lang", TL_LANGS.get(v, v))
+        state[cid] = {"await": "other:trans", "job": {}}
+        return send(cid, f"تمام، هترجم إلى {TL_LANGS.get(v, v)} وده هيفضل اختيارك. ابعت النص (أو صوت أو صورة).")
+    if k == "rw":
+        state[cid] = {"await": "other:rewrite", "job": {}, "rw_mode": v}
+        return send(cid, f"تمام: {RW_LABELS.get(v, v)}. ابعت النص اللي عايز إعادة صياغته.")
     st = state.setdefault(cid, {"job": {}})
     if k == "t": state[cid] = {"job": {"type": v}}
     elif k == "p": st["job"]["pages"] = v
@@ -228,8 +386,20 @@ def on_callback(cq):
     elif k == "x": st["await"] = v; return send(cid, {"pages": "اكتب عدد الصفحات (رقم):", "field": "اكتب التخصص:", "uni": "اكتب اسم الجامعة:", "fac": "اكتب اسم الكلية:"}[v])
     elif k == "go": st["confirmed"] = True
     elif k == "o":
+        if v == "trans":
+            lang = pref_get(cid, "trans_lang")
+            if not lang:
+                rows = [[("🇬🇧 English", "tl:en"), ("🇪🇬 عربي", "tl:ar")], [("🇫🇷 Français", "tl:fr"), ("🇩🇪 Deutsch", "tl:de")], [("🇪🇸 Español", "tl:es"), ("🇹🇷 Türkçe", "tl:tr")]]
+                return ask(cid, "ترجم إلى أي لغة؟ (هتتحفظ ومش هسألك تاني)", rows)
+            state[cid] = {"await": "other:trans", "job": {}}
+            return ask(cid, f"🌐 الترجمة إلى {lang}. ابعت النص أو الصوت أو الصورة.", [[("🔁 تغيير اللغة", "tl:change")]])
+        if v == "rewrite":
+            rows = [[(RW_MODES[0][1], "rw:paraphrase"), (RW_MODES[1][1], "rw:formal")], [(RW_MODES[2][1], "rw:simplify"), (RW_MODES[3][1], "rw:shorten")], [(RW_MODES[4][1], "rw:expand")]]
+            return ask(cid, "اختار نوع إعادة الصياغة:", rows)
         state[cid] = {"await": "other:" + v, "job": {}}
         if v == "sim": return send(cid, "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.")
+        if v == "format": return send(cid, "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.")
+        if v == "transcribe": return send(cid, "🎙 تفريغ: ابعتلي رسالة صوتية أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق.")
         return send(cid, f"{OTHER[v][0]}: ابعتلي النص أو الصوت أو الصورة (ممكن مع تعليمات في الكابشن).")
     if cid in state: step(cid)
 def handle(msg):
@@ -250,16 +420,19 @@ def handle(msg):
     st = state.get(cid)
     try:
         aw = st.get("await") if st else None
+        media = media_of(msg)
         if aw == "other:sim":
             state.pop(cid, None); return threading.Thread(target=do_similarity, args=(cid, msg, text), daemon=True).start()
-        media = media_of(msg)
+        if aw == "other:trans":
+            state.pop(cid, None); return threading.Thread(target=do_translate, args=(cid, msg, text), daemon=True).start()
+        if aw == "other:rewrite":
+            st2 = state.pop(cid, {}); return threading.Thread(target=do_rewrite, args=(cid, msg, text, st2.get("rw_mode", "paraphrase")), daemon=True).start()
+        if aw == "other:format":
+            state.pop(cid, None); return threading.Thread(target=do_format, args=(cid, msg), daemon=True).start()
+        if aw == "other:transcribe":
+            state.pop(cid, None); return threading.Thread(target=do_transcribe, args=(cid, msg), daemon=True).start()
         if aw and aw.startswith("other:"):
-            kind = OTHER[aw.split(":", 1)[1]][1]; state.pop(cid, None)
-            job = pipeline.classify(text, media) if media else {}
-            body = job.get("text") or job.get("topic") or text
-            send(cid, "⏳ شغال...")
-            out = pipeline.llm.ask(f"نفّذ الطلب التالي ({kind}). التعليمات والنص: {body}", pipeline.SYS_AR)
-            send(cid, out); return ask(cid, "تحب حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
+            state.pop(cid, None); return menu(cid)
         if st and aw in ("uni", "fac") and text:
             st["job"]["university" if aw == "uni" else "faculty"] = text; st["await"] = None; return step(cid)
         if st and aw in ("pages", "field", "topic") and (text or media):
