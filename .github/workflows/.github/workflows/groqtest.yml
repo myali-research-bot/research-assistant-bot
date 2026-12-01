@@ -1,0 +1,24 @@
+name: groqtest
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install -r requirements.txt
+      - name: Run Groq real-key test
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: python -u t_groq_real.py
+      - name: Publish output to test-output-groq branch
+        if: always()
+        run: |
+          mkdir -p /tmp/pub; cp -r testout_groq/* /tmp/pub/ 2>/dev/null || true
+          cd /tmp/pub; git init -q; git config user.name test; git config user.email test@example.com
+          git add -A; git commit -qm "groq test output"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/test-output-groq
