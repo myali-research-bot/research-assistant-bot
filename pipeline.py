@@ -82,7 +82,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         pdf, n = render()
     for it in range(8):
         if n == pages: break
-        progress(f"أضبط عدد الصفحات ({n} -> {pages})...")
+        progress(f"أضبط عدد الصفحات وأجهّز الملف النهائي (محاولة {it + 1}: الحالي {n} والمطلوب {pages})...")
         d = pages - n
         if d > 0:
             per = max(40, int(d * 215 / len(secs)))
