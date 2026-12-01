@@ -90,12 +90,21 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             if r["doi"] not in seen: seen.add(r["doi"]); out.append(r)
         out = out[:want + max(3, want // 3)]
         out = keep_relevant(topic, out)
+        print(f"[refs] pool after relevance filter: {len(out)}", flush=True)
         if len(out) < 5:   # thin pool: broaden with the raw topic and title, then judge relevance again
             try:
                 for r in refs.find_references([topic, pl["title"]], 8):
                     if r["doi"] not in seen: seen.add(r["doi"]); out.append(r)
                 out = keep_relevant(topic, out)
             except Exception: pass
+        if len(out) < 5:   # last resort: one angle per section heading plus the field name
+            try:
+                qs = [topic + " - " + h for h in pl.get("sections", [])[:3]] + [field]
+                for r in refs.find_references(qs, 8):
+                    if r["doi"] not in seen: seen.add(r["doi"]); out.append(r)
+                out = keep_relevant(topic, out)
+            except Exception: pass
+        print(f"[refs] final pool: {len(out)}", flush=True)
         return out
     found = memo("refs", get_refs)
     cap = 6 if pages <= 6 else (12 if pages <= 12 else max(12, pages))
@@ -229,7 +238,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
                 _, i = max(cand); ps = secs[i][1].split("\n\n"); left -= len(ps[-1].split())
                 secs[i] = (secs[i][0], "\n\n".join(ps[:-1]))
     prev = None
-    for it in range(5):
+    for it in range(7):
         rs0 = ref_start(); under = False
         if rs0 > 3:
             fw0 = max([lines(k) for k in range(3, max(4, rs0))] or [200])
