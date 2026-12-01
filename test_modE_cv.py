@@ -103,6 +103,23 @@ check(s2.data.get("phone") and "email" not in s2.data and s2.next_question()["ke
 
 # grounding
 check(E.grounded("BSc Accounting 2020-2024", "BSc Accounting, Cairo University, 2020-2024"), "grounded accepts real facts")
+
+# fact-guard: colloquial->fusha rewrites accepted, inventions/drops rejected
+_exp = "اشتغلت سنة تدريب في مكتب محاسبة في الزقازيق وكنت بعمل قيود اليومية وبساعد في الضرايب"
+check(E._polish_ok("experience", [{"title": "متدرب محاسبة", "org": "مكتب محاسبة", "years": "سنة واحدة",
+      "bullets": ["تدريب لمدة عام في مكتب محاسبة بالزقازيق على إعداد قيود اليومية والمساعدة في إقرارات الضرائب"]}], _exp, _exp),
+      "guard accepts fusha rewrite of colloquial experience")
+check(not E._polish_ok("experience", [{"title": "متدرب", "org": "", "years": "2023", "bullets": ["تدريب عامين"]}], _exp, _exp),
+      "guard rejects invented year")
+check(not E._polish_ok("experience", [{"title": "مدير مالي", "org": "مكتب محاسبة", "years": "", "bullets": []}], _exp, _exp),
+      "guard rejects invented job title")
+check(not E._polish_ok("experience", [{"title": "متدرب", "org": "", "years": "", "bullets": ["عملت في مكان كويس"]}], _exp, _exp),
+      "guard rejects dropped facts")
+_sks = "اكسل كويس جدا وبعرف اشتغل على الاكسس وشوية ورد، وبحب الشغل في تيم"
+check(E._polish_ok("skills", ["إجادة برامج اكسل واكسس وورد", "العمل ضمن فريق"], _sks, _sks), "guard accepts reworded skills keeping the tools")
+check(not E._polish_ok("skills", ["إجادة برامج المحاسبة"], _sks, _sks), "guard rejects skills that drop the tools")
+check(E._polish_ok("name", "محمد علي أحمد", "محمد علي احمد", ""), "guard accepts hamza fix in name")
+check(not E._polish_ok("name", "محمد علي أحمد السيد", "محمد علي احمد", ""), "guard rejects appended name part")
 check(not E.grounded("Grew revenue 300%", "intern at Nile"), "grounded rejects invented number")
 
 # make_all Arabic, English with stub
