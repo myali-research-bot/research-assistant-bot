@@ -31,10 +31,28 @@ def menu(cid):
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["thesis"], "t:thesis")],
         [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [(OTHER["format"][0], "o:format"), (OTHER["transcribe"][0], "o:transcribe")], [("ℹ️ مساعدة", "m:help")]])
 active = {}
+def status_text(a, t0, est):
+    el = int(time.time() - t0); p = a.get("pct", 3)
+    # blend: time-based creep inside a stage so the bar keeps moving, capped below the next stage
+    p = min(p + min(12, el // 10), 95) if p < 88 else p
+    left = max(10, int(est * (100 - p) / 100)); bar = "▓" * (p // 10) + "░" * (10 - p // 10)
+    return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | المتبقي تقريباً {left // 60} د {left % 60} ث"
 def run_job(cid, job):
     try:
+        pages = int(job["pages"]); est = 100 + pages * 18   # rough total seconds, refined as stages finish
+        t0 = time.time(); a = active[cid]; a.update(pct=3, stop=False)
+        r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, est)); mid = (r.get("result") or {}).get("message_id")
+        def beat():
+            while not a["stop"]:
+                time.sleep(15)
+                if a["stop"] or not mid: break
+                tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, est))
+        threading.Thread(target=beat, daemon=True).start()
         def prog(m):
-            active[cid]["last"] = m; send(cid, "⏳ " + m)
+            a["last"] = m
+            for key, p in (("الخطة", 10), ("المراجع", 25), ("أكتب", 45), ("أضبط", 88)):
+                if key in m: a["pct"] = max(a["pct"], p)
+            if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, est))
         res = None
         for attempt in range(3):
             try:
@@ -52,6 +70,7 @@ def run_job(cid, job):
     except Exception:
         traceback.print_exc(); send(cid, "حصل خطأ غير متوقع بعد 3 محاولات. جرّب تاني من القائمة، ولو اتكرر قولي.")
     finally:
+        if cid in active: active[cid]["stop"] = True
         active.pop(cid, None)
 def step(cid):
     """Ask the next missing piece with buttons, or start the job."""
@@ -71,7 +90,7 @@ def step(cid):
         return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}",
                    [[("✅ ابدأ", "go:1"), ("❌ إلغاء", "m:menu")]])
     state.pop(cid, None); active[cid] = {"last": "بدأت"}
-    send(cid, "تمام، بدأت. هبلغك بالتقدم.")
+    send(cid, f"تمام، بدأت. الوقت المتوقع حوالي {(100 + int(job['pages']) * 18) // 60 + 1} دقيقة، وهتشوف شريط التقدم هنا.")
     threading.Thread(target=run_job, args=(cid, job), daemon=True).start()
 def media_of(msg):
     if msg.get("voice") or msg.get("audio"):
