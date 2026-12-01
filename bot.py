@@ -151,7 +151,8 @@ HELP_TEXT = {
   "• عرض تقديمي (PowerPoint): من نص أو ملف أو صورة. أسئلة استذكار: اختيار من متعدد وصح وخطأ مع الإجابات.\n"
   "• CV: سيرة ذاتية Word و PDF، مع خطاب تقديم لو حبيت، بالعربي أو الإنجليزي.\n"
   "• تفريغ صوت أو صورة: ابعت تسجيل أو صورة فيها نص.\n"
-  "• سجل أعمالي: آخر 15 عمل اتنفذوا."),
+  "• سجل أعمالي: آخر 15 عمل اتنفذوا.\n"
+  "• الإبلاغ عن مشكلة: زر 🐞 في القائمة. اكتب اللي حصل وهيوصلك رد أول ما تتصلح."),
  "htips": ("💡 نصايح لطلب أحسن نتيجة:\n\n"
   "1. حدد الموضوع بوضوح: «أثر النوم على التحصيل لدى طلاب الجامعة» أحسن من «النوم».\n"
   "2. اكتب التخصص صح (علم نفس تربوي، إدارة أعمال...) عشان المراجع تطلع من مجاله.\n"
@@ -178,7 +179,8 @@ def menu(cid):
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["master"], "t:master")], [(TYPES["phd"], "t:phd")],
         [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
         [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
-        [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل CV", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")]])
+        [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل CV", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")],
+        [("🐞 الإبلاغ عن مشكلة", "m:report")]])
 active = {}
 QUEUE = {}
 QLOCK = threading.Lock()
@@ -190,6 +192,54 @@ def _queue_save(cid):
         if items: store.put(f"queue/{cid}.json", {"cid": cid, "items": items})
         else: store.delete(f"queue/{cid}.json")
     except Exception: traceback.print_exc()
+HEAVY_FNS = {"job"}          # research/master/phd builds: the expensive jobs
+HEAVY_MAX = 1                # one heavy build at a time, first come first served across users
+HEAVY_ACT = [0]
+ULIM_USER_DAY = 3            # research jobs per user per day
+GLIM_DAY = 40                # research jobs across all users per day
+
+
+def register_user(msg):
+    """Remember every user; tell the owner once when someone new starts the bot. Never raises."""
+    try:
+        if not store.ON: return
+        cid = msg["chat"]["id"]; fr = msg.get("from") or {}
+        users, _s = store._get("users.json"); users = users if isinstance(users, dict) else {}
+        if str(cid) in users: return
+        nm = ((fr.get("first_name") or "") + (" " + fr["last_name"] if fr.get("last_name") else "")).strip()
+        users[str(cid)] = {"name": nm, "username": fr.get("username") or "", "ts": time.time()}
+        store.put("users.json", users)
+        if cid != OWNER:
+            un = (" @" + users[str(cid)]["username"]) if users[str(cid)]["username"] else ""
+            send(OWNER, f"👤 مستخدم جديد بدأ البوت: {nm or 'بدون اسم'}{un}\nإجمالي المستخدمين: {len(users)}")
+    except Exception: traceback.print_exc()
+
+
+def usage_ok(cid):
+    """Daily caps on research jobs (owner exempt): per user and global. True, or 'user'/'global' when capped."""
+    if cid == OWNER or not store.ON: return True
+    try:
+        day = time.strftime("%Y-%m-%d")
+        u, _s = store._get("usage.json"); u = u if isinstance(u, dict) else {}
+        if u.get("day") != day: u = {"day": day, "users": {}, "total": 0}
+        if int(u.get("total", 0)) >= GLIM_DAY: return "global"
+        if int((u.get("users") or {}).get(str(cid), 0)) >= ULIM_USER_DAY: return "user"
+        u.setdefault("users", {})[str(cid)] = int(u["users"].get(str(cid), 0)) + 1
+        u["total"] = int(u.get("total", 0)) + 1
+        store.put("usage.json", u)
+        return True
+    except Exception: return True
+
+
+def _oldest_head_heavy():
+    """The oldest heavy job at the head of any user's queue (only heads are startable), or None. Caller holds QLOCK."""
+    best = None
+    for c, q in QUEUE.items():
+        if q and q[0]["fn"] in HEAVY_FNS and (best is None or q[0].get("ts", 0) < best.get("ts", 0)):
+            best = q[0]
+    return best
+
+
 def _start_item(cid, item):
     threading.Thread(target=_exec_item, args=(cid, item), daemon=True).start()
 def _exec_item(cid, item):
@@ -199,12 +249,26 @@ def _exec_item(cid, item):
         traceback.print_exc(); active.pop(cid, None)
         send(cid, "حصلت مشكلة في بدء الطلب ده" + (" من الطابور" if item.get("qid") else "") + ". لو كان فيه ملف مرفوع، ابعته تاني من فضلك.")
         _pump_queue(cid)
+    finally:
+        if item["fn"] in HEAVY_FNS:
+            with QLOCK: HEAVY_ACT[0] = max(0, HEAVY_ACT[0] - 1)
+            _pump_all()
+
+
+def _pump_all():
+    """Give every queued user a chance to start: light jobs freely, the oldest heavy job when the heavy slot is free."""
+    for c in list(QUEUE):
+        try: _pump_queue(c)
+        except Exception: traceback.print_exc()
 def _pump_queue(cid):
     """Start the next queued request when the chat goes idle; each result is sent when done."""
     with QLOCK:
         if cid in active: return
         q = QUEUE.get(cid) or []
         if not q: return
+        if q[0]["fn"] in HEAVY_FNS:
+            if HEAVY_ACT[0] >= HEAVY_MAX or _oldest_head_heavy() is not q[0]: return   # wait for the global heavy slot, first come first served
+            HEAVY_ACT[0] += 1
         item = q.pop(0)
         if q: QUEUE[cid] = q
         else: QUEUE.pop(cid, None)
@@ -214,9 +278,19 @@ def _pump_queue(cid):
     _start_item(cid, item)
 def start_or_queue(cid, fn_name, spec, label):
     """Run the request now if the chat is idle; otherwise enqueue it (persisted) with a position notice and a cancel button."""
+    if fn_name in HEAVY_FNS:
+        cap = usage_ok(cid)
+        if cap == "user":
+            send(cid, f"وصلت للحد الأقصى من الأبحاث النهارده ({ULIM_USER_DAY}). هتقدر تطلب بحث جديد بكرة إن شاء الله، وباقي الخدمات (ترجمة، تلخيص، تفريغ...) شغالة عادي.")
+            return True
+        if cap == "global":
+            send(cid, "الخدمة وصلت لطاقتها النهارده. جرّب تاني بكرة إن شاء الله، وباقي الخدمات شغالة عادي.")
+            return True
     with QLOCK:
-        if cid not in active:
+        heavy_free = fn_name not in HEAVY_FNS or (HEAVY_ACT[0] < HEAVY_MAX and _oldest_head_heavy() is None)
+        if cid not in active and heavy_free:
             active[cid] = {}   # atomic check+reserve
+            if fn_name in HEAVY_FNS: HEAVY_ACT[0] += 1
             queued = False
         else:
             q = QUEUE.setdefault(cid, [])
@@ -348,7 +422,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         except Exception: traceback.print_exc()
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).\n" + integrity_note(res.get("integrity") or {}))
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
-        _record_job(job, res["title"], res["pages"])
+        _record_job(cid, job, res["title"], res["pages"])
         if not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
     except llm.LLMError:
         send(cid, "⏸️ التجهيز وقف مؤقتاً لظرف خارجي عنّا. اللي اتكتب لحد دلوقتي محفوظ، ومش هيتمسح. جرّب تاني بعد 30 دقيقة من القائمة وهيكمّل من آخر نقطة وصلتلها بشكل أسرع.")
@@ -557,9 +631,9 @@ def _jobstore():
             if t: open(JOBS_PATH, "w", encoding="utf-8").write(t)
         except Exception: pass
     return modD.JobStore(JOBS_PATH, str(OWNER))
-def _record_job(job, title, pages):
+def _record_job(cid, job, title, pages):
     try:
-        jid = _jobstore().add({"kind": job.get("type", "research"), "title": title, "topic": job.get("topic", ""),
+        jid = _jobstore().add({"cid": str(cid), "kind": job.get("type", "research"), "title": title, "topic": job.get("topic", ""),
                                "pages": pages, "ts": time.strftime("%Y-%m-%d %H:%M"), "id": f"{int(time.time())}-{os.getpid():x}"})
         if store.ON:
             store.put("jobs.json", open(JOBS_PATH, encoding="utf-8").read())
@@ -568,7 +642,7 @@ def _record_job(job, title, pages):
 def do_history(cid):
     try:
         import modD_cite_history_grammar as modD
-        txt = modD.history_text(_jobstore(), 15)
+        txt = modD.history_text(_jobstore(), 15, cid=cid)
     except Exception: traceback.print_exc(); txt = ""
     send(cid, txt or "لسه مفيش أعمال مسجلة.")
 def step(cid):
@@ -614,7 +688,6 @@ def busy(cid):
     send(cid, "الشغل شغال دلوقتي، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
 def on_callback(cq):
     cid = cq["message"]["chat"]["id"]; data = cq.get("data", "")
-    if cq["from"]["id"] != OWNER: return
     tg("answerCallbackQuery", callback_query_id=cq["id"])
     EDIT[cid] = cq["message"]["message_id"]
     k, _, v = data.partition(":")
@@ -638,6 +711,9 @@ def on_callback(cq):
         rows = [[(f"❌ إلغاء رقم {i + 1}", f"qcx:{it['qid']}")] for i, it in enumerate(q)]
         return ask(cid, "📋 الطابور الحالي:\n" + "\n".join(f"{i + 1}. {it['label']}" for i, it in enumerate(q)), rows)
     if k == "m":
+        if v == "report":
+            state[cid] = {"await": "report", "job": {}}
+            return send(cid, "🐞 اكتب المشكلة اللي واجهتك: إيه اللي كنت بتعمله وإيه اللي حصل غلط. هيوصل للمشرف وهبعتلك هنا أول ما تتصلح.")
         if v == "help": return help_menu(cid)
         if v in HELP_TEXT:
             send(cid, HELP_TEXT[v]); return ask(cid, "تحب تشوف حاجة تانية؟", HELP_ROWS)
@@ -749,9 +825,10 @@ def on_callback(cq):
     if cid in state: step(cid)
 def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
-    if uid != OWNER: return  # locked to owner
+    register_user(msg)
     text = (msg.get("text") or msg.get("caption") or "").strip()
     if text.startswith("/health"):
+        if uid != OWNER: return menu(cid)   # admin-only
         send(cid, "⏳ فحص الخدمات...")
         h = llm.health(); lines = [f"{m}: {'✅' if c == 200 else '❌'} {c} ({t}s)" for m, (c, t) in h.items()]
         for name, url in (("OpenAlex", "https://api.openalex.org/works?per-page=1"), ("Crossref", "https://api.crossref.org/works?rows=1")):
@@ -771,6 +848,12 @@ def handle(msg):
     try:
         aw = st.get("await") if st else None
         media = media_of(msg)
+        if aw == "report":
+            state.pop(cid, None)
+            if not text: return send(cid, "اكتب المشكلة نص من فضلك (مثال: ضغطت زر كذا وطلعلي خطأ).")
+            n = report_open(cid, text)
+            if n: return send(cid, f"✅ وصل بلاغك (رقم {n}). هبعتلك هنا أول ما المشكلة تتصلح.")
+            return send(cid, "مقدرتش أسجل البلاغ دلوقتي، جرّب تاني بعد شوية من فضلك.")
         if aw == "other:sim":
             state.pop(cid, None); return start_or_queue(cid, "similarity", {"msg": msg, "text": text}, "🔍 فحص التشابه")
         if aw == "other:trans":
@@ -864,7 +947,76 @@ def _git(*a):
 LAST_CHK = [0.0]; LAST_ACT = [time.time()]
 HEAD0 = _git("rev-parse", "HEAD")
 
-# ---------------------------------------------------------------- update notices (owner-only bot): quick restart + full runner handover
+# ---------------------------------------------------------------- update notices: quick restart + full runner handover (every active user hears it)
+def _notice_targets():
+    """Everyone with work in flight, plus the owner: they are the ones a restart touches."""
+    return sorted({OWNER} | set(active) | set(QUEUE))
+
+
+def _notice_cids(set_=None, clear=False):
+    """Persist who was told about an update so the boot message reaches the same people after the restart."""
+    try:
+        if not store.ON: return [OWNER] if set_ is None else None
+        if clear:
+            store.delete("handover_cids.json"); return None
+        if set_ is not None:
+            store.put("handover_cids.json", [int(c) for c in set_]); return None
+        cids, _s = store._get("handover_cids.json")
+        return [int(c) for c in cids] if isinstance(cids, list) and cids else [OWNER]
+    except Exception: return [OWNER]
+
+
+def _broadcast(cids, text):
+    for c in cids:
+        try: send(c, text)
+        except Exception: pass
+
+
+# ---------------------------------------------------------------- user problem reports -> GitHub issues -> fixed notice
+def _gh_h():
+    return {"Authorization": "Bearer " + os.environ.get("GH_TOKEN", ""), "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+
+
+def report_open(cid, text):
+    """File a user problem report as a GitHub issue (label user-report) and remember who reported it. Returns the issue number or None."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not repo or not os.environ.get("GH_TOKEN", "").strip(): return None
+    try:
+        st = state.get(cid) or {}
+        ctx = st.get("await") or (active.get(cid) or {}).get("last") or "القائمة"
+        body = f"**User:** {cid}\n**Screen/step:** {ctx}\n**Time:** {time.strftime('%Y-%m-%d %H:%M UTC')}\n\n**Report:**\n{text[:3500]}"
+        r = requests.post(f"https://api.github.com/repos/{repo}/issues", headers=_gh_h(), timeout=30,
+                          json={"title": "بلاغ مستخدم: " + text[:60], "body": body, "labels": ["user-report"]})
+        if r.status_code not in (200, 201): return None
+        num = r.json()["number"]
+        if store.ON:
+            recs, _s = store._get("reports.json"); recs = recs if isinstance(recs, dict) else {}
+            recs[str(num)] = {"cid": cid, "text": text[:120], "told": False}
+            store.put("reports.json", recs)
+        return num
+    except Exception:
+        traceback.print_exc(); return None
+
+
+def report_watch():
+    """Tell a reporter once their report's issue got closed. Called from the main loop. Never raises."""
+    try:
+        repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+        if not repo or not os.environ.get("GH_TOKEN", "").strip() or not store.ON: return
+        recs, _s = store._get("reports.json")
+        if not isinstance(recs, dict) or not any(not v.get("told") for v in recs.values()): return
+        r = requests.get(f"https://api.github.com/repos/{repo}/issues?state=open&labels=user-report&per_page=100", headers=_gh_h(), timeout=30)
+        if r.status_code != 200: return
+        open_nums = {str(i["number"]) for i in r.json()}
+        changed = False
+        for num, rec in recs.items():
+            if not rec.get("told") and num not in open_nums:
+                try: send(rec["cid"], "✅ المشكلة اللي بلغت عنها اتصلحت: " + (rec.get("text") or "")[:80] + "\nجرّب تاني، ولو لسه فيه حاجة ابعت بلاغ جديد من القائمة.")
+                except Exception: pass
+                rec["told"] = True; changed = True
+        if changed: store.put("reports.json", recs)
+    except Exception: traceback.print_exc()
+
 def _remote_file(name):
     _git("fetch", "-q", "origin", "main"); return _git("show", "FETCH_HEAD:" + name)
 def _local_file(name):
@@ -887,7 +1039,8 @@ def handover_check():
     need, have = _local_file("RESTART_RUN"), os.environ.get("RUN_VER", "").strip()
     if not need or need == have or not store.ON or _flag() == "full": return
     eta = _local_file("RESTART_ETA") or "8"
-    send(OWNER, f"⚙️ فيه تحديث كامل للنظام هيتركّب دلوقتي. هياخد حوالي {eta} دقايق والبوت هيكون واقف فيهم، وهبعتلك رسالة أول ما أرجع.")
+    cids = _notice_targets(); _notice_cids(set_=cids)
+    _broadcast(cids, f"⚙️ فيه تحديث كامل للنظام هيتركّب دلوقتي. هياخد حوالي {eta} دقايق والبوت هيكون واقف فيهم، وهبعتلك رسالة أول ما أرجع.")
     _flag_set("full"); print("HANDOVER_ANNOUNCED", flush=True)
     tok, rid, repo = os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("GITHUB_REPOSITORY", "")
     if tok and rid and repo:
@@ -904,7 +1057,9 @@ def back_notice():
     f = _flag()
     if not f: return False
     if f == "full" and _local_file("RESTART_RUN") != os.environ.get("RUN_VER", "").strip(): return True   # still the old run, swap not done yet
-    send(OWNER, "✅ التحديث خلص والبوت رجع يشتغل. تقدر تكمل عادي، وأي طلب كان واقف ابعته تاني من الأول."); _flag_clear(); return True
+    cids = _notice_cids()
+    _broadcast(cids, "✅ التحديث خلص والبوت رجع يشتغل. تقدر تكمل عادي، وأي طلب كان واقف ابعته تاني من الأول.")
+    _flag_clear(); _notice_cids(clear=True); return True
 def _b_cv_build(cid, spec):
     import modE_cv
     s = modE_cv.Session(spec.get("lang", "ar"))
@@ -944,7 +1099,7 @@ def main():
         tg("setWebhook", url=f"{base}/hook/{SECRET}", secret_token=SECRET, drop_pending_updates="false")
         HTTPServer(("0.0.0.0", port), H).serve_forever(); return
     threading.Thread(target=lambda: HTTPServer(("0.0.0.0", port), H).serve_forever(), daemon=True).start()
-    tg("deleteWebhook"); off = 0
+    tg("deleteWebhook"); off = 0; LAST_RW = [0]
     try:   # boot notice, throttled to once per 30 min via the store
         _noted = back_notice()
         _bt, _ = store._get("boot.txt") if store.ON else (None, None)
@@ -960,11 +1115,16 @@ def main():
                 try: handover_check()
                 except Exception: traceback.print_exc()
             if rem and rem != HEAD0 and not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
-                try:   # owner heads-up only for a deliberate release (NOTICE file = "on" on main), never for every dev commit
+                try:   # heads-up only for a deliberate release (NOTICE file = "on" on main), never for every dev commit
                     if store.ON and _remote_file("NOTICE").strip() == "on" and _remote_file("RESTART_RUN").strip() == os.environ.get("RUN_VER", "").strip():
-                        send(OWNER, "🔄 فيه تحديث جديد هيتركّب دلوقتي. هياخد أقل من دقيقة وأرجعلك."); _flag_set("quick")
+                        cids = _notice_targets(); _notice_cids(set_=cids)
+                        _broadcast(cids, "🔄 فيه تحديث جديد هيتركّب دلوقتي. هياخد أقل من دقيقة وأرجعلك."); _flag_set("quick")
                 except Exception: pass
                 print("new version on main, restarting idle bot", flush=True); os._exit(0)
+        if time.time() - LAST_RW[0] > 300:
+            LAST_RW[0] = time.time()
+            try: report_watch()
+            except Exception: traceback.print_exc()
         if time.time() - START > 19200 and not active and not QUEUE: os._exit(0)   # ~5h20m: restart cleanly when idle, never mid-job
         if time.time() - START > 20700: os._exit(0)
         try:
