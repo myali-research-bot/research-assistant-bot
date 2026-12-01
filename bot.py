@@ -142,7 +142,12 @@ def cv_ask(cid, st):
     if s.stage == "confirm" or s.next_question() is None: return cv_polish(cid, st)
     q = s.next_question()
     rows = [[("⏭ " + q["buttons"][0]["label"], "cvskip")]] if q["buttons"] else []
-    ask(cid, q["text"], rows)
+    _qs = [x for x in modE_questions(s.lang) if x["key"] != "lang"]
+    _n = next((i + 1 for i, x in enumerate(_qs) if x["key"] == q["key"]), 1)
+    ask(cid, f"❓ سؤال {_n} من {len(_qs)}\n\n" + q["text"], rows)
+def modE_questions(lang):
+    import modE_cv as modE
+    return modE.questions(lang)
 def _cv_files(res):
     """modE returns plain path strings; run_feature needs {path, caption} dicts."""
     res["files"] = [f if isinstance(f, dict) else {"path": f, "caption": os.path.basename(f)} for f in res.get("files") or []]
@@ -153,6 +158,10 @@ def cv_polish(cid, st):
     def work():
         try:
             res = st["cvs"].summary(progress=lambda m: None)
+            if res.get("unpolished"):
+                st["await"] = "cv:unpolished"
+                return ask(cid, "⚠️ تحسين الصياغة مش متاح دلوقتي، فبياناتك ظاهرة زي ما كتبتها بالظبط من غير تعديل.\nتحب أحاول أحسّن الصياغة تاني ولا أكمّل بالنص زي ما هو؟",
+                           [[("🔁 حاول تحسين الصياغة تاني", "cvpolish")], [("✍️ كمّل بالنص زي ما هو", "cvraw")]])
             st["await"] = "cv:confirm"
             ask(cid, res["text"][:3700], [[("✅ تأكيد وإنشاء الملفات", "cvok")], [("✏️ تعديل حقل", "cvedit")]])
         except Exception:
@@ -161,11 +170,14 @@ def cv_polish(cid, st):
 def status_text(a, t0, est):
     el = int(time.time() - t0); p = a.get("pct", 3)
     # blend: time-based creep inside a stage so the bar keeps moving, capped below the next stage
-    p = min(p + min(4, el // 30), 95) if p < 88 else p
+    p = min(p + min(4, el // 30), 90) if p < 88 else p
     if a.get("t88"): p = min(97, 88 + int((time.time() - a["t88"]) // 6))
+    waiting = a.get("waiting") and not a.get("t88")
+    if waiting: p = min(p, 90)   # never sit near-full while a wait is in progress
     bar = "▓" * (p // 10) + "░" * (10 - p // 10)
     parts = a.get("parts")
-    if parts and parts[0] > 0 and a.get("tw0"):
+    if waiting: eta = "المتبقي: بيتحسب مع التقدم"
+    elif parts and parts[0] > 0 and a.get("tw0"):
         d, t = parts; left = int((time.time() - a["tw0"]) / d * (t - d) + 20 + a.get("pages", 10) * 1.5)
         eta = f"المتبقي تقريباً {left // 60} د {left % 60:02d} ث (محسوب من سرعة التنفيذ الفعلية)"
     elif a.get("t88"): eta = "المتبقي: ضبط الصفحات، دقيقة تقريباً"
@@ -184,7 +196,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
                 tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, est))
         threading.Thread(target=beat, daemon=True).start()
         def prog(m):
-            a["last"] = m
+            a["last"] = m; a["waiting"] = False
             if "أضبط" in m and not a.get("t88"): a["t88"] = time.time()
             if "أكتب المقدمة" in m and not a.get("tw0"): a["tw0"] = time.time()
             mm = re.match(r"@w (\d+)/(\d+)", m)
@@ -199,7 +211,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         if resumed:
             n = sum(1 for k in cache if k.startswith("sec:") or k in ("intro", "concl"))
             send(cid, f"♻️ البوت اتعاد تشغيله من شوية، ورجعت كملت شغلك من آخر نقطة محفوظة (الخطة والمراجع و{n} جزء جاهزين). مش محتاج تعيد الطلب.")
-        llm.on_wait[0] = lambda m: a.__setitem__('last', m)
+        llm.on_wait[0] = lambda m: (a.__setitem__('last', m), a.__setitem__('waiting', True))
         waits = [30, 60, 120, 300, 300, 300, 300, 300]; nw = 0; other = 0; deadline = time.time() + 75 * 60
         while True:
             try:
@@ -209,8 +221,9 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
                 print("LLMError:", ex, flush=True)
                 if nw >= len(waits) or time.time() > deadline: raise
                 w = waits[nw]; nw += 1; d, t = a.get("parts", (0, 0))
+                a["waiting"] = True
                 for k in range(w, 0, -5):
-                    a["last"] = f"خدمة جوجل المجانية مشغولة ({'ضغط'}). هستنى {k} ثانية وأكمل من آخر نقطة وصلتلها" + (f" (المحفوظ: {d} من {t} جزء)" if t else "")
+                    a["last"] = f"⏳ جاري التجهيز، لسه شوية بسيطة" + (f" (محفوظ لحد دلوقتي: {d} من {t} جزء)" if t else "")
                     time.sleep(5)
             except Exception:
                 traceback.print_exc(); other += 1
@@ -226,9 +239,9 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         _record_job(job, res["title"], res["pages"])
         ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
     except llm.LLMError:
-        send(cid, "خدمة جوجل المجانية فضلت مشغولة أو وصلت لحدها اليومي حتى بعد ما استنيت حوالي نص ساعة على مراحل. اللي اتكتب محفوظ مؤقتاً لحد ما البوت يتعاد تشغيله، جرّب تاني بعد 30 دقيقة من القائمة وهيكمل أسرع.")
+        send(cid, "⏸️ التجهيز وقف مؤقتاً بسبب تأخير خارجي عنّا، وده خارج عن إرادتنا. اللي اتكتب لحد دلوقتي محفوظ، ومش هيتمسح. جرّب تاني بعد 30 دقيقة من القائمة وهيكمّل من آخر نقطة وصلتلها بشكل أسرع.")
     except Exception:
-        traceback.print_exc(); send(cid, "حصلت مشكلة داخلية عندي أنا (مش من جوجل) أثناء تجهيز الملف، وسجّلت تفاصيلها عشان تتصلح. ابعت الطلب تاني من القائمة.")
+        traceback.print_exc(); send(cid, "حصلت مشكلة فنية عندي أنا أثناء تجهيز الملف، وسجّلت تفاصيلها عشان تتصلح. ابعت الطلب تاني من القائمة من فضلك.")
     finally:
         if cid in active: active[cid]["stop"] = True
         active.pop(cid, None)
@@ -259,7 +272,7 @@ def run_feature(cid, title, fn):
         res_out = res
     except Exception as ex:
         traceback.print_exc(); a["stop"] = True
-        send(cid, "الخدمة المجانية مشغولة أو الملف مش مقروء دلوقتي: " + ("جرّب تاني بعد دقائق." if isinstance(ex, llm.LLMError) else "اتأكد إن الملف PDF أو Word أو نص، وجرّب تاني."))
+        send(cid, "⏳ " + ("التجهيز اتأخر شوية لظرف خارجي، جرّب تاني بعد دقائق وطباعته هتكمّل عادي." if isinstance(ex, llm.LLMError) else "الملف مش مقروء: اتأكد إنه PDF أو Word أو نص واضح، وجرّب تاني."))
         res_out = None
     finally:
         active.pop(cid, None)
@@ -305,7 +318,7 @@ def do_translate(cid, msg, text):
             sendfile(cid, path, "الترجمة")
         else:
             for chunk in _split_msg(out): send(cid, chunk)
-    except llm.LLMError: send(cid, "خدمة الذكاء الاصطناعي مشغولة دلوقتي، جرّب تاني بعد دقيقة.")
+    except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
     except Exception: traceback.print_exc(); send(cid, "حصل خطأ، جرّب تاني.")
     finally: active.pop(cid, None)
 def do_rewrite(cid, msg, text, mode):
@@ -520,6 +533,17 @@ def on_callback(cq):
         if not s: return menu(cid)
         wd = tempfile.mkdtemp()
         return run_feature(cid, "عمل CV", lambda prog: _cv_files(s.accept(wd, progress=prog)))
+    if k == "cvpolish":
+        st2 = state.get(cid)
+        if not st2 or not st2.get("cvs"): return menu(cid)
+        return cv_polish(cid, st2)
+    if k == "cvraw":
+        st2 = state.get(cid)
+        if not st2 or not st2.get("cvs") or st2["cvs"].polished is None: return menu(cid)
+        import modE_cv as modE
+        st2["await"] = "cv:confirm"
+        return ask(cid, modE.format_summary(st2["cvs"].polished, st2["cvs"].lang)[:3700],
+                   [[("✅ تأكيد وإنشاء الملفات", "cvok")], [("✏️ تعديل حقل", "cvedit")]])
     if k == "cvedit":
         if not (state.get(cid) or {}).get("cvs"): return menu(cid)
         labels = [("الاسم", "name"), ("الهاتف", "phone"), ("البريد", "email"), ("الوظيفة المستهدفة", "target"),
@@ -674,7 +698,7 @@ def handle(msg):
             job = {k: v for k, v in job.items() if v and k in ("type", "pages", "field", "language", "topic")}
             state[cid] = {"job": job}; return step(cid)
         menu(cid)
-    except llm.LLMError: send(cid, "خدمة الذكاء الاصطناعي مشغولة دلوقتي، جرّب تاني بعد دقيقة.")
+    except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
     except Exception: traceback.print_exc(); send(cid, "حصل خطأ، جرّب من القائمة /menu.")
 import hashlib
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()[:32]
