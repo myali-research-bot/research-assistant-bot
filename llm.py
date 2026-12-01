@@ -2,29 +2,48 @@ import os, json, time, base64, re, requests
 KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 MODELS = ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.5-flash"]
 class LLMError(Exception): pass
-def _call(model, parts, system=None, json_mode=False, temperature=0.6):
+FAIL = {}
+def health():
+    out = {}
+    for m in MODELS:
+        t = time.time()
+        try:
+            r = _call(m, [{"text": "قل: تمام"}], timeout=25); out[m] = (r.status_code, round(time.time() - t, 1))
+        except Exception: out[m] = ("timeout", round(time.time() - t, 1))
+    return out
+_nothink = {"on": True}
+def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=60):
     body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"temperature": temperature}}
+    if _nothink["on"]: body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
     if system: body["systemInstruction"] = {"parts": [{"text": system}]}
     if json_mode: body["generationConfig"]["responseMimeType"] = "application/json"
     r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                      headers={"x-goog-api-key": KEY}, json=body, timeout=90)
+                      headers={"x-goog-api-key": KEY}, json=body, timeout=(10, timeout))
+    if r.status_code == 400 and "thinking" in r.text.lower() and _nothink["on"]:
+        _nothink["on"] = False; return _call(model, parts, system, json_mode, temperature, timeout)
     return r
-def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6):
+def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60):
     parts = [{"text": prompt}]
     if media: parts.append({"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}})
-    last = None
-    for model in MODELS:
-        for attempt in range(3):
-            r = _call(model, parts, system, json_mode, temperature)
-            if r.status_code == 200:
-                try:
-                    t = "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"])
-                    return json.loads(t) if json_mode else t
-                except Exception as e: last = f"parse {e}"; break
-            last = f"{model} {r.status_code}"
-            if r.status_code == 429: 
-                if "per day" in r.text.lower() or "PerDay" in r.text: break
-                time.sleep(8 * (attempt + 1)); continue
-            if r.status_code >= 500: time.sleep(3); continue
-            break
+    last = None; t0 = time.time()
+    for rnd in range(3):
+        order = [m for m in MODELS if FAIL.get(m, 0) < time.time()] or MODELS
+        for model in order:
+            for attempt in range(2):
+                if time.time() - t0 > 300: raise LLMError(last or "timeout")
+                try: r = _call(model, parts, system, json_mode, temperature, timeout)
+                except requests.exceptions.RequestException as e:
+                    last = f"{model} timeout"; FAIL[model] = time.time() + 90; break   # slow model: move to the next one
+                if r.status_code == 200:
+                    try:
+                        t = "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"])
+                        return json.loads(t) if json_mode else t
+                    except Exception as e: last = f"parse {e}"; break
+                last = f"{model} {r.status_code}"
+                if r.status_code == 429:
+                    if "per day" in r.text.lower() or "PerDay" in r.text: break
+                    time.sleep(6 * (attempt + 1)); continue
+                if r.status_code >= 500: time.sleep(2); FAIL[model] = time.time() + 60; continue
+                FAIL[model] = time.time() + 600; break
+        time.sleep(3 * (rnd + 1))
     raise LLMError(last)
