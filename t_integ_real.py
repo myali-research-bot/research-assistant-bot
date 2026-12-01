@@ -8,6 +8,8 @@ L("providers active: " + str(llm.active_providers()))
 RUNS = [("ar5", "أثر استخدام وسائل التواصل الاجتماعي على التحصيل الدراسي لدى طلاب الجامعة", "علم النفس التربوي", "research", 5, "ar"),
         ("ar8", "دور الذكاء الاصطناعي في تحسين جودة التعليم الجامعي", "تكنولوجيا التعليم", "research", 8, "ar"),
         ("en5", "The effect of sleep deprivation on memory consolidation in university students", "Psychology", "research", 5, "en")]
+_only = os.environ.get("ONLY", "").strip()
+if _only: RUNS = [r for r in RUNS if r[0] in _only.split(",")]
 meta = {"university": "جامعة الزقازيق", "faculty": "كلية الآداب", "student": "محمد علي", "supervisor": "أ.د أحمد حسن", "year": "2026"}
 for tag, topic, field, kind, N, lang in RUNS:
     t1 = time.time()
