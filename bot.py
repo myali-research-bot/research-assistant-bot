@@ -17,6 +17,16 @@ def download(fid):
     return requests.get(f"{FILE}/{p}", timeout=60).content
 TYPES = {"research": "📄 بحث", "thesis": "🎓 رسالة ماجستير/دكتوراه"}
 FIELDS = {"sci": "علوم", "med": "طب وصيدلة", "eng": "هندسة", "law": "قانون", "biz": "تجارة وإدارة", "art": "آداب وإنسانيات", "edu": "تربية", "cs": "حاسبات ومعلومات", "agri": "زراعة", "rel": "شريعة ودراسات إسلامية"}
+UNIS = {"cu": "جامعة القاهرة", "asu": "جامعة عين شمس", "alx": "جامعة الإسكندرية", "mans": "جامعة المنصورة", "zag": "جامعة الزقازيق", "zagn": "جامعة الزقازيق الأهلية",
+        "aun": "جامعة أسيوط", "tanta": "جامعة طنطا", "minia": "جامعة المنيا", "benha": "جامعة بنها", "helwan": "جامعة حلوان", "suez": "جامعة قناة السويس",
+        "azhar": "جامعة الأزهر", "sohag": "جامعة سوهاج", "bsu": "جامعة بني سويف", "fayoum": "جامعة الفيوم", "svu": "جامعة جنوب الوادي", "menof": "جامعة المنوفية", "kfs": "جامعة كفر الشيخ", "damietta": "جامعة دمياط"}
+FACULTIES = {"sci": "كلية العلوم", "med": "كلية الطب", "pharm": "كلية الصيدلة", "eng": "كلية الهندسة", "law": "كلية الحقوق", "com": "كلية التجارة", "art": "كلية الآداب", "edu": "كلية التربية", "cs": "كلية الحاسبات والمعلومات", "agri": "كلية الزراعة", "nurs": "كلية التمريض", "vet": "كلية الطب البيطري"}
+LOGO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logos")
+def logo_for(uni):
+    for k, v in UNIS.items():
+        if v == uni:
+            f = os.path.join(LOGO_DIR, k + ".png")
+            return f if os.path.exists(f) else None
 OTHER = {"trans": ("🌐 ترجمة", "ترجمة"), "rewrite": ("✍️ إعادة صياغة", "إعادة صياغة"), "format": ("🧾 تنسيق ملف", "تنسيق"), "transcribe": ("🎙 تفريغ صوت أو صورة", "تفريغ")}
 def kb(rows): return json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in r] for r in rows]}, ensure_ascii=False)
 
@@ -58,12 +68,14 @@ def run_job(cid, job):
         for attempt in range(4):
             try:
                 res = pipeline.build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
-                                     {}, tempfile.mkdtemp(), prog, cache); break
+                                     {"university": job.get("university") if job.get("university") != "-" else "", "faculty": job.get("faculty") if job.get("faculty") != "-" else "", "logo": logo_for(job.get("university"))}, tempfile.mkdtemp(), prog, cache); break
             except Exception:
                 traceback.print_exc()
                 if attempt == 3: raise
                 a["last"] = "ضغط على خدمة جوجل المجانية، بكمل من آخر نقطة وصلت لها"; time.sleep(10)
-        send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (كل DOI اتفتح وتطابق العنوان والمؤلفين).")
+        a["stop"] = True; a["pct"] = 100; a["last"] = "تم الانتهاء ✅"
+        if mid: tg("editMessageText", chat_id=cid, message_id=mid, text="✅ تم الانتهاء\n" + "▓" * 10 + " 100%\nالمدة الفعلية: %d:%02d" % divmod(int(time.time() - t0), 60))
+        send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).")
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
         ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
     except llm.LLMError:
@@ -84,11 +96,17 @@ def step(cid):
         return ask(cid, "التخصص؟", rows + [[("تخصص تاني (اكتبه)", "x:field")], [("🏠 القائمة", "m:menu")]])
     if not job.get("language"):
         return ask(cid, "لغة الكتابة؟", [[("🇪🇬 عربي", "l:ar"), ("🇬🇧 English", "l:en")], [("🏠 القائمة", "m:menu")]])
+    if not job.get("university"):
+        ks = list(UNIS.items()); rows = [[(v, f"u:{k}") for k, v in ks[i:i + 2]] for i in range(0, len(ks), 2)]
+        return ask(cid, "الجامعة (تظهر على الغلاف)؟", rows + [[("جامعة تانية (اكتبها)", "x:uni"), ("بدون جامعة", "u:none")]])
+    if not job.get("faculty") and job.get("university") != "-":
+        ks = list(FACULTIES.items()); rows = [[(v, f"c:{k}") for k, v in ks[i:i + 2]] for i in range(0, len(ks), 2)]
+        return ask(cid, "الكلية؟", rows + [[("كلية تانية (اكتبها)", "x:fac"), ("بدون كلية", "c:none")]])
     if not job.get("topic"):
         st["await"] = "topic"; return send(cid, "اكتب موضوع البحث بالتحديد (نص، أو ابعت صوت أو صورة).")
     if not st.get("confirmed"):
         lang = "عربي" if job["language"] == "ar" else "English"
-        return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}",
+        return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}",
                    [[("✅ ابدأ", "go:1"), ("❌ إلغاء", "m:menu")]])
     state.pop(cid, None); active[cid] = {"last": "بدأت"}
     send(cid, f"تمام، بدأت. الوقت المتوقع حوالي {(100 + int(job['pages']) * 18) // 60 + 1} دقيقة، وهتشوف شريط التقدم هنا.")
@@ -116,7 +134,9 @@ def on_callback(cq):
     elif k == "p": st["job"]["pages"] = v
     elif k == "f": st["job"]["field"] = FIELDS.get(v, v)
     elif k == "l": st["job"]["language"] = v
-    elif k == "x": st["await"] = v; return send(cid, "اكتب عدد الصفحات (رقم):" if v == "pages" else "اكتب التخصص:")
+    elif k == "u": st["job"]["university"] = UNIS.get(v, "-"); st["job"]["faculty"] = st["job"].get("faculty") or ("-" if v == "none" else "")
+    elif k == "c": st["job"]["faculty"] = FACULTIES.get(v, "-")
+    elif k == "x": st["await"] = v; return send(cid, {"pages": "اكتب عدد الصفحات (رقم):", "field": "اكتب التخصص:", "uni": "اكتب اسم الجامعة:", "fac": "اكتب اسم الكلية:"}[v])
     elif k == "go": st["confirmed"] = True
     elif k == "o":
         state[cid] = {"await": "other:" + v, "job": {}}
@@ -148,6 +168,8 @@ def handle(msg):
             send(cid, "⏳ شغال...")
             out = pipeline.llm.ask(f"نفّذ الطلب التالي ({kind}). التعليمات والنص: {body}", pipeline.SYS_AR)
             send(cid, out); return ask(cid, "تحب حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
+        if st and aw in ("uni", "fac") and text:
+            st["job"]["university" if aw == "uni" else "faculty"] = text; st["await"] = None; return step(cid)
         if st and aw in ("pages", "field", "topic") and (text or media):
             if aw == "pages":
                 digits = "".join(ch for ch in text if ch.isdigit())
