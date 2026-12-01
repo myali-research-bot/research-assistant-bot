@@ -4,10 +4,12 @@ import llm, pipeline
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 API = f"https://api.telegram.org/bot{TOKEN}"; FILE = f"https://api.telegram.org/file/bot{TOKEN}"
 state = {}
+EDIT = {}
+START = time.time()
 def tg(m, **k):
     try: return requests.post(f"{API}/{m}", data=k, timeout=60).json()
     except Exception: return {}
-def send(cid, text): tg("sendMessage", chat_id=cid, text=text[:4000])
+def send(cid, text): EDIT.pop(cid, None); tg("sendMessage", chat_id=cid, text=text[:4000])
 def sendfile(cid, path, cap=""):
     with open(path, "rb") as f: requests.post(f"{API}/sendDocument", data={"chat_id": cid, "caption": cap}, files={"document": f}, timeout=180)
 def download(fid):
@@ -17,7 +19,13 @@ TYPES = {"research": "📄 بحث", "thesis": "🎓 رسالة ماجستير/د
 FIELDS = {"sci": "علوم", "med": "طب وصيدلة", "eng": "هندسة", "law": "قانون", "biz": "تجارة وإدارة", "art": "آداب وإنسانيات", "edu": "تربية", "cs": "حاسبات ومعلومات", "agri": "زراعة", "rel": "شريعة ودراسات إسلامية"}
 OTHER = {"trans": ("🌐 ترجمة", "ترجمة"), "rewrite": ("✍️ إعادة صياغة", "إعادة صياغة"), "format": ("🧾 تنسيق ملف", "تنسيق"), "transcribe": ("🎙 تفريغ صوت أو صورة", "تفريغ")}
 def kb(rows): return json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in r] for r in rows]}, ensure_ascii=False)
-def ask(cid, text, rows): tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows))
+
+def ask(cid, text, rows):
+    mid = EDIT.pop(cid, None)
+    if mid:
+        r = tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=kb(rows))
+        if r.get("ok"): return
+    tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows))
 def menu(cid):
     state.pop(cid, None)
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["thesis"], "t:thesis")],
@@ -27,15 +35,22 @@ def run_job(cid, job):
     try:
         def prog(m):
             active[cid]["last"] = m; send(cid, "⏳ " + m)
-        res = pipeline.build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
-                             {}, tempfile.mkdtemp(), prog)
+        res = None
+        for attempt in range(3):
+            try:
+                res = pipeline.build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
+                                     {}, tempfile.mkdtemp(), prog); break
+            except Exception:
+                traceback.print_exc()
+                if attempt == 2: raise
+                send(cid, "⚠️ حصل تعثر مؤقت في الخدمة، بعيد المحاولة تلقائياً..."); time.sleep(5)
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (كل DOI اتفتح وتطابق العنوان والمؤلفين).")
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
         ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
-    except llm.LLMError as e:
-        send(cid, f"وصلت لحد الاستخدام المجاني أو فيه خطأ في النموذج ({e}). جرّب بعد شوية.")
-    except Exception as e:
-        traceback.print_exc(); send(cid, "حصل خطأ أثناء التنفيذ: " + (type(e).__name__ + " " + str(e))[:300] + "\nجرّب تاني من القائمة.")
+    except llm.LLMError:
+        send(cid, "خدمة الذكاء الاصطناعي المجانية مشغولة أو وصلت لحدها دلوقتي. جرّب تاني بعد دقائق من القائمة.")
+    except Exception:
+        traceback.print_exc(); send(cid, "حصل خطأ غير متوقع بعد 3 محاولات. جرّب تاني من القائمة، ولو اتكرر قولي.")
     finally:
         active.pop(cid, None)
 def step(cid):
@@ -70,8 +85,8 @@ def on_callback(cq):
     cid = cq["message"]["chat"]["id"]; data = cq.get("data", "")
     if cq["from"]["id"] != OWNER: return
     tg("answerCallbackQuery", callback_query_id=cq["id"])
-    tg("editMessageReplyMarkup", chat_id=cid, message_id=cq["message"]["message_id"], reply_markup=json.dumps({"inline_keyboard": []}))
-    if cid in active: return busy(cid)
+    EDIT[cid] = cq["message"]["message_id"]
+    if cid in active: EDIT.pop(cid, None); return busy(cid)
     k, _, v = data.partition(":")
     if k == "m":
         if v == "help": send(cid, "اختار نوع الشغل من القائمة وبعدها الأزرار. تقدر برضه تكتب طلبك عادي: «اكتب بحث 8 صفحات عن ...»."); return menu(cid)
@@ -91,6 +106,15 @@ def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
     if uid != OWNER: return  # locked to owner
     text = (msg.get("text") or msg.get("caption") or "").strip()
+    if text.startswith("/health"):
+        send(cid, "⏳ فحص الخدمات...")
+        h = llm.health(); lines = [f"{m}: {'✅' if c == 200 else '❌'} {c} ({t}s)" for m, (c, t) in h.items()]
+        for name, url in (("OpenAlex", "https://api.openalex.org/works?per-page=1"), ("Crossref", "https://api.crossref.org/works?rows=1")):
+            try: c = requests.get(url, timeout=15).status_code
+            except Exception: c = "timeout"
+            lines.append(f"{name}: {'✅' if c == 200 else '❌'} {c}")
+        up = int((time.time() - START) / 60)
+        return send(cid, "فحص الصحة:\n" + "\n".join(lines) + f"\nمدة تشغيل النسخة الحالية: {up} دقيقة")
     if text.startswith("/start") or text.startswith("/menu"): return menu(cid) if cid not in active else busy(cid)
     if cid in active: return busy(cid)
     st = state.get(cid)
@@ -125,7 +149,7 @@ def handle(msg):
             job = {k: v for k, v in job.items() if v and k in ("type", "pages", "field", "language", "topic")}
             state[cid] = {"job": job}; return step(cid)
         menu(cid)
-    except llm.LLMError as e: send(cid, f"حد الاستخدام المجاني أو خطأ في النموذج: {e}")
+    except llm.LLMError: send(cid, "خدمة الذكاء الاصطناعي مشغولة دلوقتي، جرّب تاني بعد دقيقة.")
     except Exception: traceback.print_exc(); send(cid, "حصل خطأ، جرّب من القائمة /menu.")
 import hashlib
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()[:32]
@@ -153,6 +177,8 @@ def main():
     threading.Thread(target=lambda: HTTPServer(("0.0.0.0", port), H).serve_forever(), daemon=True).start()
     tg("deleteWebhook"); off = 0
     while True:
+        if time.time() - START > 19200 and not active: os._exit(0)   # ~5h20m: restart cleanly when idle, never mid-job
+        if time.time() - START > 20700: os._exit(0)
         try:
             r = requests.get(f"{API}/getUpdates", params={"offset": off, "timeout": 30, "allowed_updates": json.dumps(["message", "callback_query"])}, timeout=40).json()
             for u in r.get("result", []): off = u["update_id"] + 1; dispatch(u)
