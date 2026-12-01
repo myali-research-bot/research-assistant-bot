@@ -28,6 +28,76 @@ def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=6
     if r.status_code == 400 and "thinking" in r.text.lower() and _nothink["on"]:
         _nothink["on"] = False; return _call(model, parts, system, json_mode, temperature, timeout)
     return r
+
+# ---------------------------------------------------------------- free fallback providers (OpenAI-compatible chat API)
+# Used only when every Gemini model failed twice over. Order = preference. A provider is active only if its key env var is set.
+# max_chars guards per-minute token caps (Groq free: 8K TPM). Text only: requests with media never leave Gemini.
+PROVIDERS = [
+    {"name": "groq", "env": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions",
+     "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"], "max_chars": 14000, "extra": {"reasoning_effort": "low"}},
+    {"name": "mistral", "env": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions",
+     "models": ["mistral-large-latest", "mistral-small-latest"], "max_chars": 200000, "extra": {}},
+    {"name": "openrouter", "env": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions",
+     "models": ["openai/gpt-oss-120b:free"], "max_chars": 60000, "extra": {}},
+]
+PFAIL = {}          # (provider, model) -> retry-after timestamp
+last_provider = [None]
+
+
+def _provider_key(p):
+    return os.environ.get(p["env"], "").strip()
+
+
+def active_providers():
+    return [p["name"] for p in PROVIDERS if _provider_key(p)]
+
+
+def _json_loose(t):
+    t = (t or "").strip()
+    try: return json.loads(t)
+    except Exception: pass
+    m = re.search(r"```(?:json)?\s*(.*?)```", t, re.S)
+    if m:
+        try: return json.loads(m.group(1))
+        except Exception: pass
+    a, b = t.find("{"), t.rfind("}")
+    if a >= 0 and b > a: return json.loads(t[a:b + 1])
+    raise ValueError("no json")
+
+
+def _fallback(prompt, system, json_mode, media, temperature, timeout):
+    """Try each configured free provider once per model. Returns text/json, or None when nothing answered."""
+    if media: return None
+    for p in PROVIDERS:
+        key = _provider_key(p)
+        if not key: continue
+        if len(prompt) + len(system or "") > p["max_chars"]: continue
+        for model in p["models"]:
+            if PFAIL.get((p["name"], model), 0) > time.time(): continue
+            msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+            body = {"model": model, "messages": msgs, "temperature": temperature}
+            body.update(p["extra"])
+            if json_mode: body["messages"][-1]["content"] += "\n\nReturn ONLY valid JSON, no markdown fences."
+            try:
+                r = requests.post(p["url"], headers={"Authorization": f"Bearer {key}"}, json=body, timeout=(10, timeout))
+            except requests.exceptions.RequestException:
+                PFAIL[(p["name"], model)] = time.time() + 90; continue
+            if r.status_code == 200:
+                try:
+                    t = r.json()["choices"][0]["message"]["content"] or ""
+                    out = _json_loose(t) if json_mode else t
+                    if json_mode or t.strip():
+                        last_provider[0] = f"{p['name']}:{model}"
+                        return out
+                except Exception:
+                    pass
+                PFAIL[(p["name"], model)] = time.time() + 60; continue
+            if r.status_code == 429 or r.status_code >= 500:
+                PFAIL[(p["name"], model)] = time.time() + (120 if r.status_code == 429 else 30)
+            else:
+                PFAIL[(p["name"], model)] = time.time() + 900   # 400/401/403/404: bad key or model id, stop hammering
+    return None
+
 def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60):
     parts = [{"text": prompt}]
     if media: parts.append({"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}})
@@ -51,5 +121,8 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
                     _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (attempt + 1)); continue
                 if r.status_code >= 500: _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(4 * (attempt + 1)); FAIL[model] = time.time() + 20; continue
                 FAIL[model] = time.time() + 600; break
+        if rnd >= 1:
+            got = _fallback(prompt, system, json_mode, media, temperature, timeout)
+            if got is not None: return got
         _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (rnd + 1))
     raise LLMError(last)
