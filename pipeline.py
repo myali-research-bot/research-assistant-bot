@@ -19,12 +19,16 @@ def write_part(kind, title, topic, words, ref_list, prev_heads):
          f"\nالأجزاء الأخرى في البحث: {', '.join(prev_heads)}. افصل الفقرات بسطر فارغ. بدون عناوين فرعية.")
     return llm.ask(p, SYS_AR, temperature=0.7).replace("*", "").replace("#", "").strip()
 def pad_words(pages): return int(pages * 230)  # ~230 words/page at 14pt, 1.5 spacing, A4
-def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None):
+def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None):
+    cache = {} if cache is None else cache
+    def memo(key, fn):
+        if key not in cache: cache[key] = fn()
+        return cache[key]
     os.makedirs(workdir, exist_ok=True)
     progress("أضع الخطة...")
-    pl = plan(topic, field, kind, pages, lang)
+    pl = memo('plan', lambda: plan(topic, field, kind, pages, lang))
     progress("أبحث عن المراجع وأتحقق من كل DOI...")
-    found = refs.find_references(pl["queries"] + pl.get("arabic_queries", []), want=max(8, pages))
+    found = memo("refs", lambda: refs.find_references(pl["queries"] + pl.get("arabic_queries", []), want=max(8, pages)))
     ordered = refs.sort_refs(found)
     total = pad_words(max(pages - 3, 1))
     heads = pl["sections"]
@@ -32,10 +36,10 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     body_w = (total - intro_w - concl_w) // len(heads)
     from concurrent.futures import ThreadPoolExecutor
     progress(f"أكتب المقدمة و{len(heads)} مباحث والخاتمة بالتوازي...")
-    with ThreadPoolExecutor(8) as ex:
-        fi = ex.submit(write_part, "مقدمة", pl["title"], topic, intro_w, found, heads)
-        fs = [ex.submit(write_part, f"المبحث: {h}", pl["title"], topic, body_w, found, heads) for h in heads]
-        fc = ex.submit(write_part, "خاتمة تتضمن النتائج والتوصيات", pl["title"], topic, concl_w, found, heads)
+    with ThreadPoolExecutor(3) as ex:
+        fi = ex.submit(memo, "intro", lambda: write_part("مقدمة", pl["title"], topic, intro_w, found, heads))
+        fs = [ex.submit(memo, "sec:" + h, lambda h=h: write_part(f"المبحث: {h}", pl["title"], topic, body_w, found, heads)) for h in heads]
+        fc = ex.submit(memo, "concl", lambda: write_part("خاتمة تتضمن النتائج والتوصيات", pl["title"], topic, concl_w, found, heads))
         secs = [(h, f.result()) for h, f in zip(heads, fs)]; concl = fc.result(); intro = fi.result()
     meta = dict(meta, title=pl["title"])
     path = os.path.join(workdir, "research.docx")
