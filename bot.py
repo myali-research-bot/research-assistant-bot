@@ -15,7 +15,7 @@ def sendfile(cid, path, cap=""):
 def download(fid):
     p = tg("getFile", file_id=fid)["result"]["file_path"]
     return requests.get(f"{FILE}/{p}", timeout=60).content
-TYPES = {"research": "📄 بحث", "thesis": "🎓 رسالة ماجستير/دكتوراه"}
+TYPES = {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "🎓 رسالة دكتوراه"}
 FIELDS = {"sci": "علوم", "med": "طب وصيدلة", "eng": "هندسة", "law": "قانون", "biz": "تجارة وإدارة", "art": "آداب وإنسانيات", "edu": "تربية", "cs": "حاسبات ومعلومات", "agri": "زراعة", "rel": "شريعة ودراسات إسلامية"}
 UNIS = {"cu": "جامعة القاهرة", "asu": "جامعة عين شمس", "alx": "جامعة الإسكندرية", "mans": "جامعة المنصورة", "zag": "جامعة الزقازيق", "zagn": "جامعة الزقازيق الأهلية",
         "aun": "جامعة أسيوط", "tanta": "جامعة طنطا", "minia": "جامعة المنيا", "benha": "جامعة بنها", "helwan": "جامعة حلوان", "suez": "جامعة قناة السويس",
@@ -131,7 +131,7 @@ def ask(cid, text, rows):
     tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows))
 def menu(cid):
     state.pop(cid, None)
-    ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["thesis"], "t:thesis")],
+    ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["master"], "t:master")], [(TYPES["phd"], "t:phd")],
         [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
         [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
         [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل CV", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")]])
