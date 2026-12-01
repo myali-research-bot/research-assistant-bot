@@ -18,7 +18,9 @@ _fontconf()
 def _rtl(p, align=WD_ALIGN_PARAGRAPH.JUSTIFY):
     pPr = p._p.get_or_add_pPr()
     b = OxmlElement("w:bidi"); pPr.append(b)
-    p.alignment = align if align != WD_ALIGN_PARAGRAPH.LEFT else WD_ALIGN_PARAGRAPH.RIGHT
+    # callers pass VISUAL intent; in a bidi paragraph jc is logical (start/end), so left and right swap
+    p.alignment = {WD_ALIGN_PARAGRAPH.RIGHT: WD_ALIGN_PARAGRAPH.LEFT,
+                   WD_ALIGN_PARAGRAPH.LEFT: WD_ALIGN_PARAGRAPH.RIGHT}.get(align, align)
     # keep w:bidi in schema position (before w:spacing/w:ind/w:jc) so strict viewers do not drop it
     pPr.remove(b)
     pPr.insert_element_before(b, "w:adjustRightInd", "w:snapToGrid", "w:spacing", "w:ind",
