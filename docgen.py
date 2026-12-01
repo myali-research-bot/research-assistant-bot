@@ -15,7 +15,11 @@ def _fontconf():
         subprocess.run(["fc-cache", "-f"], capture_output=True, timeout=60)
     except Exception: pass
 _fontconf()
+_EN = [False]
 def _rtl(p, align=WD_ALIGN_PARAGRAPH.JUSTIFY):
+    if _EN[0]:
+        p.alignment = align   # English: physical alignment, no bidi
+        return
     pPr = p._p.get_or_add_pPr()
     b = OxmlElement("w:bidi"); pPr.append(b)
     # callers pass VISUAL intent; in a bidi paragraph jc is logical (start/end), so left and right swap
@@ -67,9 +71,10 @@ def _heading(doc, text, size=16, align=WD_ALIGN_PARAGRAPH.CENTER, break_before=F
     for r in p.runs: _color(r, color)
     return p
 
-def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.54, logo=None):
+def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.54, logo=None, lang="ar"):
     """meta: title, university, faculty, student, supervisor, year. sections: [(heading, body)]"""
     from docx.enum.section import WD_SECTION
+    _EN[0] = (lang == "en")
     d = Document()
     s = d.sections[0]
     s.page_height, s.page_width = Cm(29.7), Cm(21.0)
@@ -84,15 +89,16 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
             q = _para(d, meta[k], size, True, WD_ALIGN_PARAGRAPH.CENTER, 1.1, False); q.alignment = WD_ALIGN_PARAGRAPH.LEFT   # bidi: start edge = far right
             q.paragraph_format.space_after = Pt(0)
             for r in q.runs: _color(r, "6B3A1E")
-    for _ in range(5): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
-    q = _para(d, meta.get("kind_label", "بحث"), 26, True, WD_ALIGN_PARAGRAPH.CENTER, 1.2, False)
-    for r in q.runs: _color(r, "B8860B"); pass
     tl = len(meta["title"])
     tsize = 40 if tl <= 45 else (34 if tl <= 85 else 28)   # title is the dominant element; long titles shrink a step and wrap
+    est_lines = max(1, -(-tl // (18 if tsize == 40 else (22 if tsize == 34 else 28))))  # rough chars/line at that size
+    for _ in range(5 if est_lines <= 1 else 3): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    q = _para(d, meta.get("kind_label", "بحث"), 26, True, WD_ALIGN_PARAGRAPH.CENTER, 1.2, False)
+    for r in q.runs: _color(r, "B8860B"); pass
     q = _para(d, meta["title"], tsize, True, WD_ALIGN_PARAGRAPH.CENTER, 1.3, False)
     for r in q.runs: _color(r, "1F4E79")
-    for _ in range(4 if tsize == 40 else 2): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
-    for k, label in (("student", "إعداد الطالب"), ("supervisor", "إشراف")):
+    for _ in range(4 if est_lines <= 1 else 2): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    for k, label in (("student", "Prepared by" if _EN[0] else "إعداد الطالب"), ("supervisor", "Supervised by" if _EN[0] else "إشراف")):
         if meta.get(k): _para(d, f"{label}: {meta[k]}", 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     if meta.get("year"): _para(d, str(meta["year"]), 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     # ---- body in a new section (no frame) ----
@@ -100,20 +106,22 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     _border(d.sections[0])
     body.footer.is_linked_to_previous = False
     _page_number_footer(body)
-    _heading(d, "مقدمة")
+    _heading(d, "Introduction" if _EN[0] else "مقدمة")
     for t in intro.split("\n\n"): _para(d, t.strip())
     first = True
     for h, txt in sections:
-        _heading(d, h, 16, WD_ALIGN_PARAGRAPH.RIGHT, break_before=first); first = False
+        _heading(d, h, 16, WD_ALIGN_PARAGRAPH.LEFT if _EN[0] else WD_ALIGN_PARAGRAPH.RIGHT, break_before=first); first = False
         for t in txt.split("\n\n"): _para(d, t.strip())
-    _heading(d, "خاتمة")
+    _heading(d, "Conclusion" if _EN[0] else "خاتمة")
     for t in conclusion.split("\n\n"): _para(d, t.strip())
-    _heading(d, "قائمة المراجع", break_before=True)
+    _heading(d, "References" if _EN[0] else "قائمة المراجع", break_before=True)
     for r in refs_text:
-        is_ar = bool(re.search(r"[\u0600-\u06FF]", r))
+        is_ar = (not _EN[0]) and bool(re.search(r"[\u0600-\u06FF]", r))
         p = _para(d, r, 14, False, WD_ALIGN_PARAGRAPH.RIGHT if is_ar else WD_ALIGN_PARAGRAPH.LEFT, 1.5, False)
-        if not is_ar:  # foreign refs LTR
-            bidi = p._p.pPr.find(qn("w:bidi")); p._p.pPr.remove(bidi); p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        if not is_ar and not _EN[0]:  # foreign refs LTR inside Arabic doc
+            bidi = p._p.pPr.find(qn("w:bidi"))
+            if bidi is not None: p._p.pPr.remove(bidi)
+            p.alignment = WD_ALIGN_PARAGRAPH.LEFT
         p.paragraph_format.left_indent = Cm(1.25); p.paragraph_format.first_line_indent = Cm(-1.25)
     d.save(path); return path
 
