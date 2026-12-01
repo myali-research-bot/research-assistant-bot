@@ -20,7 +20,7 @@ jobs:
       - name: Publish output to test-output branch
         if: always()
         run: |
-          git config user.name test; git config user.email test@example.com
-          git checkout --orphan test-output; git rm -rf . >/dev/null 2>&1 || true
-          cp -r testout/* . 2>/dev/null; rm -rf testout work
-          git add research.docx research.pdf timing.log 2>/dev/null; git commit -m "test output" ; git push -f origin test-output
+          mkdir /tmp/pub; cp testout/research.docx testout/research.pdf testout/timing.log /tmp/pub/ 2>/dev/null || true
+          cd /tmp/pub; git init -q; git config user.name test; git config user.email test@example.com
+          git add -A; git commit -qm "test output"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/test-output
