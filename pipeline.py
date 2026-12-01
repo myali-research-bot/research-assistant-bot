@@ -1,19 +1,36 @@
 import re, os, json, time
 import llm, refs, docgen
 SYS_AR = "أنت باحث أكاديمي محترف. تكتب بلغة عربية فصحى سليمة وأسلوب أكاديمي دقيق. لا تخترع مراجع ولا أرقام ولا اقتباسات. لا تستخدم الماركداون ولا النجوم ولا الرموز، فقط فقرات نثرية."
+SYS_EN = "You are a professional academic researcher. You write in clear, precise academic English. Never invent references, numbers or quotations. No markdown, no asterisks or symbols, only plain prose paragraphs."
 def classify(text, media=None):
     p = ("حلل طلب المستخدم وأعد JSON فقط بالمفاتيح: type (research|thesis|translation|formatting|transcription|rewrite|other), "
          "topic, pages (رقم أو null), field (التخصص أو null), language (ar|en|null), text (لو الطلب فيه نص للترجمة/التفريغ/التنسيق/إعادة الصياغة ضعه كاملاً، أو ملخص الصورة/الصوت)، "
          "missing (قائمة أسماء المفاتيح الناقصة من: pages, field, language). الطلب:\n" + (text or "(انظر الملف المرفق: لو صوت فرّغه، لو صورة استخرج نصها)"))
     return llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1)
+_PREFIX_RE = re.compile(r"^(المبحث|المطلب|الفصل|القسم|chapter|section|part)\s+[\w\u0621-\u064a]{1,12}\s*[:：\-–.]?\s*", re.IGNORECASE)
+def strip_prefix(h):
+    return _PREFIX_RE.sub("", h).strip() or h
 def plan(topic, field, kind, pages, lang):
     nsec = max(2, min(12, round((pages - 3) / 1.4)))
-    p = (f"ضع خطة {'رسالة' if kind=='thesis' else 'بحث'} في موضوع: {topic}\nالتخصص: {field}\nعدد الصفحات المطلوب: {pages}\n"
-         f"أعد JSON بالمفاتيح: title (عنوان رئيسي قصير فقط، بدون عنوان فرعي وبدون نقطتين), sections (قائمة من {nsec} عناوين مباحث عربية مرقمة مثل 'المبحث الأول: ...'), "
-         "queries (4 عبارات بحث إنجليزية قصيرة للعثور على دراسات سابقة), arabic_queries (4 عبارات بحث عربية قصيرة).")
-    return llm.ask(p, SYS_AR, json_mode=True, temperature=0.3)
-def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0):
+    if lang == "en":
+        p = (f"Plan a {'thesis' if kind=='thesis' else 'research paper'} on: {topic}\nField: {field}\nRequired pages: {pages}\n"
+             f"Return JSON with keys: title (short main title only, no subtitle, no colon), sections (list of {nsec} plain English chapter headings - each heading is ONLY the chapter topic, no numbering, no 'Chapter One' or 'Section 1' style prefixes), "
+             "queries (4 short English search phrases to find prior studies), arabic_queries ([]).")
+        pl = llm.ask(p, SYS_EN, json_mode=True, temperature=0.3)
+    else:
+        p = (f"ضع خطة {'رسالة' if kind=='thesis' else 'بحث'} في موضوع: {topic}\nالتخصص: {field}\nعدد الصفحات المطلوب: {pages}\n"
+             f"أعد JSON بالمفاتيح: title (عنوان رئيسي قصير فقط، بدون عنوان فرعي وبدون نقطتين), sections (قائمة من {nsec} عناوين مباحث عربية - كل عنوان هو موضوع المبحث فقط، بدون أي ترقيم وبدون كلمات مثل 'المبحث الأول' إطلاقاً), "
+             "queries (4 عبارات بحث إنجليزية قصيرة للعثور على دراسات سابقة), arabic_queries (4 عبارات بحث عربية قصيرة).")
+        pl = llm.ask(p, SYS_AR, json_mode=True, temperature=0.3)
+    pl["sections"] = [strip_prefix(h) for h in pl["sections"]]
+    return pl
+def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="ar"):
     cites = "\n".join(f"- {r['authors'][0][1]} ({r['year']}): {r['title']}" for r in ref_list[:12])
+    if lang == "en":
+        p = (f"Write the {kind} of a research paper titled \"{title}\" (topic: {topic}), about {words} words.\n"
+             "Cite in-text where needed as (Surname, year) from these verified studies only, and mention no other study:\n" + cites +
+             f"\nOther parts of the paper: {', '.join(prev_heads)}. Separate paragraphs with a blank line. No sub-headings." + (f" Write exactly {paras} paragraphs, each about {words // paras} words, no more." if paras else ""))
+        return llm.ask(p, SYS_EN, temperature=0.7).replace("*", "").replace("#", "").strip()
     p = (f"اكتب {kind} في بحث عنوانه «{title}» (الموضوع: {topic}) بطول حوالي {words} كلمة.\n"
          "استشهد داخل النص عند الحاجة بصيغة (اسم العائلة، السنة) فقط من هذه الدراسات الموثقة، ولا تذكر أي دراسة غيرها:\n" + cites +
          f"\nالأجزاء الأخرى في البحث: {', '.join(prev_heads)}. افصل الفقرات بسطر فارغ. بدون عناوين فرعية." + (f" اكتب {paras} فقرات بالضبط، كل فقرة حوالي {words // paras} كلمة، ولا تزد." if paras else ""))
@@ -61,16 +78,27 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     from concurrent.futures import ThreadPoolExecutor
     cnt["t"] = len(heads) + 2; cnt["d"] = 0
     progress(f"أكتب المقدمة و{len(heads)} مباحث والخاتمة بالتوازي...")
+    en = (lang == "en")
+    K_INTRO = "introduction" if en else "مقدمة"
+    K_SEC = ("the chapter on" if en else "مبحث بعنوان:")
+    K_CONCL = ("conclusion with findings and recommendations" if en else "خاتمة تتضمن النتائج والتوصيات")
+    K_GROW = ("a continuation of the last paragraph deepening the idea without repetition" if en else "امتداد لنفس الفقرة الأخيرة يعمّق الفكرة ولا يكرر ما سبق")
+    K_INTRO_GROW = ("a continuation of the last introduction paragraph introducing the importance of the topic without repetition" if en else "امتداد للفقرة الأخيرة من المقدمة يعرّف بأهمية الموضوع ولا يكرر")
+    heads = [strip_prefix(h) for h in heads]
     with ThreadPoolExecutor(3) as ex:
-        fi = ex.submit(memo, "intro", lambda: write_part("مقدمة", pl["title"], topic, intro_w, found, heads, 2))
-        fs = [ex.submit(memo, "sec:" + h, lambda h=h: write_part(f"المبحث: {h}", pl["title"], topic, body_w, found, heads, paras)) for h in heads]
-        fc = ex.submit(memo, "concl", lambda: write_part("خاتمة تتضمن النتائج والتوصيات", pl["title"], topic, concl_w, found, heads, 2))
+        fi = ex.submit(memo, "intro", lambda: write_part(K_INTRO, pl["title"], topic, intro_w, found, heads, 2, lang))
+        fs = [ex.submit(memo, "sec:" + h, lambda h=h: write_part(f"{K_SEC} {h}", pl["title"], topic, body_w, found, heads, paras, lang)) for h in heads]
+        fc = ex.submit(memo, "concl", lambda: write_part(K_CONCL, pl["title"], topic, concl_w, found, heads, 2, lang))
         secs = [(h, f.result()) for h, f in zip(heads, fs)]; concl = fc.result(); intro = fi.result()
-    meta = dict(meta, title=pl["title"], kind_label="رسالة علمية" if kind == "thesis" else "بحث")
+    if en:
+        kind_label = "Thesis" if kind == "thesis" else "Research Paper"
+    else:
+        kind_label = "رسالة علمية" if kind == "thesis" else "بحث"
+    meta = dict(meta, title=pl["title"], kind_label=kind_label)
     path = os.path.join(workdir, "research.docx")
     fmt = [refs.fmt_apa(r) for r in ordered]
     def render():
-        docgen.build_docx(path, meta, intro, secs, concl, fmt, logo=meta.get("logo"))
+        docgen.build_docx(path, meta, intro, secs, concl, fmt, logo=meta.get("logo"), lang=lang)
         pdf = docgen.to_pdf(path); return pdf, docgen.pdf_pages(pdf)
     def trim_last_sentence(t):
         parts = [s for s in re.split(r"(?<=[.。؟!])\s+", t.strip()) if s]
@@ -85,13 +113,14 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             ps = intro.split("\n\n"); intro = "\n\n".join(ps[:-1] + [trim_last_sentence(ps[-1])])
         elif lines(2) < 0.92 * ref_lines:
             need = int(ref_lines - lines(2))
-            more = write_part("امتداد للفقرة الأخيرة من المقدمة يعرّف بأهمية الموضوع ولا يكرر", pl["title"], topic, max(40, need), found, heads, 1).strip()
+            more = write_part(K_INTRO_GROW, pl["title"], topic, max(40, need), found, heads, 1, lang).strip()
             ps = intro.split("\n\n"); ps[-1] += " " + more; intro = "\n\n".join(ps)
         else: break
         pdf, n = render()
+    refs_marker = "References" if en else "قائمة المراجع"
     def ref_start():
         for k in range(n, 1, -1):
-            if "قائمة المراجع" in docgen.page_text(pdf, k): return k
+            if refs_marker in docgen.page_text(pdf, k): return k
         return n
     def trim_units(total):
         """cut `total` words spread over all sections and the conclusion (sentence granularity, never below ~25 words per last paragraph)."""
@@ -128,7 +157,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
                 need = (body_want - body_now) * fullw - lastw
                 per = max(30, int(need * 0.92 / len(secs)))
                 def grow(j, per=per):
-                    ex_t = write_part("امتداد لنفس الفقرة الأخيرة يعمّق الفكرة ولا يكرر ما سبق", pl["title"], topic + " - " + secs[j][0], per, found, heads, 1).strip()
+                    ex_t = write_part(K_GROW, pl["title"], topic + " - " + secs[j][0], per, found, heads, 1, lang).strip()
                     ps = secs[j][1].split("\n\n"); ps[-1] = ps[-1] + " " + ex_t; return (secs[j][0], "\n\n".join(ps))
                 with ThreadPoolExecutor(3) as ex2: secs = list(ex2.map(grow, range(len(secs))))
             else:                          # body right but refs page count differs: drop refs to fit
