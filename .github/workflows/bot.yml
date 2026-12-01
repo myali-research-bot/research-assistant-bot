@@ -25,5 +25,13 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OWNER_ID: "5550669288"
+          MODA_CONTACT: "https://github.com/mohamed-research-bot26/research-assistant-bot"
           LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
-        run: timeout 21000 python -u bot.py || true
+        run: |
+          end=$((SECONDS+21000))
+          while [ $SECONDS -lt $end ]; do
+            git pull -q origin main || true
+            pip install -q -r requirements.txt || true
+            timeout $((end-SECONDS)) python -u bot.py || true
+            sleep 2
+          done
