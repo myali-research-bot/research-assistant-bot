@@ -136,6 +136,74 @@ def menu(cid):
         [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
         [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل CV", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")]])
 active = {}
+QUEUE = {}
+QLOCK = threading.Lock()
+QMAX = 10
+def _queue_save(cid):
+    """Persist the chat's queue so a restart never loses it (durable store, like jobs)."""
+    try:
+        items = QUEUE.get(cid) or []
+        if items: store.put(f"queue/{cid}.json", {"cid": cid, "items": items})
+        else: store.delete(f"queue/{cid}.json")
+    except Exception: traceback.print_exc()
+def _start_item(cid, item):
+    threading.Thread(target=_exec_item, args=(cid, item), daemon=True).start()
+def _exec_item(cid, item):
+    try:
+        BUILDERS[item["fn"]](cid, item.get("spec") or {})
+    except Exception:
+        traceback.print_exc(); active.pop(cid, None)
+        send(cid, "حصلت مشكلة في بدء الطلب ده" + (" من الطابور" if item.get("qid") else "") + ". لو كان فيه ملف مرفوع، ابعته تاني من فضلك.")
+        _pump_queue(cid)
+def _pump_queue(cid):
+    """Start the next queued request when the chat goes idle; each result is sent when done."""
+    with QLOCK:
+        if cid in active: return
+        q = QUEUE.get(cid) or []
+        if not q: return
+        item = q.pop(0)
+        if q: QUEUE[cid] = q
+        else: QUEUE.pop(cid, None)
+        _queue_save(cid)
+        active[cid] = {}   # reserve before the thread starts
+    send(cid, f"📥 بدأت الطلب اللي كان مستني في الطابور: {item['label']}")
+    _start_item(cid, item)
+def start_or_queue(cid, fn_name, spec, label):
+    """Run the request now if the chat is idle; otherwise enqueue it (persisted) with a position notice and a cancel button."""
+    with QLOCK:
+        if cid not in active:
+            active[cid] = {}   # atomic check+reserve
+            queued = False
+        else:
+            q = QUEUE.setdefault(cid, [])
+            if len(q) >= QMAX:
+                queued = "full"
+            else:
+                qid = f"q{int(time.time() * 1000)}"
+                q.append({"qid": qid, "fn": fn_name, "spec": spec, "label": label, "ts": time.time()})
+                _queue_save(cid)
+                queued = True
+                n = len(q)
+    if queued == "full":
+        send(cid, f"الطابور وصل للحد الأقصى ({QMAX} طلبات). استنى لما الشغل الحالي يخلص شوية وبعدين ابعت الطلب تاني.")
+        return True
+    if queued:
+        ask(cid, f"📥 طلبك اتسجل في الطابور رقم {n}: {label}\nهبدأه أول ما اللي قبله يخلص وهبعتلك نتيجته فوراً.",
+            [[(f"❌ إلغاء الطلب رقم {n}", f"qcx:{qid}")], [("📋 حالة الطابور", "qlist")]])
+        return True
+    _start_item(cid, {"fn": fn_name, "spec": spec, "label": label})
+    return False
+def resume_queues():
+    """Reload persisted queues after a restart and pump them (running jobs resume first via resume_jobs)."""
+    try:
+        for rec in store.listdir("queue"):
+            cid = rec.get("cid"); items = rec.get("items") or []
+            if cid and items: QUEUE[cid] = items
+        for cid in list(QUEUE):
+            n = len(QUEUE[cid])
+            send(cid, f"♻️ البوت اتعاد تشغيله وعندك {n} طلب محفوظ في الطابور، هكمّلهم بالترتيب واحد ورا التاني.")
+            _pump_queue(cid)
+    except Exception: traceback.print_exc()
 def cv_ask(cid, st):
     """Ask the current CV question (with a skip button for optional fields), or polish when done."""
     s = st["cvs"]
@@ -237,7 +305,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).")
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
         _record_job(job, res["title"], res["pages"])
-        ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
+        if not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
     except llm.LLMError:
         send(cid, "⏸️ التجهيز وقف مؤقتاً بسبب تأخير خارجي عنّا، وده خارج عن إرادتنا. اللي اتكتب لحد دلوقتي محفوظ، ومش هيتمسح. جرّب تاني بعد 30 دقيقة من القائمة وهيكمّل من آخر نقطة وصلتلها بشكل أسرع.")
     except Exception:
@@ -246,6 +314,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         if cid in active: active[cid]["stop"] = True
         active.pop(cid, None)
         if jid: store.delete(f"jobs/{jid}.json")
+        _pump_queue(cid)
 
 def run_feature(cid, title, fn):
     """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
@@ -276,7 +345,8 @@ def run_feature(cid, title, fn):
         res_out = None
     finally:
         active.pop(cid, None)
-    ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
+    if not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
+    _pump_queue(cid)
     return res_out
 def get_file(msg):
     """Download a document/photo from a Telegram message into a temp dir; returns (path, mime) or (None, None)."""
@@ -482,9 +552,10 @@ def step(cid):
         lang = "عربي" if job["language"] == "ar" else "English"
         return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}",
                    [[("✅ ابدأ", "go:1"), ("❌ إلغاء", "m:menu")]])
-    state.pop(cid, None); active[cid] = {"last": "بدأت"}
+    state.pop(cid, None)
+    label = f"{TYPES[job['type']]}: «{job['topic']}» ({job['pages']} ص)"
+    if start_or_queue(cid, "job", {"job": dict(job)}, label): return
     send(cid, f"تمام، بدأت. التقدير الأولي حوالي {(60 + int(job['pages']) * 4) // 60 + 1} دقيقة وبيتحسب بدقة أكتر مع التقدم، وهتشوف شريط التقدم هنا.")
-    threading.Thread(target=run_job, args=(cid, job), daemon=True).start()
 def media_of(msg):
     if msg.get("voice") or msg.get("audio"):
         v = msg.get("voice") or msg.get("audio"); return (v.get("mime_type", "audio/ogg"), download(v["file_id"]))
@@ -502,8 +573,26 @@ def on_callback(cq):
     if cq["from"]["id"] != OWNER: return
     tg("answerCallbackQuery", callback_query_id=cq["id"])
     EDIT[cid] = cq["message"]["message_id"]
-    if cid in active: EDIT.pop(cid, None); return busy(cid)
     k, _, v = data.partition(":")
+    if k == "qcx":
+        with QLOCK:
+            q = QUEUE.get(cid) or []
+            gone = None
+            for i, it in enumerate(q):
+                if it.get("qid") == v:
+                    gone = q.pop(i); break
+            if q: QUEUE[cid] = q
+            else: QUEUE.pop(cid, None)
+            _queue_save(cid)
+            left = len(q)
+        if gone: send(cid, f"✅ اتلغى الطلب: {gone['label']}" + (f" (فاضل في الطابور {left})" if left else ""))
+        else: send(cid, "الطلب ده مش في الطابور (يمكن بدأ بالفعل أو اتلغى قبل كده).")
+        return
+    if k == "qlist":
+        q = QUEUE.get(cid) or []
+        if not q: return send(cid, "📋 الطابور فاضي دلوقتي.")
+        rows = [[(f"❌ إلغاء رقم {i + 1}", f"qcx:{it['qid']}")] for i, it in enumerate(q)]
+        return ask(cid, "📋 الطابور الحالي:\n" + "\n".join(f"{i + 1}. {it['label']}" for i, it in enumerate(q)), rows)
     if k == "m":
         if v == "help": send(cid, "اختار نوع الشغل من القائمة وبعدها الأزرار. تقدر برضه تكتب طلبك عادي: «اكتب بحث 8 صفحات عن ...»."); return menu(cid)
         return menu(cid)
@@ -531,8 +620,7 @@ def on_callback(cq):
         st = state.pop(cid, {}) or {}
         s = st.get("cvs")
         if not s: return menu(cid)
-        wd = tempfile.mkdtemp()
-        return run_feature(cid, "عمل CV", lambda prog: _cv_files(s.accept(wd, progress=prog)))
+        return start_or_queue(cid, "cv_build", {"raw": s.raw_for_build(), "polished": s.polished, "lang": s.lang}, "📄 عمل CV (سيرة ذاتية Word + PDF)")
     if k == "cvpolish":
         st2 = state.get(cid)
         if not st2 or not st2.get("cvs"): return menu(cid)
@@ -626,34 +714,38 @@ def handle(msg):
             lines.append(f"{name}: {'✅' if c == 200 else '❌'} {c}")
         up = int((time.time() - START) / 60)
         return send(cid, "فحص الصحة:\n" + "\n".join(lines) + f"\nمدة تشغيل النسخة الحالية: {up} دقيقة")
-    if text.startswith("/start") or text.startswith("/menu"): return menu(cid) if cid not in active else busy(cid)
-    if cid in active: return busy(cid)
+    if text.startswith("/start") or text.startswith("/menu"):
+        menu(cid)
+        if cid in active: busy(cid)
+        qn = len(QUEUE.get(cid) or [])
+        if qn: send(cid, f"📋 وعندك {qn} طلب مستني في الطابور، هيتعملوا بالترتيب.")
+        return
     st = state.get(cid)
     try:
         aw = st.get("await") if st else None
         media = media_of(msg)
         if aw == "other:sim":
-            state.pop(cid, None); return threading.Thread(target=do_similarity, args=(cid, msg, text), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "similarity", {"msg": msg, "text": text}, "🔍 فحص التشابه")
         if aw == "other:trans":
-            state.pop(cid, None); return threading.Thread(target=do_translate, args=(cid, msg, text), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "translate", {"msg": msg, "text": text}, "🌐 الترجمة")
         if aw == "other:rewrite":
-            st2 = state.pop(cid, {}); return threading.Thread(target=do_rewrite, args=(cid, msg, text, st2.get("rw_mode", "paraphrase")), daemon=True).start()
+            st2 = state.pop(cid, {}); return start_or_queue(cid, "rewrite", {"msg": msg, "text": text, "mode": st2.get("rw_mode", "paraphrase")}, "✏️ إعادة الصياغة")
         if aw == "other:format":
-            state.pop(cid, None); return threading.Thread(target=do_format, args=(cid, msg), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "format", {"msg": msg}, "🧾 تنسيق ملف")
         if aw == "other:transcribe":
-            state.pop(cid, None); return threading.Thread(target=do_transcribe, args=(cid, msg), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "transcribe", {"msg": msg}, "🎙 تفريغ صوت/صورة")
         if aw and aw.startswith("other:convert:"):
-            state.pop(cid, None); return threading.Thread(target=do_convert, args=(cid, msg, aw.rsplit(":", 1)[1]), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "convert", {"msg": msg, "direction": aw.rsplit(":", 1)[1]}, "🔄 تحويل ملف")
         if aw and aw.startswith("other:sum:"):
-            state.pop(cid, None); return threading.Thread(target=do_summarize, args=(cid, msg, text, aw.rsplit(":", 1)[1]), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "summarize", {"msg": msg, "text": text, "length": aw.rsplit(":", 1)[1]}, "📝 تلخيص")
         if aw == "other:pptx":
-            state.pop(cid, None); return threading.Thread(target=do_pptx, args=(cid, msg, text), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "pptx", {"msg": msg, "text": text}, "📊 عرض تقديمي")
         if aw == "other:quiz":
-            state.pop(cid, None); return threading.Thread(target=do_quiz, args=(cid, msg, text), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "quiz", {"msg": msg, "text": text}, "❓ أسئلة استذكار")
         if aw and aw.startswith("other:cite:"):
-            state.pop(cid, None); return threading.Thread(target=do_cite, args=(cid, msg, text, aw.rsplit(":", 1)[1]), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "cite", {"msg": msg, "text": text, "style": aw.rsplit(":", 1)[1]}, "📚 توثيق المراجع")
         if aw == "other:grammar":
-            state.pop(cid, None); return threading.Thread(target=do_grammar, args=(cid, msg, text), daemon=True).start()
+            state.pop(cid, None); return start_or_queue(cid, "grammar", {"msg": msg, "text": text}, "✅ تدقيق لغوي")
         if aw == "cv":
             s = st.get("cvs")
             if not s: state.pop(cid, None); return menu(cid)
@@ -724,6 +816,28 @@ def _git(*a):
     except Exception: return ""
 LAST_CHK = [0.0]; LAST_ACT = [time.time()]
 HEAD0 = _git("rev-parse", "HEAD")
+def _b_cv_build(cid, spec):
+    import modE_cv
+    s = modE_cv.Session(spec.get("lang", "ar"))
+    s.load_raw(spec.get("raw") or {})
+    s.polished = spec.get("polished")
+    wd = tempfile.mkdtemp()
+    run_feature(cid, "عمل CV", lambda prog: _cv_files(s.accept(wd, progress=prog)))
+BUILDERS = {
+    "job": lambda cid, spec: run_job(cid, spec["job"]),
+    "similarity": lambda cid, spec: do_similarity(cid, spec["msg"], spec.get("text") or ""),
+    "translate": lambda cid, spec: do_translate(cid, spec["msg"], spec.get("text") or ""),
+    "rewrite": lambda cid, spec: do_rewrite(cid, spec["msg"], spec.get("text") or "", spec.get("mode", "paraphrase")),
+    "format": lambda cid, spec: do_format(cid, spec["msg"]),
+    "transcribe": lambda cid, spec: do_transcribe(cid, spec["msg"]),
+    "convert": lambda cid, spec: do_convert(cid, spec["msg"], spec.get("direction", "p2w")),
+    "summarize": lambda cid, spec: do_summarize(cid, spec["msg"], spec.get("text") or "", spec.get("length", "medium")),
+    "pptx": lambda cid, spec: do_pptx(cid, spec["msg"], spec.get("text") or ""),
+    "quiz": lambda cid, spec: do_quiz(cid, spec["msg"], spec.get("text") or ""),
+    "cite": lambda cid, spec: do_cite(cid, spec["msg"], spec.get("text") or "", spec.get("style", "apa")),
+    "grammar": lambda cid, spec: do_grammar(cid, spec["msg"], spec.get("text") or ""),
+    "cv_build": _b_cv_build,
+}
 def resume_jobs():
     for rec in store.list_jobs():
         try:
@@ -733,6 +847,7 @@ def resume_jobs():
             active[cid] = {"last": "رجعت أكمل من آخر نقطة"}
             threading.Thread(target=run_job, args=(cid, rec["job"], rec["jid"], rec.get("cache") or {}, n + 1), daemon=True).start()
         except Exception: traceback.print_exc()
+    resume_queues()
 def main():
     base = os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("PUBLIC_URL")
     port = int(os.environ.get("PORT", 7860))
@@ -751,8 +866,8 @@ def main():
     while True:
         if HEAD0 and time.time() - LAST_CHK[0] > 90:
             LAST_CHK[0] = time.time(); rem = _git("ls-remote", "origin", "refs/heads/main").split("\t")[0]
-            if rem and rem != HEAD0 and not active and time.time() - LAST_ACT[0] > 120: print("new version on main, restarting idle bot", flush=True); os._exit(0)
-        if time.time() - START > 19200 and not active: os._exit(0)   # ~5h20m: restart cleanly when idle, never mid-job
+            if rem and rem != HEAD0 and not active and not QUEUE and time.time() - LAST_ACT[0] > 120: print("new version on main, restarting idle bot", flush=True); os._exit(0)
+        if time.time() - START > 19200 and not active and not QUEUE: os._exit(0)   # ~5h20m: restart cleanly when idle, never mid-job
         if time.time() - START > 20700: os._exit(0)
         try:
             r = requests.get(f"{API}/getUpdates", params={"offset": off, "timeout": 30, "allowed_updates": json.dumps(["message", "callback_query"])}, timeout=40).json()
