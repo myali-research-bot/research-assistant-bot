@@ -56,7 +56,9 @@ check(any("عمل CV" in b for r in sent[-1][2] for b, _ in r), "menu has عمل
 sent.clear(); cb("o:cv")
 check(sent and sent[-1][1].startswith("📄 عمل CV"), "o:cv asks language")
 cb("cvl:ar")
-check("اسمك الكامل" in sent[-1][1], "first question = name")
+import modE_cv as _m
+check(_m.questions("ar")[1]["text"][:10] in sent[-1][1], "first question = name")
+check("سؤال 1 من" in sent[-1][1], "step counter shown")
 
 # invalid name re-asked
 import modE_cv as modE
@@ -93,11 +95,15 @@ msg("العربية أم، الإنجليزية جيد")
 qcheck("courses", "courses (optional)")
 for _ in range(4):   # courses, extra, city, job_post
     cb("cvskip")
-# after last optional (job_post) the polish thread runs
+# after last optional (job_post) the polish thread runs; mock model always fails ->
+# the bot must NOT silently build raw text: it must show the honest unpolished prompt
 t0 = time.time()
-while time.time() - t0 < 20 and not any(s[0] == "ask" and any("cvok" == c for r in s[2] for _, c in r) for s in sent):
+while time.time() - t0 < 90 and not any(s[0] == "ask" and any("cvpolish" == c for r in s[2] for _, c in r) for s in sent):
     time.sleep(0.3)
-check(any(s[0] == "ask" and any("cvok" == c for r in s[2] for _, c in r) for s in sent), "summary shown with Confirm button")
+check(any(s[0] == "ask" and any("cvpolish" == c for r in s[2] for _, c in r) for s in sent), "unpolished prompt shown (no silent raw build)")
+check(any("مش متاح" in s[1] for s in sent if s[0] == "ask"), "unpolished message is honest about the cause")
+cb("cvraw")   # user chooses: continue with the text as written
+check(any(s[0] == "ask" and any("cvok" == c for r in s[2] for _, c in r) for s in sent), "summary shown with Confirm button after cvraw")
 summary = [s for s in sent if s[0] == "ask"][-1][1]
 check("سارة حسن علي" in summary, "summary contains the name (facts kept)")
 
@@ -107,8 +113,9 @@ check(any("cve:phone" == c for r in sent[-1][2] for _, c in r), "edit field list
 cb("cve:phone")
 msg("01099998888")
 t0 = time.time()
-while time.time() - t0 < 20 and not any(s[0] == "ask" and any("cvok" == c for r in s[2] for _, c in r) for s in sent):
+while time.time() - t0 < 90 and not any(s[0] == "ask" and any("cvpolish" == c for r in s[2] for _, c in r) for s in sent):
     time.sleep(0.3)
+cb("cvraw")
 check("01099998888" in [s for s in sent if s[0] == "ask"][-1][1], "edited phone in summary")
 
 # confirm -> build
