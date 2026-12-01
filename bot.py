@@ -1,6 +1,6 @@
 import re, os, time, json, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import llm, pipeline
+import llm, pipeline, store
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 API = f"https://api.telegram.org/bot{TOKEN}"; FILE = f"https://api.telegram.org/file/bot{TOKEN}"
 state = {}
@@ -34,7 +34,7 @@ def logo_for(uni):
                     f = os.path.join(tempfile.gettempdir(), "logo_" + k + ".png"); open(f, "wb").write(base64.b64decode(data)); return f
                 except Exception: return None
             return None
-OTHER = {"trans": ("🌐 ترجمة", "ترجمة"), "rewrite": ("✍️ إعادة صياغة", "إعادة صياغة"), "format": ("🧾 تنسيق ملف", "تنسيق"), "transcribe": ("🎙 تفريغ صوت أو صورة", "تفريغ")}
+OTHER = {"trans": ("🌐 ترجمة", "ترجمة"), "rewrite": ("✍️ إعادة صياغة", "إعادة صياغة"), "format": ("🧾 تنسيق ملف", "تنسيق"), "transcribe": ("🎙 تفريغ صوت أو صورة", "تفريغ"), "sim": ("🔍 فحص التشابه", "فحص التشابه")}
 def kb(rows): return json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in r] for r in rows]}, ensure_ascii=False)
 
 def ask(cid, text, rows):
@@ -46,7 +46,7 @@ def ask(cid, text, rows):
 def menu(cid):
     state.pop(cid, None)
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["thesis"], "t:thesis")],
-        [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [(OTHER["format"][0], "o:format"), (OTHER["transcribe"][0], "o:transcribe")], [("ℹ️ مساعدة", "m:help")]])
+        [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [(OTHER["format"][0], "o:format"), (OTHER["transcribe"][0], "o:transcribe")], [("🔍 فحص التشابه", "o:sim")], [("ℹ️ مساعدة", "m:help")]])
 active = {}
 def status_text(a, t0, est):
     el = int(time.time() - t0); p = a.get("pct", 3)
@@ -61,7 +61,8 @@ def status_text(a, t0, est):
     elif a.get("t88"): eta = "المتبقي: ضبط الصفحات، دقيقة تقريباً"
     else: eta = "المتبقي: هتتحسب بدقة بعد أول أجزاء البحث"
     return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | {eta}"
-def run_job(cid, job):
+def run_job(cid, job, jid=None, cache0=None, resumed=0):
+    jid = jid or f"{int(time.time())}-{cid}"
     try:
         pages = int(job["pages"]); est = 100 + pages * 18   # rough total seconds, refined as stages finish
         t0 = time.time(); a = active[cid]; a.clear(); a.update(pct=3, stop=False, pages=pages)
@@ -82,7 +83,12 @@ def run_job(cid, job):
             for key, p in (("الخطة", 10), ("المراجع", 25), ("أكتب المقدمة", 40), ("أضبط", 88)):
                 if key in m: a["pct"] = max(a["pct"], p)
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, est))
-        res = None; cache = {}
+        res = None
+        record = {"jid": jid, "cid": cid, "job": job, "status": "running", "resumed": resumed, "started": time.time()}
+        cache = store.Cache(jid, record, cache0); cache.flush_now()
+        if resumed:
+            n = sum(1 for k in cache if k.startswith("sec:") or k in ("intro", "concl"))
+            send(cid, f"♻️ البوت اتعاد تشغيله من شوية، ورجعت كملت شغلك من آخر نقطة محفوظة (الخطة والمراجع و{n} جزء جاهزين). مش محتاج تعيد الطلب.")
         llm.on_wait[0] = lambda m: a.__setitem__('last', m)
         waits = [30, 60, 120, 300, 300, 300, 300, 300]; nw = 0; other = 0; deadline = time.time() + 75 * 60
         while True:
@@ -115,6 +121,57 @@ def run_job(cid, job):
     finally:
         if cid in active: active[cid]["stop"] = True
         active.pop(cid, None)
+        if jid: store.delete(f"jobs/{jid}.json")
+
+def run_feature(cid, title, fn):
+    """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
+    a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=10)
+    t0 = time.time(); r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, 60)); mid = (r.get("result") or {}).get("message_id")
+    def beat():
+        while not a["stop"]:
+            time.sleep(10)
+            if a["stop"] or not mid: break
+            tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, 60))
+    threading.Thread(target=beat, daemon=True).start()
+    def prog(m):
+        mm = re.match(r"@w (\d+)/(\d+)", m)
+        if mm:
+            d, t = int(mm.group(1)), int(mm.group(2)); a["parts"] = (d, t); a.setdefault("tw0", time.time()); a["last"] = f"{title}: خلّصت {d} من {t}"; a["pct"] = max(a["pct"], 5 + int(90 * d / max(t, 1)))
+        else: a["last"] = m
+    try:
+        res = fn(prog)
+        a["stop"] = True
+        if mid: tg("editMessageText", chat_id=cid, message_id=mid, text="✅ تم\n" + "▓" * 10 + " 100%")
+        for f in res.get("files") or []: sendfile(cid, f["path"], f.get("caption", ""))
+        if res.get("text"): send(cid, res["text"][:3900])
+        if res.get("notes"): send(cid, "ملاحظات: " + str(res["notes"])[:900])
+        res_out = res
+    except Exception as ex:
+        traceback.print_exc(); a["stop"] = True
+        send(cid, "الخدمة المجانية مشغولة أو الملف مش مقروء دلوقتي: " + ("جرّب تاني بعد دقائق." if isinstance(ex, llm.LLMError) else "اتأكد إن الملف PDF أو Word أو نص، وجرّب تاني."))
+        res_out = None
+    finally:
+        active.pop(cid, None)
+    ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
+    return res_out
+def get_file(msg):
+    """Download a document/photo from a Telegram message into a temp dir; returns (path, mime) or (None, None)."""
+    d = msg.get("document")
+    if d:
+        name = d.get("file_name") or "file"; path = os.path.join(tempfile.mkdtemp(), name); open(path, "wb").write(download(d["file_id"])); return path, d.get("mime_type", "")
+    if msg.get("photo"):
+        path = os.path.join(tempfile.mkdtemp(), "photo.jpg"); open(path, "wb").write(download(msg["photo"][-1]["file_id"])); return path, "image/jpeg"
+    return None, None
+def do_similarity(cid, msg, text):
+    import modA_similarity
+    path, mime = get_file(msg); src = {"path": None, "text": None}
+    if path and mime.startswith("image/"):
+        src["text"] = llm.ask("استخرج كل النص الموجود في الصورة كما هو بدون أي تعليق.", media=("image/jpeg", open(path, "rb").read()))
+    elif path: src["path"] = path
+    elif text and len(text.split()) >= 30: src["text"] = text
+    else: return send(cid, "ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل).")
+    wd = tempfile.mkdtemp()
+    run_feature(cid, "فحص التشابه", lambda prog: modA_similarity.check_similarity(src, wd, prog))
 def step(cid):
     """Ask the next missing piece with buttons, or start the job."""
     st = state[cid]; job = st["job"]
@@ -172,6 +229,7 @@ def on_callback(cq):
     elif k == "go": st["confirmed"] = True
     elif k == "o":
         state[cid] = {"await": "other:" + v, "job": {}}
+        if v == "sim": return send(cid, "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.")
         return send(cid, f"{OTHER[v][0]}: ابعتلي النص أو الصوت أو الصورة (ممكن مع تعليمات في الكابشن).")
     if cid in state: step(cid)
 def handle(msg):
@@ -191,8 +249,10 @@ def handle(msg):
     if cid in active: return busy(cid)
     st = state.get(cid)
     try:
-        media = media_of(msg)
         aw = st.get("await") if st else None
+        if aw == "other:sim":
+            state.pop(cid, None); return threading.Thread(target=do_similarity, args=(cid, msg, text), daemon=True).start()
+        media = media_of(msg)
         if aw and aw.startswith("other:"):
             kind = OTHER[aw.split(":", 1)[1]][1]; state.pop(cid, None)
             job = pipeline.classify(text, media) if media else {}
@@ -229,6 +289,7 @@ import hashlib
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()[:32]
 seen = set()
 def dispatch(u):
+    LAST_ACT[0] = time.time()
     if u.get("update_id") in seen: return
     seen.add(u.get("update_id"))
     if "message" in u: threading.Thread(target=handle, args=(u["message"],), daemon=True).start()
@@ -242,6 +303,21 @@ class H(BaseHTTPRequestHandler):
             except Exception: pass
         self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
     def log_message(self, *a): pass
+def _git(*a):
+    import subprocess
+    try: return subprocess.run(["git", *a], capture_output=True, text=True, timeout=30, cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip()
+    except Exception: return ""
+LAST_CHK = [0.0]; LAST_ACT = [time.time()]
+HEAD0 = _git("rev-parse", "HEAD")
+def resume_jobs():
+    for rec in store.list_jobs():
+        try:
+            if rec.get("status") != "running": continue
+            cid = rec["cid"]; n = rec.get("resumed", 0)
+            if n >= 3: store.delete(f"jobs/{rec['jid']}.json"); send(cid, "حاولت أكمل شغلك المتوقف 3 مرات وماقدرتش. ابعت الطلب تاني من القائمة وآسف على التعطيل."); continue
+            active[cid] = {"last": "رجعت أكمل من آخر نقطة"}
+            threading.Thread(target=run_job, args=(cid, rec["job"], rec["jid"], rec.get("cache") or {}, n + 1), daemon=True).start()
+        except Exception: traceback.print_exc()
 def main():
     base = os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("PUBLIC_URL")
     port = int(os.environ.get("PORT", 7860))
@@ -250,7 +326,11 @@ def main():
         HTTPServer(("0.0.0.0", port), H).serve_forever(); return
     threading.Thread(target=lambda: HTTPServer(("0.0.0.0", port), H).serve_forever(), daemon=True).start()
     tg("deleteWebhook"); off = 0
+    threading.Thread(target=resume_jobs, daemon=True).start()
     while True:
+        if HEAD0 and time.time() - LAST_CHK[0] > 90:
+            LAST_CHK[0] = time.time(); rem = _git("ls-remote", "origin", "refs/heads/main").split("\t")[0]
+            if rem and rem != HEAD0 and not active and time.time() - LAST_ACT[0] > 120: print("new version on main, restarting idle bot", flush=True); os._exit(0)
         if time.time() - START > 19200 and not active: os._exit(0)   # ~5h20m: restart cleanly when idle, never mid-job
         if time.time() - START > 20700: os._exit(0)
         try:
