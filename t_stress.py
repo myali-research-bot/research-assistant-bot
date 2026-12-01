@@ -192,7 +192,7 @@ try:
         sent.clear(); bot.state.pop(CID, None)
         try:
             fn = {"summarize": bot.do_summarize, "similarity": bot.do_similarity}[feat]
-            th = threading.Thread(target=fn, args=(CID, {"text": inp} if False else inp), daemon=True)
+            th = threading.Thread(target=fn, args=(CID, inp), daemon=True)
             th.start(); th.join(30)
             check(True, feat, ("empty" if not inp else f"{len(inp)//1000}k chars"), "no hang/crash")
         except Exception as e:
