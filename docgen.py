@@ -93,7 +93,8 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     tsize = 40 if tl <= 45 else (34 if tl <= 85 else 28)   # title is the dominant element; long titles shrink a step and wrap
     est_lines = max(1, -(-tl // (18 if tsize == 40 else (22 if tsize == 34 else 28))))  # rough chars/line at that size
     for _ in range(5 if est_lines <= 1 else 3): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
-    q = _para(d, meta.get("kind_label", "بحث"), 26, True, WD_ALIGN_PARAGRAPH.CENTER, 1.2, False)
+    kl = meta.get("kind_label", "بحث")
+    q = _para(d, kl, 26 if len(kl) <= 20 else 20, True, WD_ALIGN_PARAGRAPH.CENTER, 1.2, False)
     for r in q.runs: _color(r, "B8860B"); pass
     q = _para(d, meta["title"], tsize, True, WD_ALIGN_PARAGRAPH.CENTER, 1.3, False)
     for r in q.runs: _color(r, "1F4E79")
