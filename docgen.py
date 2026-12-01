@@ -35,39 +35,64 @@ def _para(doc, text, size=14, bold=False, align=WD_ALIGN_PARAGRAPH.JUSTIFY, spac
     pf = p.paragraph_format; pf.line_spacing = spacing
     if indent and align == WD_ALIGN_PARAGRAPH.JUSTIFY: pf.first_line_indent = Cm(1)
     _font(p.add_run(text), size, bold); return p
-def _pagebreak(doc): doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+def _color(run, hexcolor):
+    from docx.shared import RGBColor
+    run.font.color.rgb = RGBColor.from_string(hexcolor)
+def _border(section, color="1F4E79"):
+    sp = section._sectPr; pb = OxmlElement("w:pgBorders"); pb.set(qn("w:offsetFrom"), "page")
+    for side, sz, sp_ in (("top", 24, 24), ("left", 24, 24), ("bottom", 24, 24), ("right", 24, 24)):
+        e = OxmlElement(f"w:{side}"); e.set(qn("w:val"), "double"); e.set(qn("w:sz"), str(sz)); e.set(qn("w:space"), str(sp_)); e.set(qn("w:color"), color); pb.append(e)
+    # pgBorders must come after pgMar
+    mar = sp.find(qn("w:pgMar")); mar.addnext(pb)
+def _heading(doc, text, size=16, align=WD_ALIGN_PARAGRAPH.CENTER, break_before=False, color="1F4E79"):
+    p = _para(doc, text, size, True, align, 1.5, False)
+    p.paragraph_format.page_break_before = break_before; p.paragraph_format.keep_with_next = True
+    for r in p.runs: _color(r, color)
+    return p
 
-def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.54):
+def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.54, logo=None):
     """meta: title, university, faculty, student, supervisor, year. sections: [(heading, body)]"""
+    from docx.enum.section import WD_SECTION
     d = Document()
     s = d.sections[0]
     s.page_height, s.page_width = Cm(29.7), Cm(21.0)
     s.left_margin = s.right_margin = s.top_margin = s.bottom_margin = Cm(margin_cm)
     st = d.styles["Normal"]; st.font.name = FONT; st.font.size = Pt(14)
-    _page_number_footer(s)
-    # cover (page 1)
-    for k, size, bold in (("university", 18, True), ("faculty", 16, True)):
-        if meta.get(k): _para(d, meta[k], size, bold, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
-    for _ in range(4): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
-    _para(d, meta["title"], 24, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    # ---- cover (page 1, framed) ----
+    if logo:
+        p = d.add_paragraph(); _rtl(p, WD_ALIGN_PARAGRAPH.CENTER); p.alignment = WD_ALIGN_PARAGRAPH.LEFT   # bidi paragraph: start edge = far right
+        p.add_run().add_picture(logo, height=Cm(3.2))
+    for k, size in (("university", 20), ("faculty", 16)):
+        if meta.get(k):
+            q = _para(d, meta[k], size, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+            for r in q.runs: _color(r, "1F4E79")
+    for _ in range(3): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    q = _para(d, meta.get("kind_label", "بحث"), 54, True, WD_ALIGN_PARAGRAPH.CENTER, 1.2, False)
+    for r in q.runs: _color(r, "B8860B"); r.font.name = "Sakkal Majalla"; r._r.rPr.rFonts.set(qn("w:cs"), "Sakkal Majalla")
+    q = _para(d, meta["title"], 24, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    for r in q.runs: _color(r, "1F4E79")
     for _ in range(4): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     for k, label in (("student", "إعداد الطالب"), ("supervisor", "إشراف")):
         if meta.get(k): _para(d, f"{label}: {meta[k]}", 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     if meta.get("year"): _para(d, str(meta["year"]), 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
-    _pagebreak(d)
-    # intro (page 2)
-    _para(d, "مقدمة", 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    # ---- body in a new section (no frame) ----
+    body = d.add_section(WD_SECTION.NEW_PAGE)
+    _border(d.sections[0])
+    body.footer.is_linked_to_previous = False
+    _page_number_footer(body)
+    _heading(d, "مقدمة")
     for t in intro.split("\n\n"): _para(d, t.strip())
-    for h, body in sections:
-        _para(d, h, 16, True, WD_ALIGN_PARAGRAPH.RIGHT, 1.5, False)
-        for t in body.split("\n\n"): _para(d, t.strip())
-    _para(d, "خاتمة", 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    first = True
+    for h, txt in sections:
+        _heading(d, h, 16, WD_ALIGN_PARAGRAPH.RIGHT, break_before=first); first = False
+        for t in txt.split("\n\n"): _para(d, t.strip())
+    _heading(d, "خاتمة")
     for t in conclusion.split("\n\n"): _para(d, t.strip())
-    _pagebreak(d)
-    _para(d, "قائمة المراجع", 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    _heading(d, "قائمة المراجع", break_before=True)
     for r in refs_text:
-        p = _para(d, r, 14, False, WD_ALIGN_PARAGRAPH.RIGHT if re.search(r"[\u0600-\u06FF]", r) else WD_ALIGN_PARAGRAPH.LEFT, 1.5, False)
-        if not re.search(r"[\u0600-\u06FF]", r):  # foreign refs LTR
+        is_ar = bool(re.search(r"[\u0600-\u06FF]", r))
+        p = _para(d, r, 14, False, WD_ALIGN_PARAGRAPH.RIGHT if is_ar else WD_ALIGN_PARAGRAPH.LEFT, 1.5, False)
+        if not is_ar:  # foreign refs LTR
             bidi = p._p.pPr.find(qn("w:bidi")); p._p.pPr.remove(bidi); p.alignment = WD_ALIGN_PARAGRAPH.LEFT
         p.paragraph_format.left_indent = Cm(1.25); p.paragraph_format.first_line_indent = Cm(-1.25)
     d.save(path); return path
@@ -80,3 +105,6 @@ def to_pdf(docx_path):
 def pdf_pages(pdf):
     o = subprocess.run(["pdfinfo", pdf], capture_output=True, text=True).stdout
     return int(re.search(r"Pages:\s+(\d+)", o).group(1))
+
+def page_text(pdf, n):
+    return subprocess.run(["pdftotext", "-f", str(n), "-l", str(n), "-layout", pdf, "-"], capture_output=True, text=True).stdout
