@@ -538,7 +538,10 @@ def on_callback(cq):
     elif k == "l": st["job"]["language"] = v
     elif k == "u": st["job"]["university"] = UNIS.get(v, "-"); st["job"]["faculty"] = st["job"].get("faculty") or ("-" if v == "none" else "")
     elif k == "c": st["job"]["faculty"] = FACULTIES.get(v, "-")
-    elif k == "x": st["await"] = v; return send(cid, {"pages": "اكتب عدد الصفحات (رقم):", "field": "اكتب التخصص:", "uni": "اكتب اسم الجامعة:", "fac": "اكتب اسم الكلية:"}[v])
+    elif k == "x":
+        _xm = {"pages": "اكتب عدد الصفحات (رقم):", "field": "اكتب التخصص:", "uni": "اكتب اسم الجامعة:", "fac": "اكتب اسم الكلية:"}
+        if v not in _xm: return
+        st["await"] = v; return send(cid, _xm[v])
     elif k == "go": st["confirmed"] = True
     elif k == "cv":
         state[cid] = {"await": "other:convert:" + v, "job": {}}
@@ -583,6 +586,7 @@ def on_callback(cq):
         if v == "cv":
             return ask(cid, "📄 عمل CV (سيرة ذاتية Word + PDF، مع خطاب تقديم لو حبيت). اختر اللغة:", [[("عربي", "cvl:ar"), ("English", "cvl:en")]])
         if v == "history": return do_history(cid)
+        if v not in OTHER: return menu(cid)
         return send(cid, f"{OTHER[v][0]}: ابعتلي النص أو الصوت أو الصورة (ممكن مع تعليمات في الكابشن).")
     if cid in state: step(cid)
 def handle(msg):
@@ -713,6 +717,12 @@ def main():
         HTTPServer(("0.0.0.0", port), H).serve_forever(); return
     threading.Thread(target=lambda: HTTPServer(("0.0.0.0", port), H).serve_forever(), daemon=True).start()
     tg("deleteWebhook"); off = 0
+    try:   # boot notice, throttled to once per 30 min via the store
+        _bt, _ = store._get("boot.txt") if store.ON else (None, None)
+        if time.time() - float(_bt or 0) > 1800:
+            send(OWNER, "✅ البوت رجع يشتغل بعد تحديث. لو كان عندك طلب وقف، ابعته تاني من الأول.")
+            if store.ON: store.put("boot.txt", str(time.time()))
+    except Exception: pass
     threading.Thread(target=resume_jobs, daemon=True).start()
     while True:
         if HEAD0 and time.time() - LAST_CHK[0] > 90:
