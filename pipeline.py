@@ -9,7 +9,7 @@ def classify(text, media=None):
 def plan(topic, field, kind, pages, lang):
     nsec = max(2, min(12, round((pages - 3) / 1.4)))
     p = (f"ضع خطة {'رسالة' if kind=='thesis' else 'بحث'} في موضوع: {topic}\nالتخصص: {field}\nعدد الصفحات المطلوب: {pages}\n"
-         f"أعد JSON بالمفاتيح: title, sections (قائمة من {nsec} عناوين مباحث عربية مرقمة مثل 'المبحث الأول: ...'), "
+         f"أعد JSON بالمفاتيح: title (عنوان رئيسي قصير فقط، بدون عنوان فرعي وبدون نقطتين), sections (قائمة من {nsec} عناوين مباحث عربية مرقمة مثل 'المبحث الأول: ...'), "
          "queries (4 عبارات بحث إنجليزية قصيرة للعثور على دراسات سابقة), arabic_queries (4 عبارات بحث عربية قصيرة).")
     return llm.ask(p, SYS_AR, json_mode=True, temperature=0.3)
 def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0):
@@ -42,6 +42,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     found = memo("refs", get_refs)
     ordered = refs.sort_refs(found)
     n_ar = sum(1 for r in ordered if r["ar"]); n_en = len(ordered) - n_ar
+    pl["title"] = re.split(r"[:：]", pl["title"])[0].strip() or pl["title"]
     heads = pl["sections"]
     refs_pages = max(1, -(-len(ordered) // 6))
     avail = max(1.0, pages - 2 - refs_pages)             # pages left for topics + conclusion
