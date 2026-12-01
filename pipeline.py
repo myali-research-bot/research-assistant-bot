@@ -46,7 +46,9 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             if r["doi"] not in seen: seen.add(r["doi"]); out.append(r)
         return out[:want + max(3, want // 3)]
     found = memo("refs", get_refs)
+    cap = 6 if pages <= 6 else (12 if pages <= 12 else max(12, pages))
     ordered = refs.sort_refs(found)
+    ordered = refs.sort_refs(sorted(found, key=lambda r: not r['ar'])[:cap]) if len(found) > cap else ordered
     n_ar = sum(1 for r in ordered if r["ar"]); n_en = len(ordered) - n_ar
     pl["title"] = re.split(r"[:：]", pl["title"])[0].strip() or pl["title"]
     heads = pl["sections"]
@@ -87,21 +89,49 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             ps = intro.split("\n\n"); ps[-1] += " " + more; intro = "\n\n".join(ps)
         else: break
         pdf, n = render()
-    for it in range(8):
+    def ref_start():
+        for k in range(n, 1, -1):
+            if "قائمة المراجع" in docgen.page_text(pdf, k): return k
+        return n
+    def trim_units(total):
+        """cut `total` words spread over all sections and the conclusion (sentence granularity, never below ~25 words per last paragraph)."""
+        nonlocal secs, concl
+        units = len(secs) + 1; per = max(15, int(total / units) + 1)
+        def cut_text(t):
+            ps = t.split("\n\n"); words = ps[-1].split()
+            if len(words) <= 25: return t
+            keep = max(25, len(words) - per); last = " ".join(words[:keep])
+            if keep < len(words): last = trim_last_sentence(last) if len(last.split()) > 25 else last
+            ps[-1] = last; return "\n\n".join(ps)
+        secs = [(h, cut_text(t)) for h, t in secs]; concl = cut_text(concl)
+    prev = None
+    for it in range(5):
         if n == pages: break
-        progress(f"أضبط عدد الصفحات وأجهّز الملف النهائي (محاولة {it + 1}: الحالي {n} والمطلوب {pages})...")
-        d = pages - n
-        if d > 0:
-            per = max(40, int(d * 215 / len(secs)))
-            def grow(j):
-                ex_t = write_part("امتداد لنفس الفقرة الأخيرة يعمّق الفكرة ولا يكرر ما سبق", pl["title"], topic + " - " + secs[j][0], per, found, heads, 1).strip()
-                ps = secs[j][1].split("\n\n"); ps[-1] = ps[-1] + " " + ex_t; return (secs[j][0], "\n\n".join(ps))
-            with ThreadPoolExecutor(3) as ex2: secs = list(ex2.map(grow, range(len(secs))))
-        else:
-            cut = int(-d * 215 / len(secs)) if d < -1 else 25
-            def shrink(sec):
-                ps = sec[1].split("\n\n"); words = ps[-1].split(); keep = max(25, len(words) - cut)
-                ps[-1] = trim_last_sentence(" ".join(words[:keep])) if keep < len(words) else trim_last_sentence(ps[-1]); return (sec[0], "\n\n".join(ps))
-            secs = [shrink(s) for s in secs]
-        pdf, n = render()
-    return dict(docx=path, pdf=pdf, pages=n, refs=len(ordered), refs_ar=n_ar, refs_en=n_en, title=pl["title"])
+        try:
+            progress(f"أضبط عدد الصفحات وأجهّز الملف النهائي (محاولة {it + 1}: الحالي {n} والمطلوب {pages})...")
+            rs = ref_start(); fullw = max([lines(k) for k in range(3, max(4, rs))] or [200]); lastw = lines(rs - 1) if rs > 3 else 0
+            body_now = rs - 1; body_want = pages - (n - rs + 1)
+            if body_now > body_want:       # too long: cut the overflow
+                spill = (body_now - body_want - 1) * fullw + lastw
+                trim_units(spill * 1.1 + 10)
+            elif body_now < body_want:     # too short: add what is missing (slightly under, then fine-tune)
+                need = (body_want - body_now) * fullw - lastw
+                per = max(30, int(need * 0.92 / len(secs)))
+                def grow(j, per=per):
+                    ex_t = write_part("امتداد لنفس الفقرة الأخيرة يعمّق الفكرة ولا يكرر ما سبق", pl["title"], topic + " - " + secs[j][0], per, found, heads, 1).strip()
+                    ps = secs[j][1].split("\n\n"); ps[-1] = ps[-1] + " " + ex_t; return (secs[j][0], "\n\n".join(ps))
+                with ThreadPoolExecutor(3) as ex2: secs = list(ex2.map(grow, range(len(secs))))
+            else:                          # body right but refs page count differs: drop refs to fit
+                if len(fmt) > 6: fmt = fmt[:-min(3, len(fmt) - 6)]
+            pdf, n = render()
+        except Exception:
+            import traceback; traceback.print_exc(); break
+    # deterministic fallback: still too long -> shorten references, then trim harder; never fail
+    for _ in range(6):
+        if n <= pages: break
+        try:
+            if len(fmt) > 6: fmt = fmt[:-min(3, len(fmt) - 6)]
+            else: trim_units(60)
+            pdf, n = render()
+        except Exception: break
+    return dict(docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"])
