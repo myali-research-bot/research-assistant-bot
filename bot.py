@@ -134,8 +134,30 @@ def menu(cid):
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["thesis"], "t:thesis")],
         [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
         [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
-        [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [(OTHER["transcribe"][0], "o:transcribe"), ("🗂 سجل أعمالي", "o:history")], [("ℹ️ مساعدة", "m:help")]])
+        [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل CV", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")]])
 active = {}
+def cv_ask(cid, st):
+    """Ask the current CV question (with a skip button for optional fields), or polish when done."""
+    s = st["cvs"]
+    if s.stage == "confirm" or s.next_question() is None: return cv_polish(cid, st)
+    q = s.next_question()
+    rows = [[("⏭ " + q["buttons"][0]["label"], "cvskip")]] if q["buttons"] else []
+    ask(cid, q["text"], rows)
+def _cv_files(res):
+    """modE returns plain path strings; run_feature needs {path, caption} dicts."""
+    res["files"] = [f if isinstance(f, dict) else {"path": f, "caption": os.path.basename(f)} for f in res.get("files") or []]
+    return res
+def cv_polish(cid, st):
+    """Polish the collected answers (model rephrases, facts guarded) then show Confirm/Edit."""
+    send(cid, "⏳ لحظة، برتّب البيانات وحسّن الصياغة من غير ما أضيف أي معلومة...")
+    def work():
+        try:
+            res = st["cvs"].summary(progress=lambda m: None)
+            st["await"] = "cv:confirm"
+            ask(cid, res["text"][:3700], [[("✅ تأكيد وإنشاء الملفات", "cvok")], [("✏️ تعديل حقل", "cvedit")]])
+        except Exception:
+            traceback.print_exc(); state.pop(cid, None); send(cid, "حصل خطأ أثناء تجهيز البيانات، جرّب تاني من القائمة.")
+    threading.Thread(target=work, daemon=True).start()
 def status_text(a, t0, est):
     el = int(time.time() - t0); p = a.get("pct", 3)
     # blend: time-based creep inside a stage so the bar keeps moving, capped below the next stage
@@ -477,6 +499,33 @@ def on_callback(cq):
     if k == "rw":
         state[cid] = {"await": "other:rewrite", "job": {}, "rw_mode": v}
         return send(cid, f"تمام: {RW_LABELS.get(v, v)}. ابعت النص اللي عايز إعادة صياغته.")
+    if k == "cvl":
+        import modE_cv
+        st = state.setdefault(cid, {"job": {}})
+        st["cvs"] = modE_cv.Session(v); st["await"] = "cv"
+        return cv_ask(cid, st)
+    if k == "cvskip":
+        st = state.get(cid) or {}
+        if not st.get("cvs") or st.get("await") != "cv": return menu(cid)
+        r = st["cvs"].answer("ما عنديش")
+        return cv_polish(cid, st) if r["stage"] == "confirm" else cv_ask(cid, st)
+    if k == "cvok":
+        st = state.pop(cid, {}) or {}
+        s = st.get("cvs")
+        if not s: return menu(cid)
+        wd = tempfile.mkdtemp()
+        return run_feature(cid, "عمل CV", lambda prog: _cv_files(s.accept(wd, progress=prog)))
+    if k == "cvedit":
+        if not (state.get(cid) or {}).get("cvs"): return menu(cid)
+        labels = [("الاسم", "name"), ("الهاتف", "phone"), ("البريد", "email"), ("الوظيفة المستهدفة", "target"),
+                  ("التعليم", "education"), ("المهارات", "skills"), ("اللغات", "languages"), ("الخبرات", "experience"), ("الدورات", "courses")]
+        rows = [[(a, "cve:" + b) for a, b in labels[i:i + 3]] for i in range(0, len(labels), 3)]
+        return ask(cid, "أي حقل تحب تعدّله؟", rows)
+    if k == "cve":
+        st = state.get(cid) or {}
+        if not st.get("cvs"): return menu(cid)
+        st["await"] = "cve:" + v
+        return send(cid, "اكتب القيمة الجديدة:")
     st = state.setdefault(cid, {"job": {}})
     if k == "t": state[cid] = {"job": {"type": v}}
     elif k == "p": st["job"]["pages"] = v
@@ -526,6 +575,8 @@ def on_callback(cq):
         if v == "grammar":
             state[cid] = {"await": "other:grammar", "job": {}}
             return send(cid, "✅ تدقيق لغوي: ابعتلي النص أو ملف Word/PDF، وهصحح الأخطاء الإملائية والنحوية وأرجعلك النسخة المصححة.")
+        if v == "cv":
+            return ask(cid, "📄 عمل CV (سيرة ذاتية Word + PDF، مع خطاب تقديم لو حبيت). اختر اللغة:", [[("عربي", "cvl:ar"), ("English", "cvl:en")]])
         if v == "history": return do_history(cid)
         return send(cid, f"{OTHER[v][0]}: ابعتلي النص أو الصوت أو الصورة (ممكن مع تعليمات في الكابشن).")
     if cid in state: step(cid)
@@ -570,6 +621,25 @@ def handle(msg):
             state.pop(cid, None); return threading.Thread(target=do_cite, args=(cid, msg, text, aw.rsplit(":", 1)[1]), daemon=True).start()
         if aw == "other:grammar":
             state.pop(cid, None); return threading.Thread(target=do_grammar, args=(cid, msg, text), daemon=True).start()
+        if aw == "cv":
+            s = st.get("cvs")
+            if not s: state.pop(cid, None); return menu(cid)
+            if not text: return cv_ask(cid, st)
+            r = s.answer(text)
+            if not r["ok"]:
+                send(cid, r["message"]); return cv_ask(cid, st)
+            return cv_polish(cid, st) if r["stage"] == "confirm" else cv_ask(cid, st)
+        if aw == "cv:confirm":
+            return ask(cid, "اختار من الأزرار:", [[("✅ تأكيد وإنشاء الملفات", "cvok")], [("✏️ تعديل حقل", "cvedit")]])
+        if aw and aw.startswith("cve:"):
+            s = st.get("cvs")
+            if not s: state.pop(cid, None); return menu(cid)
+            import modE_cv
+            key = aw.split(":", 1)[1]
+            ok, res = modE_cv.validate(key, text, s.lang)
+            if not ok: return send(cid, res)
+            s.edit(key, text)
+            return cv_polish(cid, st)
         if aw and aw.startswith("other:"):
             state.pop(cid, None); return menu(cid)
         if st and aw in ("uni", "fac") and text:
