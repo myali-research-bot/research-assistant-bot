@@ -6,6 +6,9 @@ on:
 concurrency:
   group: bot
   cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -25,12 +28,14 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
           OWNER_ID: "5550669288"
           MODA_CONTACT: "https://github.com/mohamed-research-bot26/research-assistant-bot"
           STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
           STORE_REPO: ${{ secrets.STORE_REPO }}
           LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
         run: |
+          export RUN_VER=$(cat RESTART_RUN 2>/dev/null || true)
           end=$((SECONDS+21000))
           while [ $SECONDS -lt $end ]; do
             git pull -q origin main || true
