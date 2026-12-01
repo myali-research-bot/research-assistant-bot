@@ -825,6 +825,48 @@ def _git(*a):
     except Exception: return ""
 LAST_CHK = [0.0]; LAST_ACT = [time.time()]
 HEAD0 = _git("rev-parse", "HEAD")
+
+# ---------------------------------------------------------------- update notices (owner-only bot): quick restart + full runner handover
+def _remote_file(name):
+    _git("fetch", "-q", "origin", "main"); return _git("show", "FETCH_HEAD:" + name)
+def _local_file(name):
+    try: return open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), encoding="utf-8").read().strip()
+    except Exception: return ""
+def _flag():
+    try: return (store._get("handover.txt")[0] or "").strip() if store.ON else ""
+    except Exception: return ""
+def _flag_set(v):
+    try:
+        if store.ON: store.put("handover.txt", v)
+    except Exception: pass
+def _flag_clear():
+    try:
+        if store.ON: store.delete("handover.txt")
+    except Exception: pass
+def handover_check():
+    """A new RESTART_RUN version on main means the workflow environment itself must restart (new secrets / runner setup).
+    Announce it once with the measured time, then hand over to a fresh run (needs GH_TOKEN; without it the run is swapped externally)."""
+    need, have = _local_file("RESTART_RUN"), os.environ.get("RUN_VER", "").strip()
+    if not need or need == have or not store.ON or _flag() == "full": return
+    eta = _local_file("RESTART_ETA") or "8"
+    send(OWNER, f"⚙️ فيه تحديث كامل للنظام هيتركّب دلوقتي. هياخد حوالي {eta} دقايق والبوت هيكون واقف فيهم، وهبعتلك رسالة أول ما أرجع.")
+    _flag_set("full"); print("HANDOVER_ANNOUNCED", flush=True)
+    tok, rid, repo = os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("GITHUB_REPOSITORY", "")
+    if tok and rid and repo:
+        h = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
+        try:
+            r1 = requests.post(f"https://api.github.com/repos/{repo}/actions/workflows/bot.yml/dispatches", headers=h, json={"ref": "main"}, timeout=30)
+            print("handover dispatch", r1.status_code, flush=True)
+            if r1.status_code in (200, 204):
+                time.sleep(3); r2 = requests.post(f"https://api.github.com/repos/{repo}/actions/runs/{rid}/cancel", headers=h, timeout=30)
+                print("handover cancel", r2.status_code, flush=True); time.sleep(120)
+        except Exception: traceback.print_exc()
+def back_notice():
+    """Runs at boot: tell the owner the update finished (only when an update notice was announced before)."""
+    f = _flag()
+    if not f: return False
+    if f == "full" and _local_file("RESTART_RUN") != os.environ.get("RUN_VER", "").strip(): return True   # still the old run, swap not done yet
+    send(OWNER, "✅ التحديث خلص والبوت رجع يشتغل. تقدر تكمل عادي، وأي طلب كان واقف ابعته تاني من الأول."); _flag_clear(); return True
 def _b_cv_build(cid, spec):
     import modE_cv
     s = modE_cv.Session(spec.get("lang", "ar"))
@@ -866,8 +908,9 @@ def main():
     threading.Thread(target=lambda: HTTPServer(("0.0.0.0", port), H).serve_forever(), daemon=True).start()
     tg("deleteWebhook"); off = 0
     try:   # boot notice, throttled to once per 30 min via the store
+        _noted = back_notice()
         _bt, _ = store._get("boot.txt") if store.ON else (None, None)
-        if time.time() - float(_bt or 0) > 1800:
+        if not _noted and time.time() - float(_bt or 0) > 1800:
             send(OWNER, "✅ البوت رجع يشتغل بعد تحديث. لو كان عندك طلب وقف، ابعته تاني من الأول.")
             if store.ON: store.put("boot.txt", str(time.time()))
     except Exception: pass
@@ -875,7 +918,15 @@ def main():
     while True:
         if HEAD0 and time.time() - LAST_CHK[0] > 90:
             LAST_CHK[0] = time.time(); rem = _git("ls-remote", "origin", "refs/heads/main").split("\t")[0]
-            if rem and rem != HEAD0 and not active and not QUEUE and time.time() - LAST_ACT[0] > 120: print("new version on main, restarting idle bot", flush=True); os._exit(0)
+            if not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
+                try: handover_check()
+                except Exception: traceback.print_exc()
+            if rem and rem != HEAD0 and not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
+                try:   # owner heads-up only for a deliberate release (NOTICE file = "on" on main), never for every dev commit
+                    if store.ON and _remote_file("NOTICE").strip() == "on" and _remote_file("RESTART_RUN").strip() == os.environ.get("RUN_VER", "").strip():
+                        send(OWNER, "🔄 فيه تحديث جديد هيتركّب دلوقتي. هياخد أقل من دقيقة وأرجعلك."); _flag_set("quick")
+                except Exception: pass
+                print("new version on main, restarting idle bot", flush=True); os._exit(0)
         if time.time() - START > 19200 and not active and not QUEUE: os._exit(0)   # ~5h20m: restart cleanly when idle, never mid-job
         if time.time() - START > 20700: os._exit(0)
         try:
