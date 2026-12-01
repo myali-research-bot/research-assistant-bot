@@ -18,7 +18,7 @@ llm._nothink["on"] = True
 try:
     L("health: " + json.dumps(llm.health(), ensure_ascii=False))
     llm.on_wait[0] = lambda m: L("WAIT: " + m)
-    res = pipeline.build("الإدمان وتأثيره على الصحة النفسية", "علوم", "research", 5, "ar", {}, "testout/work", lambda m: L("PROGRESS: " + m), {})
+    res = pipeline.build("الإدمان وتأثيره على الصحة النفسية", "علوم", "research", 8, "ar", {"university": "جامعة الزقازيق", "faculty": "كلية العلوم"}, "testout/work", lambda m: L("PROGRESS: " + m), {})
     L(f"DONE pages={res['pages']} refs={res['refs']} title={res['title']}")
     shutil.copy(res["docx"], "testout/research.docx"); shutil.copy(res["pdf"], "testout/research.pdf")
 except Exception:
