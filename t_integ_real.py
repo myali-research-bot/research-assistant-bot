@@ -11,7 +11,8 @@ RUNS = [("ar5", "أثر استخدام وسائل التواصل الاجتما�
 meta = {"university": "جامعة الزقازيق", "faculty": "كلية الآداب", "student": "محمد علي", "supervisor": "أ.د أحمد حسن", "year": "2026"}
 for tag, topic, field, kind, N, lang in RUNS:
     t1 = time.time()
-    try:
+    for _att in (1, 2):
+     try:
         res = pipeline.build(topic, field, kind, N, lang, dict(meta, logo=bot_logo.get()), f"{O}/work{tag}", lambda m: L(f"[{tag}] PROGRESS: " + m), {})
         L(f"DONE {tag}: pages={res['pages']} refs={res['refs']} took {time.time()-t1:.0f}s")
         L("INTEGRITY: " + json.dumps(res.get("integrity"), ensure_ascii=False, default=str))
@@ -25,6 +26,8 @@ for tag, topic, field, kind, N, lang in RUNS:
         unlisted = [n for n in names if n.split()[0].lower() not in rl.lower()]
         L(f"NAMED-STUDY MENTIONS in text: {names}; NOT IN REFERENCE LIST: {unlisted}")
         L("REFLIST:\n" + "\n".join(l for l in txt.splitlines() if "doi.org" in l))
-    except Exception:
-        L(f"FAILED {tag} after {time.time()-t1:.0f}s:\n" + traceback.format_exc())
+        break
+     except Exception:
+        L(f"FAILED {tag} attempt {_att} after {time.time()-t1:.0f}s:\n" + traceback.format_exc())
+        if _att == 1: time.sleep(45); continue
     open(f"{O}/timing.log", "w").write("\n".join(log))
