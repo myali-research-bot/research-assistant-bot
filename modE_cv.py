@@ -347,6 +347,110 @@ def _smatch(a, b):
 def _stem_in(st, others):
     return any(_smatch(st, o) for o in others)
 
+
+_FILLER_STEMS = {_stem(w) for w in "اشتغل اشتغلت كنت كنا بعمل بشتغل بساعد ساعدت بحب بعرف عرفت شويه كويس كويسه لسه برضه برضو حاجه حاجات شغل يعني كده كدا كتير بتاع بتاعت عندي عندنا معايا عايز عاوز".split()}
+
+_MODEST_WORDS = ("متقدم متقدمه خبير خبيره اتقان متمكن متمكنه ممتاز ممتازه قوي قويه محترف محترفه احترافي احترافيه بارع بارعه رائد رائده "
+                 "متفوق متفوقه متميز متميزه ناجح ناجحه متعمق متعمقه advanced expert proficient senior excellent strong outstanding seasoned mastering").split()
+_MODEST_NORM = {_norm(w) for w in _MODEST_WORDS}
+
+
+def _edit1(a, b):
+    """True when stems differ by at most one char (colloquial vs fusha spelling, e.g. ضرايب/ضريب)."""
+    if a == b:
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        return sum(x != y for x, y in zip(a, b)) == 1
+    if la > lb:
+        a, b = b, a
+        la, lb = lb, la
+    i = j = skips = 0
+    while i < la and j < lb:
+        if a[i] == b[j]:
+            i += 1; j += 1
+        else:
+            skips += 1
+            j += 1
+            if skips > 1:
+                return False
+    return True
+
+
+def _distinctive_missing(value, source):
+    """Distinctive source content words (normalized len>=4, not filler, not digits) that vanished from the polished value."""
+    v = json.dumps(value, ensure_ascii=False) if isinstance(value, (list, tuple, dict)) else str(value or "")
+    vs = _stems(v)
+    missing = []
+    for w in re.findall(r"\w+", _norm(source)):
+        if len(w) < 4 or w.isdigit() or w in _STOP:
+            continue
+        st = _stem(w)
+        if st in _FILLER_STEMS or _stem(st) in _FILLER_STEMS:
+            continue
+        if not (_stem_in(st, vs) or any(_edit1(st, o) for o in vs)) and w not in missing:
+            missing.append(w)
+    return missing
+
+
+def _modest_ok(value, source):
+    """No strength/quality upgrades: banned claim words must exist in the user's own text."""
+    v = json.dumps(value, ensure_ascii=False) if isinstance(value, (list, tuple, dict)) else str(value or "")
+    vt = _tokens(v)
+    bad = _MODEST_NORM & vt
+    if not bad:
+        return True
+    exact = {_stem(w) for w in re.findall(r"\w+", _norm(source))}
+    return all(_stem(b) in exact for b in bad)
+
+
+def _dedouble_variants(w):
+    out = []
+    for i in range(1, len(w)):
+        if w[i] == w[i - 1]:
+            out.append(w[:i] + w[i + 1:])
+    return out
+
+
+def _spell_snap(value, source):
+    """Fix small model typos: a polished word that matches no source stem but whose de-doubled form does gets snapped back."""
+    if isinstance(value, list):
+        return [_spell_snap(v, source) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_spell_snap(v, source) for v in value)
+    if isinstance(value, dict):
+        return {k: _spell_snap(v, source) for k, v in value.items()}
+    v = str(value or "")
+    if not v.strip():
+        return value
+    exact = {_stem(w) for w in re.findall(r"\w+", _norm(source))}
+    def fix(m):
+        w = m.group(0)
+        if re.search(r"[a-zA-Z0-9]", w) or len(_norm(w)) < 4:
+            return w
+        if _stem(w) in exact:
+            return w
+        for var in _dedouble_variants(_norm(w)):
+            if _stem(var) in exact:
+                return var
+        return w
+    return re.sub(r"[\w\u0621-\u064a]+", fix, v)
+
+
+def _strip_filler(value):
+    """Remove empty filler openers the model adds (e.g. 'الحصول على') from bullets/lines."""
+    if isinstance(value, list):
+        return [_strip_filler(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_strip_filler(v) for v in value)
+    if isinstance(value, dict):
+        return {k: _strip_filler(v) for k, v in value.items()}
+    v = str(value or "")
+    v2 = re.sub(r"^\s*(الحصول على|الحصول علي)\s+", "", v.strip())
+    return v2
+
 def fact_guard(value, source):
     """Free-text guard: no invented numbers/dates. Rewording is allowed and expected."""
     if isinstance(value, (list, tuple)):
@@ -390,17 +494,20 @@ def _entry_ok(e, source):
     return fact_guard(e.get("years", ""), source) and fact_guard(e.get("bullets") or [], source)
 
 def _polish_ok(key, val, field_src, full_src):
-    """Per-field acceptance of the model's polished version: no invented numbers/dates/entities, no dropped facts."""
+    """Per-field acceptance of the model's polished version: no invented numbers/dates/entities, no dropped facts, no strength upgrades."""
     src = (field_src or "") + "\n" + (full_src or "")
     fsrc = field_src or full_src
+    if not _modest_ok(val, fsrc):
+        return False
     if key in ("name", "target"):
         return _strict_ground(val, fsrc) and _keeps_facts(val, fsrc, 0.8)
     if key in ("education", "experience", "projects", "activities"):
-        return all(_entry_ok(e, src) for e in val) and _keeps_facts(val, fsrc, 0.5)
+        return (all(_entry_ok(e, src) for e in val) and _keeps_facts(val, fsrc, 0.5)
+                and not _distinctive_missing(val, fsrc))
     if key in ("skills", "languages", "courses", "extra", "contact"):
-        return fact_guard(val, src) and _keeps_facts(val, fsrc, 0.25)
+        return fact_guard(val, src) and _keeps_facts(val, fsrc, 0.25) and not _distinctive_missing(val, fsrc)
     if key == "summary":
-        return fact_guard(val, full_src)
+        return fact_guard(val, full_src) and not _distinctive_missing(val, "")
     return True
 
 
@@ -471,8 +578,10 @@ def structure(raw, lang="ar", progress=None, notes=None):
              f"\nWrite values in {langname}" + (" (professional formal Modern Standard Arabic - fusha, NOT colloquial Egyptian)" if lang == "ar" else " (professional formal English)") + ". STRICT RULES: use only facts present in the user data below. "
              "Never add jobs, degrees, employers, dates, numbers, skills or achievements. IMPROVE the wording: fix grammar and "
              "spelling, use professional CV phrasing, split entries, and turn the user's own described duties into short "
-             "action-verb bullets, keeping every fact unchanged. "
-             "summary: 2-3 sentences polishing the user's own profile text; if none was given, write a short summary using ONLY the target role, education and skills given (no claims about experience level, years or personal qualities). Keep missing fields empty.\n"
+             "action-verb bullets, keeping every fact unchanged (including every place, organization and named tool). "
+             "NEVER upgrade level or quality claims: if the user says good/كويس, write جيد or جيد جداً - never متقدم, خبير, ممتاز, قوي, محترف or احترافي, "
+             "and never add adjectives about work environments or personal qualities. Write bullets directly, without openers like 'الحصول على'. "
+             "summary: 2-3 modest fact-only sentences polishing the user's own profile text; if none was given, write a short summary using ONLY the target role, education and skills given (no claims about experience level, years, skill strength or personal qualities). Keep missing fields empty.\n"
              f"Target role: {raw.get('target','')}\nUSER DATA:\n{src}")
         got = None; last_err = None
         for _try in range(3):
@@ -490,6 +599,8 @@ def structure(raw, lang="ar", progress=None, notes=None):
         bad = []
         for k in ("education", "experience", "projects", "activities", "extra", "skills", "languages", "courses", "contact"):
             v = got.get(k)
+            if v:
+                v = _strip_filler(_spell_snap(v, src))
             if v and _polish_ok(k, v, str(raw.get(k, "")), src):
                 out[k] = v
             elif v:
@@ -501,7 +612,33 @@ def structure(raw, lang="ar", progress=None, notes=None):
         sm = got.get("summary") or ""
         out["summary"] = sm if sm and _polish_ok("summary", sm, "", src) else base["summary"]
         if bad:
+            # one corrective re-ask naming exactly what was wrong, then final fallback to the user's own wording
+            try:
+                miss = {k: _distinctive_missing(got.get(k), str(raw.get(k, ""))) for k in bad}
+                fb = ("Some fields in your previous JSON were rejected: " + ", ".join(bad) +
+                      ". Reasons to fix: keep every named fact from the user data (missing: " +
+                      "; ".join(f"{k}: {', '.join(v) or '-'}" for k, v in miss.items()) +
+                      "), never add strength/level claims (متقدم, خبير, ممتاز, قوي, محترف, احترافي...) that the user did not say, and start bullets directly without 'الحصول على'. "
+                      "Return ONLY the full corrected JSON, same shape.")
+                got2 = _json_from(_ask(p + "\n\n" + fb))
+                still = []
+                for k in list(bad):
+                    v2 = got2.get(k)
+                    if v2:
+                        v2 = _strip_filler(_spell_snap(v2, src))
+                    if v2 and _polish_ok(k, v2, str(raw.get(k, "")), src):
+                        out[k] = v2
+                    else:
+                        still.append(k)
+                bad = still
+            except Exception:
+                pass
+        if bad:
             notes.append("kept your original wording for: " + ", ".join(bad))
+        for k in list(out):
+            if k.startswith("_"):
+                continue
+            out[k] = _strip_filler(_spell_snap(out[k], src))
         return out
     except Exception as e:
         base["_unpolished"] = True
