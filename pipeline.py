@@ -52,15 +52,15 @@ def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="a
 def pad_words(pages): return int(pages * 230)  # ~230 words/page at 14pt, 1.5 spacing, A4
 def keep_relevant(topic, cands):
     """Drop sources whose subject is not the research topic (a DOI-valid paper can still be off-topic). Model-judged; never raises.
-    Keeps at least 4 sources (or all if fewer) so a strict judge cannot starve the paper."""
-    if len(cands) <= 4: return cands
+    Keeps at least 6 sources (or all if fewer) so a strict judge cannot starve the paper."""
+    if len(cands) <= 6: return cands
     try:
         lines = "\n".join(f"{i}. {c['title']} | {(c.get('abstract') or '')[:220]}" for i, c in enumerate(cands))
         r = llm.ask(f"موضوع البحث: {topic}\nفيما يلي مصادر مرشحة. اختر أرقام المصادر التي يتناول موضوعها الرئيسي نفس موضوع البحث أو جزءاً مباشراً منه (متغيراته الأساسية)، واستبعد ما يتناول موضوعاً مختلفاً حتى لو تشابهت بعض الكلمات.\n{lines}\n"
                     'أعد JSON فقط: {"keep": [أرقام]}', json_mode=True, temperature=0.1, timeout=40)
         idx = [int(i) for i in (r.get("keep") or []) if isinstance(i, (int, float)) and 0 <= int(i) < len(cands)]
         kept = [cands[i] for i in dict.fromkeys(idx)]
-        return kept if len(kept) >= 4 else cands
+        return kept if len(kept) >= 6 else cands
     except Exception:
         return cands
 def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None):
