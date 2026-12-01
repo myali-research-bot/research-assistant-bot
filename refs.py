@@ -63,16 +63,24 @@ def verify(c):
                url="https://doi.org/" + c["doi"], verified=True, ar=is_arabic(t))
 
 def find_references(queries, want=10):
+    from concurrent.futures import ThreadPoolExecutor
+    def srch(args):
+        f, q = args
+        try: return f(q)
+        except Exception: return []
     seen, cands = set(), []
-    for q in queries:
-        for f in (search_openalex, search_crossref, search_s2):
-            for c in f(q):
+    with ThreadPoolExecutor(12) as ex:
+        for res in ex.map(srch, [(f, q) for q in queries for f in (search_openalex, search_crossref, search_s2)]):
+            for c in res:
                 if c["doi"] not in seen: seen.add(c["doi"]); cands.append(c)
+    def ver(c):
+        try: return verify(c)
+        except Exception: return None
     good = []
-    for c in cands:
-        v = verify(c)
-        if v: good.append(v)
-        if len(good) >= want: break
+    with ThreadPoolExecutor(10) as ex:
+        for v in ex.map(ver, cands[:want * 4]):
+            if v: good.append(v)
+            if len(good) >= want: break
     return good
 
 def fmt_apa(r):
