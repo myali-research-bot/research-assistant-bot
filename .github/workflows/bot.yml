@@ -26,6 +26,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OWNER_ID: "5550669288"
           MODA_CONTACT: "https://github.com/mohamed-research-bot26/research-assistant-bot"
+          STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
+          STORE_REPO: ${{ secrets.STORE_REPO }}
           LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
         run: |
           end=$((SECONDS+21000))
