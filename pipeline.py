@@ -136,7 +136,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     K_INTRO = "introduction" if en else "مقدمة"
     K_SEC = ("the chapter on" if en else "مبحث بعنوان:")
     K_CONCL = ("conclusion with findings and recommendations" if en else "خاتمة تتضمن النتائج والتوصيات")
-    K_GROW = ("a continuation of the last paragraph deepening the idea without repetition" if en else "امتداد لنفس الفقرة الأخيرة يعمّق الفكرة ولا يكرر ما سبق")
+    K_GROW = ("a continuation of the last paragraph deepening the idea without repetition and without any citations or researcher names" if en else "امتداد لنفس الفقرة الأخيرة يعمّق الفكرة ولا يكرر ما سبق، دون أي توثيق أو أسماء باحثين")
     K_INTRO_GROW = ("a continuation of the last introduction paragraph introducing the importance of the topic without repetition" if en else "امتداد للفقرة الأخيرة من المقدمة يعرّف بأهمية الموضوع ولا يكرر")
     heads = [strip_prefix(h) for h in heads]
     with ThreadPoolExecutor(3) as ex:
@@ -264,8 +264,10 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             elif body_now < body_want:     # too short: add what is missing (overshoot ~30%: the model underwrites, and trimming back is deterministic)
                 need = ((body_want - body_now) * fullw - lastw) * 1.3
                 secs = grow_all(need)
-            elif rs > 3 and lastw < 0.55 * fullw:  # right page count but the last body page is half-empty: fill it
-                secs = grow_all(int((fullw - lastw) * 0.85))
+            elif rs > 3 and lastw < 0.55 * fullw:  # right page count but the last body page is half-empty: grow the conclusion only (growing every section just pushes the boundary around)
+                need = int((0.8 * fullw - lastw) * 1.15)
+                ex_t = wp(K_GROW, pl["title"], topic, need, [], heads, 1, lang).strip()
+                ps = concl.split("\n\n"); ps[-1] = ps[-1] + " " + ex_t; concl = "\n\n".join(ps)
             else:                          # body right but refs page count differs: drop uncited refs to fit
                 if len(fmt) > 6: drop_refs(min(3, len(fmt) - 6))
             pdf, n = render()
