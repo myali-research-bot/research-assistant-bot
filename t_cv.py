@@ -59,31 +59,40 @@ cb("cvl:ar")
 check("اسمك الكامل" in sent[-1][1], "first question = name")
 
 # invalid name re-asked
+import modE_cv as modE
+QS = {q["key"]: q for q in modE.questions("ar")}
+def qcheck(key, label):
+    check(QS[key]["text"][:12] in sent[-1][1], "next = " + label)
+
 msg("سارة")
 check(any("كلمتين" in s[1] for s in sent if s[0] == "send"), "short name rejected")
 msg("سارة حسن علي")
-check("رقم الهاتف" in sent[-1][1], "next = phone")
+qcheck("phone", "phone")
 msg("abc")   # invalid phone
 check(any("الهاتف غير واضح" in s[1] for s in sent), "bad phone rejected")
 msg("01001234567")
-check("البريد" in sent[-1][1], "next = email")
+qcheck("email", "email")
 msg("not-an-email")
 check(any("البريد غير صحيح" in s[1] for s in sent), "bad email rejected")
 msg("sara@example.com")
-check("المستهدف" in sent[-1][1], "next = target")
+qcheck("target", "target")
 msg("محاسب مبتدئ")
-check("تعليمك" in sent[-1][1], "next = education")
+qcheck("objective", "objective (optional)")
+cb("cvskip")   # no objective
+qcheck("education", "education")
 msg("بكالوريوس محاسبة جامعة القاهرة 2024")
-check("مهاراتك" in sent[-1][1], "next = skills")
-msg("إكسل، تحليل بيانات")
-check("اللغات" in sent[-1][1], "next = languages")
-msg("العربية أم، الإنجليزية جيد")
-check("خبراتك" in sent[-1][1], "next = experience (optional)")
+qcheck("experience", "experience (optional)")
 
-# skip all optional questions via the skip button
-for _ in range(4):
+# skip remaining optional questions via the skip button until skills (required)
+for _ in range(3):   # experience, projects, activities
     cb("cvskip")
-    time.sleep(0.2)
+qcheck("skills", "skills")
+msg("إكسل، تحليل بيانات")
+qcheck("languages", "languages")
+msg("العربية أم، الإنجليزية جيد")
+qcheck("courses", "courses (optional)")
+for _ in range(4):   # courses, extra, city, job_post
+    cb("cvskip")
 # after last optional (job_post) the polish thread runs
 t0 = time.time()
 while time.time() - t0 < 20 and not any(s[0] == "ask" and any("cvok" == c for r in s[2] for _, c in r) for s in sent):
