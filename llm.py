@@ -48,8 +48,8 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
                 last = f"{model} {r.status_code}"
                 if r.status_code == 429:
                     if "per day" in r.text.lower() or "PerDay" in r.text: break
-                    _note("وصلنا لحد السرعة المجاني، بستنى ثواني وأكمل"); time.sleep(8 * (attempt + 1)); continue
-                if r.status_code >= 500: _note("خدمة جوجل عليها ضغط عالي دلوقتي، بستنى وأعيد المحاولة تلقائياً"); time.sleep(4 * (attempt + 1)); FAIL[model] = time.time() + 20; continue
+                    _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (attempt + 1)); continue
+                if r.status_code >= 500: _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(4 * (attempt + 1)); FAIL[model] = time.time() + 20; continue
                 FAIL[model] = time.time() + 600; break
-        _note("كل النماذج مشغولة لحظياً، بحاول تاني بعد شوية"); time.sleep(8 * (rnd + 1))
+        _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (rnd + 1))
     raise LLMError(last)
