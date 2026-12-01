@@ -13,23 +13,30 @@ def sendfile(cid, path, cap=""):
 def download(fid):
     p = tg("getFile", file_id=fid)["result"]["file_path"]
     return requests.get(f"{FILE}/{p}", timeout=60).content
-QUESTIONS = {"pages": "كام صفحة تريد؟", "field": "التخصص أو المجال؟", "language": "لغة الكتابة: عربي ولا إنجليزي؟"}
+QUESTIONS = {"topic": "إيه موضوع البحث بالتحديد؟", "pages": "كام صفحة تريد؟", "field": "التخصص أو المجال؟", "language": "لغة الكتابة: عربي ولا إنجليزي؟"}
+active = {}
 def run_job(cid, job):
     try:
+        def prog(m):
+            active[cid]["last"] = m; send(cid, "⏳ " + m)
         res = pipeline.build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
-                             {}, tempfile.mkdtemp(), lambda m: send(cid, "⏳ " + m))
+                             {}, tempfile.mkdtemp(), prog)
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (كل DOI اتفتح وتطابق العنوان والمؤلفين).")
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
     except llm.LLMError as e:
         send(cid, f"وصلت لحد الاستخدام المجاني أو فيه خطأ في النموذج ({e}). جرّب بعد شوية.")
     except Exception as e:
-        traceback.print_exc(); send(cid, "حصل خطأ غير متوقع أثناء التنفيذ، هحاول أصلحه.")
+        traceback.print_exc(); send(cid, "حصل خطأ أثناء التنفيذ: " + (type(e).__name__ + " " + str(e))[:300] + "\nابعت الطلب تاني.")
+    finally:
+        active.pop(cid, None)
 def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
     if uid != OWNER: return  # locked to owner
     text = msg.get("text") or msg.get("caption") or ""
     if text.startswith("/start"):
         return send(cid, "أهلاً. ابعتلي طلبك نص أو صوت أو صورة: بحث، رسالة ماجستير/دكتوراه، ترجمة، تنسيق، أو تفريغ. هسألك عن عدد الصفحات والتخصص واللغة لو ناقصين.")
+    if cid in active:   # a job is running: any message gets a status reply, never re-parsed
+        return send(cid, "الشغل شغال دلوقتي، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص، استنى من فضلك.")
     st = state.get(cid)
     media = None
     try:
@@ -44,13 +51,14 @@ def handle(msg):
         else:
             job = pipeline.classify(text, media)
             job = {k: v for k, v in job.items() if v not in (None, "", [])}
-            if job.get("type") == "other": return send(cid, "مش واضح عندي نوع الطلب. هل هو بحث، رسالة علمية، ترجمة، تنسيق، أو تفريغ؟")
-        need = [k for k in ("pages", "field", "language") if not job.get(k)] if job.get("type") in ("research", "thesis") else []
+            if job.get("type") == "other": return send(cid, "مش واضح عندي نوع الطلب. ابعتلي مثلاً: اكتب بحث 5 صفحات عن ... ")
+        need = [k for k in ("topic", "pages", "field", "language") if not job.get(k)] if job.get("type") in ("research", "thesis") else []
         if need:
             state[cid] = {"job": job, "asking": need[0]}; return send(cid, QUESTIONS[need[0]])
         state.pop(cid, None)
         if job["type"] in ("research", "thesis"):
             send(cid, f"تمام. {job['type']} في «{job['topic']}»، {job['pages']} صفحة. هبدأ دلوقتي وأبلغك بالتقدم.")
+            active[cid] = {"last": "بدأت"}
             threading.Thread(target=run_job, args=(cid, job), daemon=True).start()
         else:
             out = pipeline.llm.ask(f"نفّذ الطلب التالي ({job['type']}): {job.get('text') or job.get('topic')}", pipeline.SYS_AR)
