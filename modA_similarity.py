@@ -677,12 +677,13 @@ def _rtl_para(p, align="right"):
     pPr = p._p.get_or_add_pPr()
     if _REPORT_RTL:
         pPr.append(OxmlElement("w:bidi"))
+    # jc is LOGICAL in bidi paragraphs: start edge (visual right in RTL) = jc left
     if align == "center":
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     elif align == "right":
-        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT if _REPORT_RTL else WD_ALIGN_PARAGRAPH.LEFT
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
     else:
-        p.alignment = WD_ALIGN_PARAGRAPH.LEFT if _REPORT_RTL else WD_ALIGN_PARAGRAPH.RIGHT
+        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
 
 
 def _run_font(run, size=BODY_PT, bold=False, color=None, highlight=False):
