@@ -17,9 +17,9 @@ def check_mabhath(pdf, tag):
     L(f"[{tag}] MABHATH pages: {hits if hits else 'NONE'}")
 RUNS = [
     ("ar5", "الإدمان وتأثيره على الصحة النفسية", "علوم", "research", 5, "ar",
-     {"university": "جامعة الزقازيق", "faculty": "كلية العلوم"}),
+     {"university": "جامعة الزقازيق", "faculty": "كلية العلوم", "student": "محمد علي", "supervisor": "أ.د أحمد حسن", "year": "2026"}),
     ("en5", "The impact of social media on adolescent mental health", "Psychology", "research", 5, "en",
-     {"university": "Zagazig University", "faculty": "Faculty of Arts"}),
+     {"university": "Zagazig University", "faculty": "Faculty of Arts", "student": "Mohamed Ali", "supervisor": "Prof. Ahmed Hassan", "year": "2026"}),
 ]
 for tag, topic, field, kind, N, lang, meta in RUNS:
     t1 = time.time()
