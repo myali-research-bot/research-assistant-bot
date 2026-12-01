@@ -6,7 +6,10 @@ def classify(text, media=None):
     p = ("حلل طلب المستخدم وأعد JSON فقط بالمفاتيح: type (research|master|phd|translation|formatting|transcription|rewrite|other) - master لرسالة الماجستير و phd لرسالة الدكتوراه, "
          "topic, pages (رقم أو null), field (التخصص أو null), language (ar|en|null), text (لو الطلب فيه نص للترجمة/التفريغ/التنسيق/إعادة الصياغة ضعه كاملاً، أو ملخص الصورة/الصوت)، "
          "missing (قائمة أسماء المفاتيح الناقصة من: pages, field, language). الطلب:\n" + (text or "(انظر الملف المرفق: لو صوت فرّغه، لو صورة استخرج نصها)"))
-    return llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1)
+    j = llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1)
+    if isinstance(j, list): j = j[0] if j and isinstance(j[0], dict) else {}
+    if not isinstance(j, dict): j = {}
+    return j
 KIND_AR = {"research": "بحث", "master": "رسالة ماجستير", "phd": "رسالة دكتوراه", "thesis": "رسالة"}
 KIND_EN = {"research": "research paper", "master": "master's thesis", "phd": "PhD dissertation", "thesis": "thesis"}
 STRUCT_AR = {"phd": " - يجب أن تتضمن المباحث: مراجعة الأدبيات، الإطار النظري، المنهجية، الإسهام العلمي الأصيل، وحدود الدراسة",
