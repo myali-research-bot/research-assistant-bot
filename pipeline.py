@@ -3,23 +3,29 @@ import llm, refs, docgen
 SYS_AR = "أنت باحث أكاديمي محترف. تكتب بلغة عربية فصحى سليمة وأسلوب أكاديمي دقيق. لا تخترع مراجع ولا أرقام ولا اقتباسات. لا تستخدم الماركداون ولا النجوم ولا الرموز، فقط فقرات نثرية."
 SYS_EN = "You are a professional academic researcher. You write in clear, precise academic English. Never invent references, numbers or quotations. No markdown, no asterisks or symbols, only plain prose paragraphs."
 def classify(text, media=None):
-    p = ("حلل طلب المستخدم وأعد JSON فقط بالمفاتيح: type (research|thesis|translation|formatting|transcription|rewrite|other), "
+    p = ("حلل طلب المستخدم وأعد JSON فقط بالمفاتيح: type (research|master|phd|translation|formatting|transcription|rewrite|other) - master لرسالة الماجستير و phd لرسالة الدكتوراه, "
          "topic, pages (رقم أو null), field (التخصص أو null), language (ar|en|null), text (لو الطلب فيه نص للترجمة/التفريغ/التنسيق/إعادة الصياغة ضعه كاملاً، أو ملخص الصورة/الصوت)، "
          "missing (قائمة أسماء المفاتيح الناقصة من: pages, field, language). الطلب:\n" + (text or "(انظر الملف المرفق: لو صوت فرّغه، لو صورة استخرج نصها)"))
     return llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1)
+KIND_AR = {"research": "بحث", "master": "رسالة ماجستير", "phd": "رسالة دكتوراه", "thesis": "رسالة"}
+KIND_EN = {"research": "research paper", "master": "master's thesis", "phd": "PhD dissertation", "thesis": "thesis"}
+STRUCT_AR = {"phd": " - يجب أن تتضمن المباحث: مراجعة الأدبيات، الإطار النظري، المنهجية، الإسهام العلمي الأصيل، وحدود الدراسة",
+             "master": " - بالبنية المعتادة لرسائل الماجستير (الإطار العام، الدراسات السابقة، المنهجية، النتائج والمناقشة)"}
+STRUCT_EN = {"phd": " - the chapters must include: a literature review, a theoretical framework, methodology, the original contribution, and limitations",
+             "master": " - standard master's structure (background, literature, methodology, results and discussion)"}
 _PREFIX_RE = re.compile(r"^(المبحث|المطلب|الفصل|القسم|chapter|section|part)\s+[\w\u0621-\u064a]{1,12}\s*[:：\-–.]?\s*", re.IGNORECASE)
 def strip_prefix(h):
     return _PREFIX_RE.sub("", h).strip() or h
 def plan(topic, field, kind, pages, lang):
-    nsec = max(2, min(12, round((pages - 3) / 1.4)))
+    nsec = max(2, min(12, round((pages - 3) / (1.1 if kind == "phd" else 1.4))))
     if lang == "en":
-        p = (f"Plan a {'thesis' if kind=='thesis' else 'research paper'} on: {topic}\nField: {field}\nRequired pages: {pages}\n"
-             f"Return JSON with keys: title (short main title only, no subtitle, no colon), sections (list of {nsec} plain English chapter headings - each heading is ONLY the chapter topic, no numbering, no 'Chapter One' or 'Section 1' style prefixes), "
+        p = (f"Plan a {KIND_EN.get(kind, 'research paper')} on: {topic}\nField: {field}\nRequired pages: {pages}\n"
+             f"Return JSON with keys: title (short main title only, no subtitle, no colon), sections (list of {nsec} plain English chapter headings{STRUCT_EN.get(kind, '')} - each heading is ONLY the chapter topic, no numbering, no 'Chapter One' or 'Section 1' style prefixes), "
              "queries (4 short English search phrases to find prior studies), arabic_queries ([]).")
         pl = llm.ask(p, SYS_EN, json_mode=True, temperature=0.3)
     else:
-        p = (f"ضع خطة {'رسالة' if kind=='thesis' else 'بحث'} في موضوع: {topic}\nالتخصص: {field}\nعدد الصفحات المطلوب: {pages}\n"
-             f"أعد JSON بالمفاتيح: title (عنوان رئيسي قصير فقط، بدون عنوان فرعي وبدون نقطتين), sections (قائمة من {nsec} عناوين مباحث عربية - كل عنوان هو موضوع المبحث فقط، بدون أي ترقيم وبدون كلمات مثل 'المبحث الأول' إطلاقاً), "
+        p = (f"ضع خطة {KIND_AR.get(kind, 'بحث')} في موضوع: {topic}\nالتخصص: {field}\nعدد الصفحات المطلوب: {pages}\n"
+             f"أعد JSON بالمفاتيح: title (عنوان رئيسي قصير فقط، بدون عنوان فرعي وبدون نقطتين), sections (قائمة من {nsec} عناوين مباحث عربية{STRUCT_AR.get(kind, '')} - كل عنوان هو موضوع المبحث فقط، بدون أي ترقيم وبدون كلمات مثل 'المبحث الأول' إطلاقاً), "
              "queries (4 عبارات بحث إنجليزية قصيرة للعثور على دراسات سابقة), arabic_queries (4 عبارات بحث عربية قصيرة).")
         pl = llm.ask(p, SYS_AR, json_mode=True, temperature=0.3)
     pl["sections"] = [strip_prefix(h) for h in pl["sections"]]
@@ -98,10 +104,9 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         if lines and h and (lines[0].strip().rstrip("：:") == h.rstrip("：:")): lines.pop(0)
         return "\n".join(lines)
     secs = [(h, clean_body(h, t)) for h, t in secs]; concl = clean_body("", concl); intro = clean_body("", intro)
-    if en:
-        kind_label = "Thesis" if kind == "thesis" else "Research Paper"
-    else:
-        kind_label = "رسالة علمية" if kind == "thesis" else "بحث"
+    LABEL_EN = {"research": "Research Paper", "master": "Master's Thesis", "phd": "PhD Dissertation", "thesis": "Thesis"}
+    LABEL_AR = {"research": "بحث", "master": "رسالة مقدمة لنيل درجة الماجستير", "phd": "رسالة مقدمة لنيل درجة الدكتوراه", "thesis": "رسالة علمية"}
+    kind_label = (LABEL_EN if en else LABEL_AR).get(kind, LABEL_EN["research"] if en else LABEL_AR["research"])
     meta = dict(meta, title=pl["title"], kind_label=kind_label)
     path = os.path.join(workdir, "research.docx")
     fmt = [refs.fmt_apa(r) for r in ordered]
