@@ -2,6 +2,12 @@ import os, json, time, base64, re, requests
 KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 MODELS = ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.5-flash"]
 class LLMError(Exception): pass
+on_wait = [None]
+def _note(msg):
+    f = on_wait[0]
+    if f:
+        try: f(msg)
+        except Exception: pass
 FAIL = {}
 def health():
     out = {}
@@ -26,11 +32,11 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
     parts = [{"text": prompt}]
     if media: parts.append({"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}})
     last = None; t0 = time.time()
-    for rnd in range(3):
+    for rnd in range(5):
         order = [m for m in MODELS if FAIL.get(m, 0) < time.time()] or MODELS
         for model in order:
             for attempt in range(2):
-                if time.time() - t0 > 300: raise LLMError(last or "timeout")
+                if time.time() - t0 > 480: raise LLMError(last or "timeout")
                 try: r = _call(model, parts, system, json_mode, temperature, timeout)
                 except requests.exceptions.RequestException as e:
                     last = f"{model} timeout"; FAIL[model] = time.time() + 90; break   # slow model: move to the next one
@@ -42,8 +48,8 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
                 last = f"{model} {r.status_code}"
                 if r.status_code == 429:
                     if "per day" in r.text.lower() or "PerDay" in r.text: break
-                    time.sleep(6 * (attempt + 1)); continue
-                if r.status_code >= 500: time.sleep(2); FAIL[model] = time.time() + 60; continue
+                    _note("وصلنا لحد السرعة المجاني، بستنى ثواني وأكمل"); time.sleep(8 * (attempt + 1)); continue
+                if r.status_code >= 500: _note("خدمة جوجل عليها ضغط عالي دلوقتي، بستنى وأعيد المحاولة تلقائياً"); time.sleep(4 * (attempt + 1)); FAIL[model] = time.time() + 20; continue
                 FAIL[model] = time.time() + 600; break
-        time.sleep(3 * (rnd + 1))
+        _note("كل النماذج مشغولة لحظياً، بحاول تاني بعد شوية"); time.sleep(8 * (rnd + 1))
     raise LLMError(last)
