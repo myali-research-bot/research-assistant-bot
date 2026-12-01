@@ -8,19 +8,15 @@ try:
     r = requests.get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", headers={"x-goog-api-key": llm.KEY}, timeout=30)
     L("LISTMODELS %s: " % r.status_code + ",".join(m["name"].split("/")[1] for m in r.json().get("models", []) if "generateContent" in m.get("supportedGenerationMethods", [])))
 except Exception as e: L("listmodels err " + str(e))
-for m in llm.MODELS:
-    for think in (True, False):
-        try:
-            llm._nothink["on"] = think
-            r = llm._call(m, [{"text": "قل: تمام"}], timeout=30); L(f"DIAG {m} nothink={think} -> {r.status_code} {r.text[:260]!r}")
-        except Exception as e: L(f"DIAG {m} nothink={think} -> EXC {type(e).__name__}")
 llm._nothink["on"] = False
-try:
-    L("health: " + json.dumps(llm.health(), ensure_ascii=False))
-    llm.on_wait[0] = lambda m: L("WAIT: " + m)
-    res = pipeline.build("الإدمان وتأثيره على الصحة النفسية", "علوم", "research", 8, "ar", {"university": "جامعة الزقازيق", "faculty": "كلية العلوم"}, "testout/work", lambda m: L("PROGRESS: " + m), {})
-    L(f"DONE pages={res['pages']} refs={res['refs']} title={res['title']}")
-    shutil.copy(res["docx"], "testout/research.docx"); shutil.copy(res["pdf"], "testout/research.pdf")
-except Exception:
-    L("FAILED:\n" + traceback.format_exc())
-open("testout/timing.log", "w").write("\n".join(log))
+import bot_logo
+llm.on_wait[0] = lambda m: L("WAIT: " + m)
+for N in (5, 12, 20, 50):
+    t1 = time.time()
+    try:
+        res = pipeline.build("الإدمان وتأثيره على الصحة النفسية", "علوم", "research", N, "ar", {"university": "جامعة الزقازيق", "faculty": "كلية العلوم", "logo": bot_logo.get()}, f"testout/work{N}", lambda m: L(f"[{N}p] PROGRESS: " + m), {})
+        L(f"DONE {N}p -> pages={res['pages']} refs={res['refs']} (ar {res['refs_ar']}, en {res['refs_en']}) took {time.time()-t1:.0f}s")
+        shutil.copy(res["docx"], f"testout/research_{N}.docx"); shutil.copy(res["pdf"], f"testout/research_{N}.pdf")
+    except Exception:
+        L(f"FAILED {N}p after {time.time()-t1:.0f}s:\n" + traceback.format_exc())
+    open("testout/timing.log", "w").write("\n".join(log))
