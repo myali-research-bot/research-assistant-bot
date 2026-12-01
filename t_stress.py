@@ -221,11 +221,25 @@ try:
         check(False, "citations", "garbage", "EXC " + type(e).__name__)
     bot.state.pop(CID, None); bot.active.pop(CID, None)
 
-    # 10. non-owner is ignored everywhere
+    # 10. open to all: a stranger is served, but admin (/health) stays owner-only
     sent.clear()
-    msg("اكتب بحث", cid=999)
-    cb("o:pptx", cid=999)
-    check(not sent, "owner-gate", "stranger", "no reply to non-owner")
+    msg("/start", cid=999)
+    check(bool(sent), "open-all", "stranger /start", "gets the welcome")
+    sent.clear()
+    msg("/health", cid=999)
+    check(all("فحص الصحة" not in s for s in sent), "open-all", "stranger /health", "no admin data")
+    sent.clear()
+    bot.state.pop(999, None); bot.active.pop(999, None); bot.QUEUE.pop(999, None)
+
+    # 11. fair heavy scheduling: a second research job waits for the global slot
+    sent.clear()
+    bot.HEAVY_ACT[0] = bot.HEAVY_MAX
+    before = len(bot.QUEUE.get(CID) or [])
+    bot.start_or_queue(CID, "job", {"job": {}}, "بحث اختبار")
+    bot.HEAVY_ACT[0] = 0
+    q = bot.QUEUE.get(CID) or []
+    check(len(q) == before + 1 and q[-1]["fn"] == "job", "fair-queue", "heavy busy", "queued, not started")
+    bot.QUEUE.pop(CID, None); bot.active.pop(CID, None)
 
 finally:
     bot.download = _orig_download
