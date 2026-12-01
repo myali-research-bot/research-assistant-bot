@@ -100,19 +100,41 @@ def find_citations(text):
     return out
 
 
+_SENT_END = re.compile(r"[.!?؟…]")
+
+
+def _sentence_span(text, pos):
+    """(start, end) of the sentence containing pos: from after the previous sentence-ender
+    to the next one (inclusive), so a removed narrative citation leaves no dangling fragment."""
+    s = 0
+    for m in _SENT_END.finditer(text, 0, pos):
+        s = m.end()
+    while s < len(text) and text[s] in " \t\n":
+        s += 1
+    e = _SENT_END.search(text, pos)
+    return s, (e.end() if e else len(text))
+
+
 def check_citations(text, refs):
-    """Strip citations that point to no listed reference. Returns (clean_text, stats)."""
+    """Strip citations that point to no listed reference. Returns (clean_text, stats).
+    A bad parenthetical citation loses just its bracket; a bad narrative citation loses its
+    whole sentence, so text never ends in a fragment like "...سعت دراسة M."""
     cites = find_citations(text)
     ok, bad, used = 0, 0, set()
+    spans = []
     for c in cites:
         i = _match(c["name"], c["year"], refs)
         if i is None:
             bad += 1
-            if not c["multi"]:
-                text = text.replace(c["whole"], "", 1) if c["paren"] else text.replace(c["whole"], c["name"].split()[0], 1)
+            if c["multi"]:
+                continue  # one part of "(A, 2020; B, 2021)" is bad: removing the bracket would kill the good cite too
+            spans.append(c["span"] if c["paren"] else _sentence_span(text, c["span"][0]))
         else:
             ok += 1; used.add(i)
+    for s, e in sorted(set(spans), reverse=True):
+        text = text[:s] + text[e:]
     text = re.sub(r"\s+([.,،؛:])", r"\1", re.sub(r"[ \t]{2,}", " ", text))
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text, {"found": len(cites), "matched": ok, "removed": bad, "used": used}
 
 
