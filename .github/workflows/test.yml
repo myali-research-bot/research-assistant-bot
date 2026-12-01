@@ -5,7 +5,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,12 +16,13 @@ jobs:
       - name: Run pipeline
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
         run: python -u test_run.py
       - name: Publish output to test-output branch
         if: always()
         run: |
-          mkdir /tmp/pub; cp testout/research.docx testout/research.pdf testout/timing.log /tmp/pub/ 2>/dev/null || true
-          (cd /tmp/pub && pdftoppm -r 60 -png research.pdf pg) || true
+          mkdir /tmp/pub; cp testout/research_*.pdf testout/research_*.docx testout/timing.log /tmp/pub/ 2>/dev/null || true
+          (cd /tmp/pub && pdftoppm -r 60 -png research_5.pdf pg) || true
           cd /tmp/pub; git init -q; git config user.name test; git config user.email test@example.com
           git add -A; git commit -qm "test output"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/test-output
