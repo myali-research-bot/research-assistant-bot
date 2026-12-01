@@ -25,4 +25,5 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OWNER_ID: "5550669288"
+          LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
         run: timeout 21000 python -u bot.py || true
