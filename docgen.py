@@ -5,7 +5,16 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 
-FONT = "Simplified Arabic"
+FONT = "Times New Roman"
+def _fontconf():
+    # make the PDF render use Liberation Serif (metric-compatible with Times New Roman) and Amiri/Noto Naskh for Arabic glyphs
+    try:
+        cd = os.path.expanduser("~/.config/fontconfig"); os.makedirs(cd, exist_ok=True)
+        open(os.path.join(cd, "fonts.conf"), "w").write("""<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>
+<alias binding="same"><family>Times New Roman</family><prefer><family>Liberation Serif</family><family>Amiri</family><family>Noto Naskh Arabic</family></prefer></alias></fontconfig>""")
+        subprocess.run(["fc-cache", "-f"], capture_output=True, timeout=60)
+    except Exception: pass
+_fontconf()
 def _rtl(p, align=WD_ALIGN_PARAGRAPH.JUSTIFY):
     pPr = p._p.get_or_add_pPr()
     b = OxmlElement("w:bidi"); pPr.append(b)
@@ -62,14 +71,14 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     if logo:
         p = d.add_paragraph(); _rtl(p, WD_ALIGN_PARAGRAPH.CENTER); p.alignment = WD_ALIGN_PARAGRAPH.LEFT   # bidi paragraph: start edge = far right
         p.add_run().add_picture(logo, height=Cm(3.2))
-    for k, size in (("university", 13), ("faculty", 12)):
+    for k, size in (("university", 16), ("faculty", 14)):
         if meta.get(k):
             q = _para(d, meta[k], size, True, WD_ALIGN_PARAGRAPH.CENTER, 1.1, False); q.alignment = WD_ALIGN_PARAGRAPH.LEFT   # bidi: start edge = far right
             q.paragraph_format.space_after = Pt(0)
-            for r in q.runs: _color(r, "1F4E79")
+            for r in q.runs: _color(r, "6B3A1E")
     for _ in range(5): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     q = _para(d, meta.get("kind_label", "بحث"), 54, True, WD_ALIGN_PARAGRAPH.CENTER, 1.2, False)
-    for r in q.runs: _color(r, "B8860B"); r.font.name = "Sakkal Majalla"; r._r.rPr.rFonts.set(qn("w:cs"), "Sakkal Majalla")
+    for r in q.runs: _color(r, "B8860B"); pass
     q = _para(d, meta["title"], 24, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     for r in q.runs: _color(r, "1F4E79")
     for _ in range(4): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
