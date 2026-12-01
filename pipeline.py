@@ -43,9 +43,9 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     ordered = refs.sort_refs(found)
     n_ar = sum(1 for r in ordered if r["ar"]); n_en = len(ordered) - n_ar
     heads = pl["sections"]
-    refs_pages = max(1, -(-len(ordered) // 9))
+    refs_pages = max(1, -(-len(ordered) // 6))
     avail = max(1.0, pages - 2 - refs_pages)             # pages left for topics + conclusion
-    concl_w = int(230 * 0.45); intro_w = 250
+    concl_w = int(230 * 0.45); intro_w = 300
     body_pages = max(0.6, avail - 0.45 - 0.12 * len(heads))
     body_w = int(230 * body_pages / len(heads))
     paras = 2 if body_w < 330 else 3
@@ -66,6 +66,19 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         parts = [s for s in re.split(r"(?<=[.。؟!])\s+", t.strip()) if s]
         return " ".join(parts[:-1]) if len(parts) > 2 else t
     pdf, n = render()
+    def lines(k): return len(docgen.page_text(pdf, k).split())   # words on page k
+    # intro: fill its own page (grow if clearly short, trim if it spills onto page 3)
+    for _ in range(3):
+        ref_lines = max([lines(k) for k in range(3, max(4, n - 1))] or [lines(2)])
+        spill = not set(intro.split()[-3:]) <= set(docgen.page_text(pdf, 2).split())
+        if spill:
+            ps = intro.split("\n\n"); intro = "\n\n".join(ps[:-1] + [trim_last_sentence(ps[-1])])
+        elif lines(2) < 0.92 * ref_lines:
+            need = int(ref_lines - lines(2))
+            more = write_part("امتداد للفقرة الأخيرة من المقدمة يعرّف بأهمية الموضوع ولا يكرر", pl["title"], topic, max(40, need), found, heads, 1).strip()
+            ps = intro.split("\n\n"); ps[-1] += " " + more; intro = "\n\n".join(ps)
+        else: break
+        pdf, n = render()
     for it in range(8):
         if n == pages: break
         progress(f"أضبط عدد الصفحات ({n} -> {pages})...")
@@ -82,18 +95,5 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
                 ps = sec[1].split("\n\n"); words = ps[-1].split(); keep = max(25, len(words) - cut)
                 ps[-1] = trim_last_sentence(" ".join(words[:keep])) if keep < len(words) else trim_last_sentence(ps[-1]); return (sec[0], "\n\n".join(ps))
             secs = [shrink(s) for s in secs]
-        pdf, n = render()
-    def lines(k): return len([l for l in docgen.page_text(pdf, k).splitlines() if l.strip()])
-    # intro: fill its own page (grow if clearly short, trim if it spills onto page 3)
-    for _ in range(3):
-        ref_lines = max([lines(k) for k in range(4, max(5, n - 1))] or [lines(2)])
-        spill = not set(intro.split()[-3:]) <= set(docgen.page_text(pdf, 2).split())
-        if spill:
-            ps = intro.split("\n\n"); intro = "\n\n".join(ps[:-1] + [trim_last_sentence(ps[-1])])
-        elif lines(2) < 0.88 * ref_lines:
-            need = int(215 * (1 - lines(2) / max(ref_lines, 1)))
-            more = write_part("امتداد للفقرة الأخيرة من المقدمة يعرّف بأهمية الموضوع ولا يكرر", pl["title"], topic, max(40, need), found, heads, 1).strip()
-            ps = intro.split("\n\n"); ps[-1] += " " + more; intro = "\n\n".join(ps)
-        else: break
         pdf, n = render()
     return dict(docx=path, pdf=pdf, pages=n, refs=len(ordered), refs_ar=n_ar, refs_en=n_en, title=pl["title"])
