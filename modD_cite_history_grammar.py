@@ -674,6 +674,7 @@ def _strip_md(t):
 
 
 def _parse_json(s):
+    if isinstance(s, (dict, list)): return s
     s = (s or "").strip()
     s = re.sub(r"^```(?:json)?|```$", "", s, flags=re.M).strip()
     try:
