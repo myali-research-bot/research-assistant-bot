@@ -8,6 +8,21 @@ def _clean_txt(s):
     s = re.sub(r"\s+", " ", s).strip()
     s = re.sub(r"^\d+(\.\d+)*[\s#.:;-]+", "", s).strip()
     return s
+def _clean_abs(a):
+    """abstract hygiene: strip JATS/HTML tags + entities, collapse whitespace, drop a leading 'Abstract' label."""
+    a = re.sub(r"<[^>]+>", " ", a or "")
+    a = _html.unescape(_html.unescape(a))
+    a = re.sub(r"\s+", " ", a).strip()
+    a = re.sub(r"^(abstract|summary|الملخص)\s*[:.\-]?\s*", "", a, flags=re.I)
+    return a
+def _inv_abs(idx):
+    if not isinstance(idx, dict) or not idx: return ""
+    try:
+        pos = {}
+        for w, ps in idx.items():
+            for p in ps: pos[p] = w
+        return _clean_abs(" ".join(pos[k] for k in sorted(pos)))
+    except Exception: return ""
 def _get(url, params=None, tries=2):
     for i in range(tries):
         try:
@@ -20,33 +35,33 @@ def is_arabic(s): return bool(re.search(r"[\u0600-\u06FF]", s or ""))
 
 def search_openalex(q, n=15):
     d = _get("https://api.openalex.org/works", {"search": q, "per-page": n, "filter": "has_doi:true",
-             "select": "doi,title,publication_year,authorships,primary_location"})
+             "select": "doi,title,publication_year,authorships,primary_location,abstract_inverted_index"})
     out = []
     for w in (d or {}).get("results", []):
         doi = (w.get("doi") or "").replace("https://doi.org/", "")
         auth = [a["author"]["display_name"] for a in w.get("authorships", []) if a.get("author")]
         src = ((w.get("primary_location") or {}).get("source") or {}).get("display_name", "")
         if doi and w.get("title") and auth:
-            out.append(dict(doi=doi.lower(), title=_clean_txt(w["title"]), authors=auth, year=w.get("publication_year"), venue=_clean_txt(src), src="openalex"))
+            out.append(dict(doi=doi.lower(), title=_clean_txt(w["title"]), authors=auth, year=w.get("publication_year"), venue=_clean_txt(src), src="openalex", abstract=_inv_abs(w.get("abstract_inverted_index"))))
     return out
 def search_crossref(q, n=15):
-    d = _get("https://api.crossref.org/works", {"query": q, "rows": n, "select": "DOI,title,author,issued,container-title"})
+    d = _get("https://api.crossref.org/works", {"query": q, "rows": n, "select": "DOI,title,author,issued,container-title,abstract"})
     out = []
     for w in ((d or {}).get("message") or {}).get("items", []):
         t = (w.get("title") or [""])[0]
         auth = [(a.get("given", "") + " " + a.get("family", "")).strip() for a in w.get("author", []) if a.get("family")]
         y = ((w.get("issued") or {}).get("date-parts") or [[None]])[0][0]
         if w.get("DOI") and t and auth:
-            out.append(dict(doi=w["DOI"].lower(), title=_clean_txt(t), authors=auth, year=y, venue=_clean_txt((w.get("container-title") or [""])[0]), src="crossref"))
+            out.append(dict(doi=w["DOI"].lower(), title=_clean_txt(t), authors=auth, year=y, venue=_clean_txt((w.get("container-title") or [""])[0]), src="crossref", abstract=_clean_abs(w.get("abstract"))))
     return out
 def search_s2(q, n=10):
-    d = _get("https://api.semanticscholar.org/graph/v1/paper/search", {"query": q, "limit": n, "fields": "title,year,authors,externalIds,venue"}, tries=1)
+    d = _get("https://api.semanticscholar.org/graph/v1/paper/search", {"query": q, "limit": n, "fields": "title,year,authors,externalIds,venue,abstract"}, tries=1)
     out = []
     for w in (d or {}).get("data", []):
         doi = (w.get("externalIds") or {}).get("DOI")
         auth = [a["name"] for a in w.get("authors", [])]
         if doi and w.get("title") and auth:
-            out.append(dict(doi=doi.lower(), title=_clean_txt(w["title"]), authors=auth, year=w.get("year"), venue=_clean_txt(w.get("venue", "")), src="s2"))
+            out.append(dict(doi=doi.lower(), title=_clean_txt(w["title"]), authors=auth, year=w.get("year"), venue=_clean_txt(w.get("venue", "")), src="s2", abstract=_clean_abs(w.get("abstract"))))
     return out
 
 def verify(c):
@@ -68,7 +83,8 @@ def verify(c):
     authors = [(a.get("given", ""), a.get("family", "")) for a in m.get("author", []) if a.get("family")]
     t = _clean_txt(t)
     return dict(doi=c["doi"], title=t, authors=authors, year=y, venue=_clean_txt((m.get("container-title") or [c.get("venue","")])[0]),
-               url="https://doi.org/" + c["doi"], verified=True, ar=is_arabic(t))
+               url="https://doi.org/" + c["doi"], verified=True, ar=is_arabic(t),
+               abstract=(_clean_abs(m.get("abstract")) or c.get("abstract") or ""))
 
 def find_references(queries, want=10):
     from concurrent.futures import ThreadPoolExecutor
