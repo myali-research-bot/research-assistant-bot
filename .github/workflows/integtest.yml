@@ -1,5 +1,11 @@
 name: integtest
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "topic tags to run, comma-separated (ar5,ar8,en5); empty = all"
+        required: false
+        default: ""
 permissions:
   contents: write
 jobs:
@@ -18,6 +24,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
+          ONLY: ${{ inputs.only }}
         run: python -u t_integ_real.py
       - name: Publish output to test-output-integ branch
         if: always()
