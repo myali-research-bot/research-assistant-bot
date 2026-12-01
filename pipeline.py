@@ -89,7 +89,14 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         for r in ar + en:
             if r["doi"] not in seen: seen.add(r["doi"]); out.append(r)
         out = out[:want + max(3, want // 3)]
-        return keep_relevant(topic, out)
+        out = keep_relevant(topic, out)
+        if len(out) < 5:   # thin pool: broaden with the raw topic and title, then judge relevance again
+            try:
+                for r in refs.find_references([topic, pl["title"]], 8):
+                    if r["doi"] not in seen: seen.add(r["doi"]); out.append(r)
+                out = keep_relevant(topic, out)
+            except Exception: pass
+        return out
     found = memo("refs", get_refs)
     cap = 6 if pages <= 6 else (12 if pages <= 12 else max(12, pages))
     ordered = refs.sort_refs(found)
@@ -136,6 +143,25 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         if lines and h and (lines[0].strip().rstrip("：:") == h.rstrip("：:")): lines.pop(0)
         return "\n".join(lines)
     secs = [(h, clean_body(h, t)) for h, t in secs]; concl = clean_body("", concl); intro = clean_body("", intro)
+    try:   # citation weaver: every listed reference must be cited at least once, or drop_refs would remove it
+        K_WEAVE = ("two sentences tying these studies into the section's argument" if en else "جملتان تربطان هذه الدراسات بسياق الموضوع وتستشهدان بكل واحدة منها")
+        def weave(h, t):
+            ass = sub.get(h, [])
+            if not ass or not t.strip(): return t
+            unc = [r for i, r in enumerate(ass) if i not in integrity.used_indices(t, ass)]
+            if not unc: return t
+            add = wp(K_WEAVE, pl["title"], topic + " - " + h, 60 * len(unc), unc, heads, 1, lang).strip()
+            if not add: return t
+            ps = t.split("\n\n"); ps[-1] = ps[-1] + " " + add; return "\n\n".join(ps)
+        with ThreadPoolExecutor(3) as exw:
+            secs = list(exw.map(lambda ht: (ht[0], weave(*ht)), secs))
+        unc = [r for i, r in enumerate(intro_refs) if i not in integrity.used_indices(intro, intro_refs)]
+        if unc:
+            add = wp(K_WEAVE, pl["title"], topic, 60 * len(unc), unc, heads, 1, lang).strip()
+            if add:
+                ps = intro.split("\n\n"); ps[-1] += " " + add; intro = "\n\n".join(ps)
+    except Exception:
+        import traceback; traceback.print_exc()
     LABEL_EN = {"research": "Research Paper", "master": "Master's Thesis", "phd": "PhD Dissertation", "thesis": "Thesis"}
     LABEL_AR = {"research": "بحث", "master": "رسالة مقدمة لنيل درجة الماجستير", "phd": "رسالة مقدمة لنيل درجة الدكتوراه", "thesis": "رسالة علمية"}
     kind_label = (LABEL_EN if en else LABEL_AR).get(kind, LABEL_EN["research"] if en else LABEL_AR["research"])
@@ -204,7 +230,11 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
                 secs[i] = (secs[i][0], "\n\n".join(ps[:-1]))
     prev = None
     for it in range(5):
-        if n == pages: break
+        rs0 = ref_start(); under = False
+        if rs0 > 3:
+            fw0 = max([lines(k) for k in range(3, max(4, rs0))] or [200])
+            under = lines(rs0 - 1) < 0.55 * fw0   # page count matches but the last body page is nearly empty
+        if n == pages and not under: break
         try:
             progress(f"أضبط عدد الصفحات وأجهّز الملف النهائي (محاولة {it + 1}: الحالي {n} والمطلوب {pages})...")
             rs = ref_start(); fullw = max([lines(k) for k in range(3, max(4, rs))] or [200]); lastw = lines(rs - 1) if rs > 3 else 0
