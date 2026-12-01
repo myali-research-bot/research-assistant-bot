@@ -132,7 +132,9 @@ def ask(cid, text, rows):
 def menu(cid):
     state.pop(cid, None)
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["thesis"], "t:thesis")],
-        [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [(OTHER["format"][0], "o:format"), (OTHER["transcribe"][0], "o:transcribe")], [("🔍 فحص التشابه", "o:sim")], [("ℹ️ مساعدة", "m:help")]])
+        [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
+        [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
+        [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [(OTHER["transcribe"][0], "o:transcribe"), ("🗂 سجل أعمالي", "o:history")], [("ℹ️ مساعدة", "m:help")]])
 active = {}
 def status_text(a, t0, est):
     el = int(time.time() - t0); p = a.get("pct", 3)
@@ -199,6 +201,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         except Exception: traceback.print_exc()
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).")
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
+        _record_job(job, res["title"], res["pages"])
         ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
     except llm.LLMError:
         send(cid, "خدمة جوجل المجانية فضلت مشغولة أو وصلت لحدها اليومي حتى بعد ما استنيت حوالي نص ساعة على مراحل. اللي اتكتب محفوظ مؤقتاً لحد ما البوت يتعاد تشغيله، جرّب تاني بعد 30 دقيقة من القائمة وهيكمل أسرع.")
@@ -320,6 +323,104 @@ def do_transcribe(cid, msg):
         for chunk in _split_msg(t): send(cid, chunk)
     except Exception: traceback.print_exc(); send(cid, "حصل خطأ أثناء التفريغ، جرّب تاني.")
     finally: active.pop(cid, None)
+def _text_source(msg, text):
+    """(text, file_path) from a message: pasted text, or downloaded document to extract from."""
+    if (text or "").strip(): return (text.strip(), None)
+    path, mime = get_file(msg)
+    if path: return (None, path)
+    media = media_of(msg)
+    if media:
+        try:
+            j = pipeline.classify("", media); t = (j.get("text") or "").strip()
+            if t: return (t, None)
+        except Exception: pass
+    return (None, None)
+def _extract_text(path):
+    low = path.lower()
+    try:
+        if low.endswith(".pdf"):
+            from pypdf import PdfReader
+            return "\n".join((pg.extract_text() or "") for pg in PdfReader(path).pages)
+        if low.endswith(".docx"):
+            from docx import Document
+            return "\n".join(p.text for p in Document(path).paragraphs)
+    except Exception: traceback.print_exc()
+    return ""
+def do_convert(cid, msg, direction):
+    path, mime = get_file(msg)
+    if not path: return send(cid, "ابعتلي الملف كمستند (مش صورة).")
+    import modB_convert
+    wd = tempfile.mkdtemp()
+    if direction == "p2w":
+        if not path.lower().endswith(".pdf"): return send(cid, "ده مش ملف PDF، ابعت PDF أو غيّر الاتجاه من القائمة.")
+        run_feature(cid, "تحويل PDF إلى Word", lambda prog: modB_convert.pdf_to_word(path, wd, prog))
+    else:
+        if not path.lower().endswith((".docx", ".doc")): return send(cid, "ده مش ملف Word، ابعت docx أو غيّر الاتجاه من القائمة.")
+        run_feature(cid, "تحويل Word إلى PDF", lambda prog: modB_convert.word_to_pdf(path, wd, prog))
+def do_summarize(cid, msg, text, length):
+    import modB_convert
+    t, path = _text_source(msg, text)
+    if not t and not path: return send(cid, "ابعتلي ملف PDF/Word أو الصق النص.")
+    src_d = {"path": path} if path else {"text": t}
+    lang = "ar" if (t and _mostly_ar(t)) or path else "en"
+    wd = tempfile.mkdtemp()
+    run_feature(cid, "تلخيص", lambda prog: modB_convert.summarize(src_d, length, lang, wd, prog))
+def _doc_dict(title, body):
+    paras = [p.strip() for p in re.split(r"\n\s*\n", body or "") if p.strip()]
+    return {"title": title or "عرض تقديمي", "intro": "", "sections": [("النص", "\n\n".join(paras))], "conclusion": "", "refs": [], "meta": {}}
+def do_pptx(cid, msg, text):
+    import modC_pptx_quiz
+    t, path = _text_source(msg, text)
+    if not t and path: t = _extract_text(path)
+    if not t or len(t) < 100: return send(cid, "النص قصير جداً لعمل عرض، ابعت نص أطول أو ملف فيه محتوى.")
+    title = t.strip().split("\n", 1)[0][:60]
+    wd = tempfile.mkdtemp()
+    run_feature(cid, "عرض تقديمي", lambda prog: modC_pptx_quiz.make_pptx(_doc_dict(title, t), wd, prog))
+def do_quiz(cid, msg, text):
+    import modC_pptx_quiz
+    t, path = _text_source(msg, text)
+    if not t and path: t = _extract_text(path)
+    if not t or len(t) < 200: return send(cid, "النص قصير جداً لإنشاء أسئلة، ابعت نص أطول من 200 حرف.")
+    wd = tempfile.mkdtemp()
+    run_feature(cid, "أسئلة استذكار", lambda prog: modC_pptx_quiz.make_quiz(_doc_dict("أسئلة استذكار", t), 10, ["mcq", "tf"], wd, prog))
+def do_cite(cid, msg, text, style):
+    import modD_cite_history_grammar as modD
+    t, path = _text_source(msg, text)
+    if not t and path: t = _extract_text(path)
+    refs = [r.strip() for r in re.split(r"\n+", t or "") if len(r.strip()) > 10]
+    if not refs: return send(cid, "ابعتلي المراجع، كل مرجع في سطر لوحده.")
+    wd = tempfile.mkdtemp()
+    run_feature(cid, "توثيق المراجع (" + style.upper() + ")", lambda prog: modD.run_cite(refs, style, wd, prog))
+def do_grammar(cid, msg, text):
+    import modD_cite_history_grammar as modD
+    t, path = _text_source(msg, text)
+    if not t and path: t = _extract_text(path)
+    if not t or len(t.strip()) < 20: return send(cid, "ابعتلي نص أطول شوية عشان أدققه.")
+    wd = tempfile.mkdtemp()
+    run_feature(cid, "تدقيق لغوي", lambda prog: modD.run_grammar(t.strip(), "auto", wd, prog))
+JOBS_PATH = os.path.join(tempfile.gettempdir(), "office_master_jobs.json")
+def _jobstore():
+    import modD_cite_history_grammar as modD
+    if not os.path.exists(JOBS_PATH) and store.ON:
+        try:
+            t, _s = store._get("jobs.json")
+            if t: open(JOBS_PATH, "w", encoding="utf-8").write(t)
+        except Exception: pass
+    return modD.JobStore(JOBS_PATH, str(OWNER))
+def _record_job(job, title, pages):
+    try:
+        jid = _jobstore().add({"kind": job.get("type", "research"), "title": title, "topic": job.get("topic", ""),
+                               "pages": pages, "ts": time.strftime("%Y-%m-%d %H:%M"), "id": f"{int(time.time())}-{os.getpid():x}"})
+        if store.ON:
+            store.put("jobs.json", open(JOBS_PATH, encoding="utf-8").read())
+        return jid
+    except Exception: traceback.print_exc()
+def do_history(cid):
+    try:
+        import modD_cite_history_grammar as modD
+        txt = modD.history_text(_jobstore(), 15)
+    except Exception: traceback.print_exc(); txt = ""
+    send(cid, txt or "لسه مفيش أعمال مسجلة.")
 def step(cid):
     """Ask the next missing piece with buttons, or start the job."""
     st = state[cid]; job = st["job"]
@@ -385,6 +486,16 @@ def on_callback(cq):
     elif k == "c": st["job"]["faculty"] = FACULTIES.get(v, "-")
     elif k == "x": st["await"] = v; return send(cid, {"pages": "اكتب عدد الصفحات (رقم):", "field": "اكتب التخصص:", "uni": "اكتب اسم الجامعة:", "fac": "اكتب اسم الكلية:"}[v])
     elif k == "go": st["confirmed"] = True
+    elif k == "cv":
+        state[cid] = {"await": "other:convert:" + v, "job": {}}
+        want = "PDF" if v == "p2w" else "Word (docx)"
+        return send(cid, f"ابعتلي ملف {want} وهحوّلهولك.")
+    elif k == "sum":
+        state[cid] = {"await": "other:sum:" + v, "job": {}}
+        return send(cid, "ابعتلي الملف (PDF أو Word) أو الصق النص اللي عايز تلخيصه.")
+    elif k == "cite":
+        state[cid] = {"await": "other:cite:" + v, "job": {}}
+        return send(cid, "ابعتلي المراجع، كل مرجع في سطر لوحده (نص مباشر أو ملف).")
     elif k == "o":
         if v == "trans":
             lang = pref_get(cid, "trans_lang")
@@ -400,6 +511,22 @@ def on_callback(cq):
         if v == "sim": return send(cid, "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.")
         if v == "format": return send(cid, "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.")
         if v == "transcribe": return send(cid, "🎙 تفريغ: ابعتلي رسالة صوتية أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق.")
+        if v == "convert":
+            return ask(cid, "تحويل أي اتجاه؟", [[("PDF إلى Word 📄", "cv:p2w"), ("Word إلى PDF 📑", "cv:w2p")]])
+        if v == "sum":
+            return ask(cid, "طول الملخص؟", [[("قصير", "sum:short"), ("متوسط", "sum:medium"), ("مفصّل", "sum:long")]])
+        if v == "cite":
+            return ask(cid, "اختار نمط التوثيق:", [[("APA 7", "cite:apa"), ("MLA 9", "cite:mla")], [("Harvard", "cite:harvard"), ("IEEE", "cite:ieee")], [("Chicago", "cite:chicago")]])
+        if v == "pptx":
+            state[cid] = {"await": "other:pptx", "job": {}}
+            return send(cid, "📊 عرض تقديمي: ابعتلي النص أو ملف PDF/Word (أو صورة)، وهطلعلك ملف PowerPoint جاهز بشرائح ونقط.")
+        if v == "quiz":
+            state[cid] = {"await": "other:quiz", "job": {}}
+            return send(cid, "❓ أسئلة استذكار: ابعتلي النص أو الملف اللي عايز أسئلة عليه (اختيار من متعدد + صح وخطأ مع الإجابات).")
+        if v == "grammar":
+            state[cid] = {"await": "other:grammar", "job": {}}
+            return send(cid, "✅ تدقيق لغوي: ابعتلي النص أو ملف Word/PDF، وهصحح الأخطاء الإملائية والنحوية وأرجعلك النسخة المصححة.")
+        if v == "history": return do_history(cid)
         return send(cid, f"{OTHER[v][0]}: ابعتلي النص أو الصوت أو الصورة (ممكن مع تعليمات في الكابشن).")
     if cid in state: step(cid)
 def handle(msg):
@@ -431,6 +558,18 @@ def handle(msg):
             state.pop(cid, None); return threading.Thread(target=do_format, args=(cid, msg), daemon=True).start()
         if aw == "other:transcribe":
             state.pop(cid, None); return threading.Thread(target=do_transcribe, args=(cid, msg), daemon=True).start()
+        if aw and aw.startswith("other:convert:"):
+            state.pop(cid, None); return threading.Thread(target=do_convert, args=(cid, msg, aw.rsplit(":", 1)[1]), daemon=True).start()
+        if aw and aw.startswith("other:sum:"):
+            state.pop(cid, None); return threading.Thread(target=do_summarize, args=(cid, msg, text, aw.rsplit(":", 1)[1]), daemon=True).start()
+        if aw == "other:pptx":
+            state.pop(cid, None); return threading.Thread(target=do_pptx, args=(cid, msg, text), daemon=True).start()
+        if aw == "other:quiz":
+            state.pop(cid, None); return threading.Thread(target=do_quiz, args=(cid, msg, text), daemon=True).start()
+        if aw and aw.startswith("other:cite:"):
+            state.pop(cid, None); return threading.Thread(target=do_cite, args=(cid, msg, text, aw.rsplit(":", 1)[1]), daemon=True).start()
+        if aw == "other:grammar":
+            state.pop(cid, None); return threading.Thread(target=do_grammar, args=(cid, msg, text), daemon=True).start()
         if aw and aw.startswith("other:"):
             state.pop(cid, None); return menu(cid)
         if st and aw in ("uni", "fac") and text:
