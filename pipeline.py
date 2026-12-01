@@ -29,11 +29,11 @@ def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="a
     if lang == "en":
         p = (f"Write the {kind} of a research paper titled \"{title}\" (topic: {topic}), about {words} words.\n"
              "Cite in-text where needed as (Surname, year) from these verified studies only, and mention no other study:\n" + cites +
-             f"\nOther parts of the paper: {', '.join(prev_heads)}. Separate paragraphs with a blank line. No sub-headings." + (f" Write exactly {paras} paragraphs, each about {words // paras} words, no more." if paras else ""))
+             f"\nOther parts of the paper: {', '.join(prev_heads)}. Separate paragraphs with a blank line. No sub-headings. Start directly with the prose: do NOT write the heading itself, and no 'Chapter'/'Section' labels or numbering in the output." + (f" Write exactly {paras} paragraphs, each about {words // paras} words, no more." if paras else ""))
         return llm.ask(p, SYS_EN, temperature=0.7).replace("*", "").replace("#", "").strip()
     p = (f"اكتب {kind} في بحث عنوانه «{title}» (الموضوع: {topic}) بطول حوالي {words} كلمة.\n"
          "استشهد داخل النص عند الحاجة بصيغة (اسم العائلة، السنة) فقط من هذه الدراسات الموثقة، ولا تذكر أي دراسة غيرها:\n" + cites +
-         f"\nالأجزاء الأخرى في البحث: {', '.join(prev_heads)}. افصل الفقرات بسطر فارغ. بدون عناوين فرعية." + (f" اكتب {paras} فقرات بالضبط، كل فقرة حوالي {words // paras} كلمة، ولا تزد." if paras else ""))
+         f"\nالأجزاء الأخرى في البحث: {', '.join(prev_heads)}. افصل الفقرات بسطر فارغ. بدون عناوين فرعية. ابدأ بالنص مباشرة: لا تكتب العنوان نفسه ولا كلمة 'المبحث' ولا أي ترقيم في بداية النص أو داخله." + (f" اكتب {paras} فقرات بالضبط، كل فقرة حوالي {words // paras} كلمة، ولا تزد." if paras else ""))
     return llm.ask(p, SYS_AR, temperature=0.7).replace("*", "").replace("#", "").strip()
 def pad_words(pages): return int(pages * 230)  # ~230 words/page at 14pt, 1.5 spacing, A4
 def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None):
@@ -90,6 +90,14 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         fs = [ex.submit(memo, "sec:" + h, lambda h=h: write_part(f"{K_SEC} {h}", pl["title"], topic, body_w, found, heads, paras, lang)) for h in heads]
         fc = ex.submit(memo, "concl", lambda: write_part(K_CONCL, pl["title"], topic, concl_w, found, heads, 2, lang))
         secs = [(h, f.result()) for h, f in zip(heads, fs)]; concl = fc.result(); intro = fi.result()
+    def clean_body(h, t):
+        """drop lines that repeat the heading or carry مبحث/Chapter-style prefixes (the model sometimes writes them into the text)."""
+        lines = [ln for ln in t.split("\n") if not _PREFIX_RE.match(ln.strip())]
+        while lines and not lines[0].strip(): lines.pop(0)
+        if lines and strip_prefix(lines[0].strip()) != lines[0].strip(): lines.pop(0)
+        if lines and h and (lines[0].strip().rstrip("：:") == h.rstrip("：:")): lines.pop(0)
+        return "\n".join(lines)
+    secs = [(h, clean_body(h, t)) for h, t in secs]; concl = clean_body("", concl); intro = clean_body("", intro)
     if en:
         kind_label = "Thesis" if kind == "thesis" else "Research Paper"
     else:
