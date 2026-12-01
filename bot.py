@@ -129,6 +129,15 @@ def ask(cid, text, rows):
         r = tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=kb(rows))
         if r.get("ok"): return
     tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows))
+def integrity_note(i):
+    """Honest originality/source report for the final message (measured numbers only, with what the measure cannot cover)."""
+    if not i: return "مقياس الأصالة ماتحسبش المرة دي."
+    L = [f"الأصالة (اتقاست): أعلى تطابق نصي بين أي فقرة وملخصات المصادر اللي جبتها = {i.get('max_overlap_pct', 0)}% (المتوسط {i.get('mean_overlap_pct', 0)}%)، وأطول جزء متطابق {i.get('longest_run', 0)} كلمات. فقرات اتعادت صياغتها: {i.get('rewritten', 0)}."]
+    if i.get("paras_over"): L.append(f"تنبيه: {i['paras_over']} فقرة لسه فوق الحد الآمن، راجعها.")
+    L.append(f"الاستشهادات: {i.get('cites', 0)} داخل النص، غير المطابق لقائمة المراجع: {i.get('cites_unmatched', 0)}؛ مراجع مش مذكورة في النص: {i.get('refs_uncited', 0)}.")
+    L.append(f"مراجع لها ملخص اتقارن بيه: {i.get('abstracts_available', 0)} من {i.get('refs_listed', 0)}." + (f" استشهادات اتشالت لأن ملخص المصدر مايدعمهاش: {i.get('support_removed', 0)}." if i.get("support_removed") else "") + (f" مالقدرتش أتأكد من دعم {i.get('support_unchecked')} استشهاد." if i.get("support_unchecked") else ""))
+    L.append("مهم: ده قياس على ملخصات المصادر اللي جمعتها بس. ماينفعش أضمن نسبة 0% على كواشف الانتحال الخارجية زي Turnitin لأني ماأقدرش أشوف قواعدها. اعمل فحص التشابه من القائمة لو عايز مؤشر إضافي.")
+    return "\n".join(L)
 def menu(cid):
     state.pop(cid, None)
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["master"], "t:master")], [(TYPES["phd"], "t:phd")],
@@ -302,7 +311,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         try:
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=f"✅ تم الانتهاء\n{'▓' * 10} 100%\nالمدة الفعلية: {el // 60}:{el % 60:02d}")
         except Exception: traceback.print_exc()
-        send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).")
+        send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).\n" + integrity_note(res.get("integrity") or {}))
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
         _record_job(job, res["title"], res["pages"])
         if not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
