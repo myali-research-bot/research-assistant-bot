@@ -53,12 +53,18 @@ def status_text(a, t0, est):
     # blend: time-based creep inside a stage so the bar keeps moving, capped below the next stage
     p = min(p + min(4, el // 30), 95) if p < 88 else p
     if a.get("t88"): p = min(97, 88 + int((time.time() - a["t88"]) // 6))
-    left = max(10, int(est * (100 - p) / 100)); bar = "▓" * (p // 10) + "░" * (10 - p // 10)
-    return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | المتبقي تقريباً {left // 60} د {left % 60} ث"
+    bar = "▓" * (p // 10) + "░" * (10 - p // 10)
+    parts = a.get("parts")
+    if parts and parts[0] > 0 and a.get("tw0"):
+        d, t = parts; left = int((time.time() - a["tw0"]) / d * (t - d) + 20 + a.get("pages", 10) * 1.5)
+        eta = f"المتبقي تقريباً {left // 60} د {left % 60:02d} ث (محسوب من سرعة التنفيذ الفعلية)"
+    elif a.get("t88"): eta = "المتبقي: ضبط الصفحات، دقيقة تقريباً"
+    else: eta = "المتبقي: هتتحسب بدقة بعد أول أجزاء البحث"
+    return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | {eta}"
 def run_job(cid, job):
     try:
         pages = int(job["pages"]); est = 100 + pages * 18   # rough total seconds, refined as stages finish
-        t0 = time.time(); a = active[cid]; a.clear(); a.update(pct=3, stop=False)
+        t0 = time.time(); a = active[cid]; a.clear(); a.update(pct=3, stop=False, pages=pages)
         r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, est)); mid = (r.get("result") or {}).get("message_id")
         def beat():
             while not a["stop"]:
@@ -69,22 +75,31 @@ def run_job(cid, job):
         def prog(m):
             a["last"] = m
             if "أضبط" in m and not a.get("t88"): a["t88"] = time.time()
+            if "أكتب المقدمة" in m and not a.get("tw0"): a["tw0"] = time.time()
             mm = re.match(r"@w (\d+)/(\d+)", m)
             if mm:
-                d, t = int(mm.group(1)), int(mm.group(2)); a["last"] = f"أكتب الأجزاء: خلّصت {d} من {t}"; a["pct"] = max(a["pct"], 40 + int(45 * d / t)); m = a["last"]
+                d, t = int(mm.group(1)), int(mm.group(2)); a["parts"] = (d, t); a["last"] = f"أكتب الأجزاء: خلّصت {d} من {t}"; a["pct"] = max(a["pct"], 40 + int(45 * d / t)); m = a["last"]
             for key, p in (("الخطة", 10), ("المراجع", 25), ("أكتب المقدمة", 40), ("أضبط", 88)):
                 if key in m: a["pct"] = max(a["pct"], p)
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, est))
         res = None; cache = {}
         llm.on_wait[0] = lambda m: a.__setitem__('last', m)
-        for attempt in range(4):
+        waits = [30, 60, 120, 300, 300, 300, 300, 300]; nw = 0; other = 0; deadline = time.time() + 75 * 60
+        while True:
             try:
                 res = pipeline.build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
                                      {"university": job.get("university") if job.get("university") != "-" else "", "faculty": job.get("faculty") if job.get("faculty") != "-" else "", "logo": logo_for(job.get("university"))}, tempfile.mkdtemp(), prog, cache); break
+            except llm.LLMError as ex:
+                print("LLMError:", ex, flush=True)
+                if nw >= len(waits) or time.time() > deadline: raise
+                w = waits[nw]; nw += 1; d, t = a.get("parts", (0, 0))
+                for k in range(w, 0, -5):
+                    a["last"] = f"خدمة جوجل المجانية مشغولة ({'ضغط'}). هستنى {k} ثانية وأكمل من آخر نقطة وصلتلها" + (f" (المحفوظ: {d} من {t} جزء)" if t else "")
+                    time.sleep(5)
             except Exception:
-                traceback.print_exc()
-                if attempt == 3: raise
-                a["last"] = "ضغط على خدمة جوجل المجانية، بكمل من آخر نقطة وصلت لها"; time.sleep(10)
+                traceback.print_exc(); other += 1
+                if other >= 3: raise
+                a["last"] = "حصلت مشكلة داخلية، بعيد المحاولة من آخر نقطة محفوظة"; time.sleep(5)
         a["stop"] = True; a["pct"] = 100; a["last"] = "تم الانتهاء ✅"
         el = int(time.time() - t0)
         try:
@@ -94,9 +109,9 @@ def run_job(cid, job):
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
         ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
     except llm.LLMError:
-        send(cid, "خدمة الذكاء الاصطناعي المجانية مشغولة أو وصلت لحدها دلوقتي. جرّب تاني بعد دقائق من القائمة.")
+        send(cid, "خدمة جوجل المجانية فضلت مشغولة أو وصلت لحدها اليومي حتى بعد ما استنيت حوالي نص ساعة على مراحل. اللي اتكتب محفوظ مؤقتاً لحد ما البوت يتعاد تشغيله، جرّب تاني بعد 30 دقيقة من القائمة وهيكمل أسرع.")
     except Exception:
-        traceback.print_exc(); send(cid, "حصل خطأ غير متوقع بعد 3 محاولات. جرّب تاني من القائمة، ولو اتكرر قولي.")
+        traceback.print_exc(); send(cid, "حصلت مشكلة داخلية عندي أنا (مش من جوجل) أثناء تجهيز الملف، وسجّلت تفاصيلها عشان تتصلح. ابعت الطلب تاني من القائمة.")
     finally:
         if cid in active: active[cid]["stop"] = True
         active.pop(cid, None)
@@ -126,7 +141,7 @@ def step(cid):
         return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}",
                    [[("✅ ابدأ", "go:1"), ("❌ إلغاء", "m:menu")]])
     state.pop(cid, None); active[cid] = {"last": "بدأت"}
-    send(cid, f"تمام، بدأت. الوقت المتوقع حوالي {(100 + int(job['pages']) * 18) // 60 + 1} دقيقة، وهتشوف شريط التقدم هنا.")
+    send(cid, f"تمام، بدأت. التقدير الأولي حوالي {(60 + int(job['pages']) * 4) // 60 + 1} دقيقة وبيتحسب بدقة أكتر مع التقدم، وهتشوف شريط التقدم هنا.")
     threading.Thread(target=run_job, args=(cid, job), daemon=True).start()
 def media_of(msg):
     if msg.get("voice") or msg.get("audio"):
