@@ -1,5 +1,5 @@
 import os, json, time, base64, re, requests
-KEY = os.environ.get("GEMINI_API_KEY", "")
+KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 MODELS = ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.5-flash"]
 class LLMError(Exception): pass
 def _call(model, parts, system=None, json_mode=False, temperature=0.6):
