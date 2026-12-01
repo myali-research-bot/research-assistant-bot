@@ -45,6 +45,7 @@ def status_text(a, t0, est):
     el = int(time.time() - t0); p = a.get("pct", 3)
     # blend: time-based creep inside a stage so the bar keeps moving, capped below the next stage
     p = min(p + min(12, el // 10), 95) if p < 88 else p
+    if a.get("t88"): p = min(97, 88 + int((time.time() - a["t88"]) // 6))
     left = max(10, int(est * (100 - p) / 100)); bar = "▓" * (p // 10) + "░" * (10 - p // 10)
     return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | المتبقي تقريباً {left // 60} د {left % 60} ث"
 def run_job(cid, job):
@@ -60,6 +61,7 @@ def run_job(cid, job):
         threading.Thread(target=beat, daemon=True).start()
         def prog(m):
             a["last"] = m
+            if "أضبط" in m and not a.get("t88"): a["t88"] = time.time()
             for key, p in (("الخطة", 10), ("المراجع", 25), ("أكتب", 45), ("أضبط", 88)):
                 if key in m: a["pct"] = max(a["pct"], p)
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, est))
