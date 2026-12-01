@@ -5,8 +5,12 @@ import html as _html
 def _clean_txt(s):
     """source metadata hygiene: decode HTML entities, collapse whitespace/newlines, strip leading section numbering like '1.1 ' or '2. #'."""
     s = _html.unescape(_html.unescape(s or ""))  # twice: sources sometimes double-encode (&amp;amp;)
+    s = re.sub(r"</?[A-Za-z][^>]*>", "", s)   # stray markup like <scp>ChatGPT</scp>
     s = re.sub(r"\s+", " ", s).strip()
     s = re.sub(r"^\d+(\.\d+)*[\s#.:;-]+", "", s).strip()
+    letters = [ch for ch in s if ch.isalpha() and ch.isascii()]
+    if len(letters) > 12 and sum(ch.isupper() for ch in letters) / len(letters) > 0.7:
+        s = s.lower().capitalize()    # SHOUTING titles -> sentence case
     return s
 def _clean_abs(a):
     """abstract hygiene: strip JATS/HTML tags + entities, collapse whitespace, drop a leading 'Abstract' label."""
@@ -108,9 +112,12 @@ def find_references(queries, want=10):
     return good
 
 def fmt_apa(r):
-    names = [f"{fam}, {''.join(p[0]+'.' for p in g.replace('-', ' ').split() if p)}" if g else fam for g, fam in r["authors"][:7]]
+    names = [f"{fam[:1].upper() + fam[1:]}, {''.join(p[0].upper()+'.' for p in g.replace('-', ' ').split() if p)}" if g else fam[:1].upper() + fam[1:] for g, fam in r["authors"][:7]]
     a = ", ".join(names[:-1]) + (", & " if len(names) > 1 else "") + names[-1] if names else ""
-    return f"{a} ({r['year']}). {r['title']}. {r['venue']}. {r['url']}".replace("  ", " ")
+    ven = (r.get("venue") or "").strip()
+    if _norm(ven) == _norm(r["title"]): ven = ""
+    parts = [f"{a} ({r['year']}).", r["title"].rstrip(".") + "."] + ([ven + "."] if ven else []) + [r["url"]]
+    return " ".join(parts).replace("  ", " ")
 def sort_refs(refs):
     key = lambda r: (r["authors"][0][1] if r["authors"] else r["title"]).lower()
     return sorted([r for r in refs if r["ar"]], key=key) + sorted([r for r in refs if not r["ar"]], key=key)
