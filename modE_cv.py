@@ -351,7 +351,7 @@ def _stem_in(st, others):
 _FILLER_STEMS = {_stem(w) for w in "اشتغل اشتغلت كنت كنا بعمل بشتغل بساعد ساعدت بحب بعرف عرفت شويه كويس كويسه لسه برضه برضو حاجه حاجات شغل يعني كده كدا كتير بتاع بتاعت عندي عندنا معايا عايز عاوز".split()}
 
 _MODEST_WORDS = ("متقدم متقدمه خبير خبيره اتقان متمكن متمكنه ممتاز ممتازه قوي قويه محترف محترفه احترافي احترافيه بارع بارعه رائد رائده "
-                 "متفوق متفوقه متميز متميزه ناجح ناجحه متعمق متعمقه advanced expert proficient senior excellent strong outstanding seasoned mastering").split()
+                 "متفوق متفوقه متميز متميزه ناجح ناجحه متعمق متعمقه اجادة اتقان ماهر ماهرة اجاده advanced expert proficient senior excellent strong outstanding seasoned mastering").split()
 _MODEST_NORM = {_norm(w) for w in _MODEST_WORDS}
 
 
@@ -581,7 +581,7 @@ def structure(raw, lang="ar", progress=None, notes=None):
              "action-verb bullets, keeping every fact unchanged (including every place, organization and named tool). "
              "NEVER upgrade level or quality claims: if the user says good/كويس, write جيد or جيد جداً - never متقدم, خبير, ممتاز, قوي, محترف or احترافي, "
              "and never add adjectives about work environments or personal qualities. Write bullets directly, without openers like 'الحصول على'. "
-             "summary: 2-3 modest fact-only sentences polishing the user's own profile text; if none was given, write a short summary using ONLY the target role, education and skills given (no claims about experience level, years, skill strength or personal qualities). Keep missing fields empty.\n"
+             "summary: 2-3 modest fact-only sentences (never use إجادة/إتقان/ماهر: say استخدام or العمل على instead) polishing the user's own profile text; if none was given, write a short summary using ONLY the target role, education and skills given (no claims about experience level, years, skill strength or personal qualities). Keep missing fields empty.\n"
              f"Target role: {raw.get('target','')}\nUSER DATA:\n{src}")
         got = None; last_err = None
         for _try in range(3):
