@@ -22,7 +22,7 @@ jobs:
         if: always()
         run: |
           mkdir /tmp/pub; cp testout/research_*.pdf testout/research_*.docx testout/timing.log /tmp/pub/ 2>/dev/null || true
-          (cd /tmp/pub && pdftoppm -r 60 -png research_5.pdf pg) || true
+          (cd /tmp/pub && pdftoppm -r 60 -png research_ar5.pdf pg) || true
           cd /tmp/pub; git init -q; git config user.name test; git config user.email test@example.com
           git add -A; git commit -qm "test output"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/test-output
