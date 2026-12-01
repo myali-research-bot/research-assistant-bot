@@ -340,7 +340,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
             except Exception:
                 traceback.print_exc(); other += 1
                 if other >= 3: raise
-                a["last"] = "حصلت مشكلة داخلية، بعيد المحاولة من آخر نقطة محفوظة"; time.sleep(5)
+                a["last"] = "حصلت مشكلة داخلية، هرجع أحاول من آخر نقطة محفوظة"; time.sleep(5)
         a["stop"] = True; a["pct"] = 100; a["last"] = "تم الانتهاء ✅"
         el = int(time.time() - t0)
         try:
@@ -351,7 +351,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         _record_job(job, res["title"], res["pages"])
         if not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
     except llm.LLMError:
-        send(cid, "⏸️ التجهيز وقف مؤقتاً بسبب تأخير خارجي عنّا، وده خارج عن إرادتنا. اللي اتكتب لحد دلوقتي محفوظ، ومش هيتمسح. جرّب تاني بعد 30 دقيقة من القائمة وهيكمّل من آخر نقطة وصلتلها بشكل أسرع.")
+        send(cid, "⏸️ التجهيز وقف مؤقتاً لظرف خارجي عنّا. اللي اتكتب لحد دلوقتي محفوظ، ومش هيتمسح. جرّب تاني بعد 30 دقيقة من القائمة وهيكمّل من آخر نقطة وصلتلها بشكل أسرع.")
     except Exception:
         traceback.print_exc(); send(cid, "حصلت مشكلة فنية عندي أنا أثناء تجهيز الملف، وسجّلت تفاصيلها عشان تتصلح. ابعت الطلب تاني من القائمة من فضلك.")
     finally:
@@ -385,7 +385,7 @@ def run_feature(cid, title, fn):
         res_out = res
     except Exception as ex:
         traceback.print_exc(); a["stop"] = True
-        send(cid, "⏳ " + ("التجهيز اتأخر شوية لظرف خارجي، جرّب تاني بعد دقائق وطباعته هتكمّل عادي." if isinstance(ex, llm.LLMError) else "الملف مش مقروء: اتأكد إنه PDF أو Word أو نص واضح، وجرّب تاني."))
+        send(cid, "⏳ " + ("التجهيز اتأخر شوية لظرف خارجي، جرّب تاني بعد دقائق وهيكمّل عادي." if isinstance(ex, llm.LLMError) else "الملف مش مقروء: اتأكد إنه PDF أو Word أو نص واضح، وجرّب تاني."))
         res_out = None
     finally:
         active.pop(cid, None)
