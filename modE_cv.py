@@ -12,7 +12,7 @@ Public API (never raises; each returns {"files": [...], "text": str, "notes": [.
 progress callback receives strings like "@w 2/5".
 Facts rule: the model only rephrases; numbers/names not found in the user's source are rejected.
 """
-import os, re, json, subprocess, shutil, tempfile
+import os, re, json, subprocess, shutil, tempfile, time
 from docx import Document
 from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -41,35 +41,36 @@ SECTIONS = {
 _NONE_AR, _NONE_EN = "ما عنديش", "I have none"
 _Q = [
     ("lang", "اختر لغة السيرة الذاتية:", "Choose the CV language:", [("عربي", "ar"), ("English", "en")], True),
-    ("name", "اكتب اسمك الكامل:", "Your full name:", [], True),
-    ("phone", "رقم الهاتف (مثال: 01001234567):", "Phone number (e.g. +20 100 123 4567):", [], True),
-    ("email", "البريد الإلكتروني (مثال: name@example.com):", "Email address (e.g. name@example.com):", [], True),
-    ("target", "ما الوظيفة أو التدريب أو المجال المستهدف؟", "What job, training or field are you targeting?", [], True),
-    ("objective", "اكتب نبذة قصيرة عن نفسك أو هدفك المهني بكلماتك (سأحسّن الصياغة فقط). أو اضغط (ما عنديش).",
-     "Write a short profile or career objective in your own words (I only polish the wording). Or tap (I have none).",
+    ("name", "اكتب اسمك بالكامل زي ما هو في البطاقة.\nمثال: محمد أحمد علي حسن", "Your full name as on your ID.\nExample: Mohamed Ahmed Ali Hassan", [], True),
+    ("phone", "رقم موبايلك (يفضل اللي عليه واتساب).\nمثال: 01001234567", "Your mobile number.\nExample: +20 100 123 4567", [], True),
+    ("email", "إيميلك.\nمثال: name@gmail.com", "Your email.\nExample: name@gmail.com", [], True),
+    ("target", "بتقدّم على إيه؟ وظيفة، تدريب، أو منحة؟\nمثال: محاسب مبتدئ - أو: تدريب صيفي في بنك", "What are you applying for: a job, internship or grant?\nExample: junior accountant - or: summer internship at a bank", [], True),
+    ("objective", "جملة أو اتنين عن نفسك وعايز توصل لإيه، بكلامك العادي وأنا هحسّنها.\nمثال: خريج تجارة بحب الشغل المحاسبي وعايز أتعلم في شركة كبيرة.\nلو مش عارف تكتب اضغط (ما عنديش).",
+     "One or two sentences about yourself and your goal, in your own words - I will polish them.\nExample: commerce graduate who enjoys accounting and wants to grow in a large company.\nOr tap (I have none).",
      [(_NONE_AR + " / " + _NONE_EN, "")], False),
-    ("education", "اكتب تعليمك: المؤهل، الجامعة أو المدرسة، السنوات، والمعدل إن أحببت:",
-     "Your education: degree, university/school, years, GPA if you like:", [], True),
-    ("experience", "اكتب خبراتك أو تدريبك: الوظيفة، الجهة، المدة، وماذا فعلت بالتفصيل. أو اضغط (ما عنديش).",
-     "Your experience or internships: title, organisation, dates, and what you did in detail. Or tap (I have none).",
+    ("education", "مؤهلك ومدرستك أو جامعتك وسنة التخرج (والتقدير أو المجموع لو تحب).\nمثال: بكالوريوس تجارة قسم محاسبة، جامعة الزقازيق، 2025، تقدير جيد جداً",
+     "Your degree, school or university, graduation year (and grade if you like).\nExample: B.Com Accounting, Zagazig University, 2025, very good", [], True),
+    ("experience", "اشتغلت أو اتدربت في حتة قبل كده؟ اكتب المكان والمدة وكنت بتعمل إيه.\nمثال: تدريب شهرين في مكتب محاسبة، كنت بسجّل قيود اليومية.\nلو لسه ما اشتغلتش اضغط (ما عنديش).",
+     "Any work or internship? Write the place, the period and what you did.\nExample: two-month internship at an accounting office, recorded daily entries.\nOr tap (I have none).",
      [(_NONE_AR + " / " + _NONE_EN, "")], False),
-    ("projects", "المشاريع (مشروع التخرج أو مشاريع دراسية/شخصية): الاسم، وماذا فعلت فيه. أو اضغط (ما عنديش).",
-     "Projects (graduation or study/personal): name and what you did. Or tap (I have none).",
+    ("projects", "عندك مشاريع دراسية أو شخصية (زي مشروع التخرج)؟ اكتب اسمه وعملت إيه فيه.\nمثال: مشروع تخرج عن تحليل بيانات المبيعات.\nلو مفيش اضغط (ما عنديش).",
+     "Any study or personal projects (like a graduation project)? Name it and say what you did.\nExample: graduation project on sales data analysis.\nOr tap (I have none).",
      [(_NONE_AR + " / " + _NONE_EN, "")], False),
-    ("activities", "الأنشطة أو العمل التطوعي أو العضويات (الجهة، الدور، المدة). أو اضغط (ما عنديش).",
-     "Activities, volunteer work or memberships (organisation, role, dates). Or tap (I have none).",
+    ("activities", "شاركت في أنشطة أو تطوع أو عضويات؟\nمثال: عضو فريق تنظيم في أسرة بالجامعة.\nلو مفيش اضغط (ما عنديش).",
+     "Any activities, volunteering or memberships?\nExample: organising-team member in a university student club.\nOr tap (I have none).",
      [(_NONE_AR + " / " + _NONE_EN, "")], False),
-    ("skills", "اكتب مهاراتك مفصولة بفواصل:", "Your skills, comma separated:", [], True),
-    ("languages", "اللغات التي تتقنها ومستواك في كل لغة:", "Languages you speak and your level in each:", [], True),
-    ("courses", "الدورات أو الشهادات (الاسم، الجهة، السنة). أو اضغط (ما عنديش).",
-     "Courses or certificates (name, provider, year). Or tap (I have none).", [(_NONE_AR + " / " + _NONE_EN, "")], False),
-    ("extra", "معلومات إضافية (الجنسية، رخصة القيادة، الموقف من التجنيد، تاريخ الميلاد...) أو اضغط (ما عنديش).",
-     "Extra info (nationality, driving licence, military status, date of birth...) or tap (I have none).",
+    ("skills", "مهاراتك مفصولة بفواصل.\nمثال: إكسل، Word، شغل جماعي، إدارة وقت", "Your skills, separated by commas.\nExample: Excel, Word, teamwork, time management", [], True),
+    ("languages", "اللغات اللي بتعرفها ومستواك في كل واحدة.\nمثال: عربي (لغة أم)، إنجليزي (جيد)", "Languages you know and your level in each.\nExample: Arabic (native), English (good)", [], True),
+    ("courses", "كورسات أو شهادات خدتها؟\nمثال: ICDL - كورس محاسبة من يوديمي 2024.\nلو مفيش اضغط (ما عنديش).",
+     "Any courses or certificates?\nExample: ICDL - accounting course on Udemy, 2024.\nOr tap (I have none).", [(_NONE_AR + " / " + _NONE_EN, "")], False),
+    ("extra", "معلومات إضافية لو مطلوبة: الجنسية، رخصة القيادة، الموقف من التجنيد، تاريخ الميلاد.\nمثال: مصري، رخصة قيادة سارية، أديت الخدمة.\nلو مفيش اضغط (ما عنديش).",
+     "Extra info if needed: nationality, driving licence, military status, date of birth.\nExample: Egyptian, valid driving licence.\nOr tap (I have none).",
      [(_NONE_AR + " / " + _NONE_EN, "")], False),
-    ("city", "المدينة ورابط LinkedIn إن وجد (اختياري).", "City and LinkedIn link if any (optional).",
+    ("city", "المدينة اللي ساكن فيها، ورابط لينكدإن لو عندك (مش لازم).\nمثال: الزقازيق - linkedin.com/in/username",
+     "Your city, and your LinkedIn link if you have one (optional).\nExample: Zagazig - linkedin.com/in/username",
      [(_NONE_AR + " / " + _NONE_EN, "")], False),
-    ("job_post", "هل تريد خطاب تقديم؟ الصق وصف الوظيفة أو اسم الشركة والوظيفة، أو اضغط (ما عنديش).",
-     "Want a cover letter? Paste the job description or company + role, or tap (I have none).",
+    ("job_post", "عايز خطاب تقديم (cover letter) للوظيفة؟ الصق إعلان الوظيفة أو اسم الشركة والوظيفة.\nلو مش عايز اضغط (ما عنديش).",
+     "Want a cover letter? Paste the job ad or the company + role.\nOr tap (I have none).",
      [(_NONE_AR + " / " + _NONE_EN, "")], False),
 ]
 REQUIRED = [q[0] for q in _Q if q[4]]
@@ -204,13 +205,14 @@ class Session:
         notes = []
         raw = self.raw_for_build()
         self.polished = structure(raw, self.lang, progress, notes)
+        self.unpolished = bool(self.polished.pop("_unpolished", False))
         txt = format_summary(self.polished, self.lang)
         m = _MSG[self.lang]
         gaps = [k for k in ("objective", "experience", "projects", "activities", "courses", "extra") if not self.data.get(k)]
         if gaps:
             sep = "\u060c " if self.lang == "ar" else ", "
             txt = txt.replace("\n\n" + m["ask"], "\n\n" + m["more"] + " " + sep.join(m["opt"][g] for g in gaps) + "\n\n" + m["ask"])
-        return {"files": [], "text": txt, "notes": notes}
+        return {"files": [], "text": txt, "notes": notes, "unpolished": getattr(self, "unpolished", False)}
 
     def edit(self, key, text):
         """User edited a field in the confirmation step: re-validate, store, re-polish."""
@@ -372,13 +374,24 @@ def structure(raw, lang="ar", progress=None, notes=None):
     try:
         langname = "Arabic" if lang == "ar" else "English"
         p = ("You format a student's CV data. Output ONLY JSON with this shape: " + _SCHEMA +
-             f"\nWrite values in {langname}. STRICT RULES: use only facts present in the user data below. "
+             f"\nWrite values in {langname}" + (" (professional formal Modern Standard Arabic - fusha, NOT colloquial Egyptian)" if lang == "ar" else " (professional formal English)") + ". STRICT RULES: use only facts present in the user data below. "
              "Never add jobs, degrees, employers, dates, numbers, skills or achievements. IMPROVE the wording: fix grammar and "
              "spelling, use professional CV phrasing, split entries, and turn the user's own described duties into short "
              "action-verb bullets, keeping every fact unchanged. "
              "summary: 2-3 sentences polishing the user's own profile text; if none was given, write a short summary using ONLY the target role, education and skills given (no claims about experience level, years or personal qualities). Keep missing fields empty.\n"
              f"Target role: {raw.get('target','')}\nUSER DATA:\n{src}")
-        got = _json_from(_ask(p))
+        got = None; last_err = None
+        for _try in range(3):
+            try:
+                got = _json_from(_ask(p)); break
+            except Exception as e:
+                last_err = e
+                if _try < 2:
+                    if progress:
+                        try: progress("⏳ بحسّن الصياغة، لسه شوية بسيطة")
+                        except Exception: pass
+                    time.sleep(12 * (_try + 1))
+        if got is None: raise last_err
         out = dict(base)
         bad = []
         for k in ("education", "experience", "projects", "activities", "extra", "skills", "languages", "courses", "contact"):
@@ -397,7 +410,8 @@ def structure(raw, lang="ar", progress=None, notes=None):
             notes.append("kept your original wording for: " + ", ".join(bad))
         return out
     except Exception as e:
-        notes.append("model unavailable, used your text as written")
+        base["_unpolished"] = True
+        notes.append("polish unavailable after retries; showing the text exactly as written")
         return base
 
 
