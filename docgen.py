@@ -62,11 +62,12 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     if logo:
         p = d.add_paragraph(); _rtl(p, WD_ALIGN_PARAGRAPH.CENTER); p.alignment = WD_ALIGN_PARAGRAPH.LEFT   # bidi paragraph: start edge = far right
         p.add_run().add_picture(logo, height=Cm(3.2))
-    for k, size in (("university", 20), ("faculty", 16)):
+    for k, size in (("university", 13), ("faculty", 12)):
         if meta.get(k):
-            q = _para(d, meta[k], size, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+            q = _para(d, meta[k], size, True, WD_ALIGN_PARAGRAPH.CENTER, 1.1, False); q.alignment = WD_ALIGN_PARAGRAPH.LEFT   # bidi: start edge = far right
+            q.paragraph_format.space_after = Pt(0)
             for r in q.runs: _color(r, "1F4E79")
-    for _ in range(3): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    for _ in range(5): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     q = _para(d, meta.get("kind_label", "بحث"), 54, True, WD_ALIGN_PARAGRAPH.CENTER, 1.2, False)
     for r in q.runs: _color(r, "B8860B"); r.font.name = "Sakkal Majalla"; r._r.rPr.rFonts.set(qn("w:cs"), "Sakkal Majalla")
     q = _para(d, meta["title"], 24, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
