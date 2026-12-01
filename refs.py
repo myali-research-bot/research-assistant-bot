@@ -1,0 +1,84 @@
+import re, time, difflib, requests
+UA = {"User-Agent": "ResearchBot/1.0 (mailto:research-bot@example.org)"}
+def _norm(s): return re.sub(r"[^\w]+", " ", (s or "").lower()).strip()
+def _get(url, params=None, tries=2):
+    for i in range(tries):
+        try:
+            r = requests.get(url, params=params, headers=UA, timeout=20)
+            if r.status_code == 200: return r.json()
+            if r.status_code == 429: time.sleep(2)
+        except Exception: time.sleep(1)
+    return None
+def is_arabic(s): return bool(re.search(r"[\u0600-\u06FF]", s or ""))
+
+def search_openalex(q, n=15):
+    d = _get("https://api.openalex.org/works", {"search": q, "per-page": n, "filter": "has_doi:true",
+             "select": "doi,title,publication_year,authorships,primary_location"})
+    out = []
+    for w in (d or {}).get("results", []):
+        doi = (w.get("doi") or "").replace("https://doi.org/", "")
+        auth = [a["author"]["display_name"] for a in w.get("authorships", []) if a.get("author")]
+        src = ((w.get("primary_location") or {}).get("source") or {}).get("display_name", "")
+        if doi and w.get("title") and auth:
+            out.append(dict(doi=doi.lower(), title=w["title"], authors=auth, year=w.get("publication_year"), venue=src, src="openalex"))
+    return out
+def search_crossref(q, n=15):
+    d = _get("https://api.crossref.org/works", {"query": q, "rows": n, "select": "DOI,title,author,issued,container-title"})
+    out = []
+    for w in ((d or {}).get("message") or {}).get("items", []):
+        t = (w.get("title") or [""])[0]
+        auth = [(a.get("given", "") + " " + a.get("family", "")).strip() for a in w.get("author", []) if a.get("family")]
+        y = ((w.get("issued") or {}).get("date-parts") or [[None]])[0][0]
+        if w.get("DOI") and t and auth:
+            out.append(dict(doi=w["DOI"].lower(), title=t, authors=auth, year=y, venue=(w.get("container-title") or [""])[0], src="crossref"))
+    return out
+def search_s2(q, n=10):
+    d = _get("https://api.semanticscholar.org/graph/v1/paper/search", {"query": q, "limit": n, "fields": "title,year,authors,externalIds,venue"}, tries=1)
+    out = []
+    for w in (d or {}).get("data", []):
+        doi = (w.get("externalIds") or {}).get("DOI")
+        auth = [a["name"] for a in w.get("authors", [])]
+        if doi and w.get("title") and auth:
+            out.append(dict(doi=doi.lower(), title=w["title"], authors=auth, year=w.get("year"), venue=w.get("venue", ""), src="s2"))
+    return out
+
+def verify(c):
+    """Keep only if DOI registered in Crossref AND resolves at doi.org AND title+authors match the DOI record."""
+    d = _get("https://api.crossref.org/works/" + requests.utils.quote(c["doi"], safe="/"))
+    m = (d or {}).get("message")
+    if not m: return None
+    t = (m.get("title") or [""])[0]
+    if difflib.SequenceMatcher(None, _norm(t), _norm(c["title"])).ratio() < 0.9: return None
+    fam = {_norm(a.get("family", "")) for a in m.get("author", []) if a.get("family")}
+    if not fam: return None
+    cand_last = {_norm(a.split()[-1]) for a in c["authors"] if a.split()}
+    if not (fam & cand_last): return None
+    try:
+        r = requests.head("https://doi.org/" + c["doi"], headers=UA, timeout=20, allow_redirects=False)
+        if r.status_code not in (301, 302, 303, 307, 308, 200): return None
+    except Exception: return None
+    y = ((m.get("issued") or {}).get("date-parts") or [[c.get("year")]])[0][0] or c.get("year")
+    authors = [(a.get("given", ""), a.get("family", "")) for a in m.get("author", []) if a.get("family")]
+    return dict(doi=c["doi"], title=t, authors=authors, year=y, venue=(m.get("container-title") or [c.get("venue","")])[0],
+               url="https://doi.org/" + c["doi"], verified=True, ar=is_arabic(t))
+
+def find_references(queries, want=10):
+    seen, cands = set(), []
+    for q in queries:
+        for f in (search_openalex, search_crossref, search_s2):
+            for c in f(q):
+                if c["doi"] not in seen: seen.add(c["doi"]); cands.append(c)
+    good = []
+    for c in cands:
+        v = verify(c)
+        if v: good.append(v)
+        if len(good) >= want: break
+    return good
+
+def fmt_apa(r):
+    names = [f"{fam}, {''.join(p[0]+'.' for p in g.replace('-', ' ').split() if p)}" if g else fam for g, fam in r["authors"][:7]]
+    a = ", ".join(names[:-1]) + (", & " if len(names) > 1 else "") + names[-1] if names else ""
+    return f"{a} ({r['year']}). {r['title']}. {r['venue']}. {r['url']}".replace("  ", " ")
+def sort_refs(refs):
+    key = lambda r: (r["authors"][0][1] if r["authors"] else r["title"]).lower()
+    return sorted([r for r in refs if r["ar"]], key=key) + sorted([r for r in refs if not r["ar"]], key=key)
