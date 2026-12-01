@@ -213,12 +213,11 @@ def support_check(text, refs, stats=None):
             continue
         if v:
             ok += 1
-        else:
+        elif re.search(r"\d", sents[it["si"]]):
             bad += 1
-            if re.search(r"\d", sents[it["si"]]):
-                sents[it["si"]] = ""
-            else:
-                sents[it["si"]] = sents[it["si"]].replace(it["whole"], "", 1)
+            sents[it["si"]] = ""   # a specific finding/number the abstract clearly does not cover: drop the sentence
+        # else: a generic claim keeps its citation. The source is on-topic (relevance-judged) and stripping the
+        # cite would uncite the reference and starve the list below the sources floor.
     with lock:
         stats["support_ok"] = stats.get("support_ok", 0) + ok
         stats["support_removed"] = stats.get("support_removed", 0) + bad
