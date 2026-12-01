@@ -361,8 +361,9 @@ def _extract_text(path):
     low = path.lower()
     try:
         if low.endswith(".pdf"):
-            from pypdf import PdfReader
-            return "\n".join((pg.extract_text() or "") for pg in PdfReader(path).pages)
+            import pdfplumber
+            with pdfplumber.open(path) as pdf:
+                return "\n".join((pg.extract_text() or "") for pg in pdf.pages)
         if low.endswith(".docx"):
             from docx import Document
             return "\n".join(p.text for p in Document(path).paragraphs)
@@ -478,6 +479,10 @@ def media_of(msg):
     d = msg.get("document")
     if d and d.get("mime_type", "").startswith(("image/", "audio/", "application/pdf")): return (d["mime_type"], download(d["file_id"]))
 def busy(cid):
+    """Notify once per job; re-notify only after 5 minutes of silence (repeated taps stay quiet)."""
+    now = time.time()
+    if now - active[cid].get("busy_ts", 0) < 300: return
+    active[cid]["busy_ts"] = now
     send(cid, "الشغل شغال دلوقتي، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
 def on_callback(cq):
     cid = cq["message"]["chat"]["id"]; data = cq.get("data", "")
