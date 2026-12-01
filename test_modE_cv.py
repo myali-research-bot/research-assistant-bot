@@ -116,7 +116,7 @@ check(not E._polish_ok("experience", [{"title": "مدير مالي", "org": "م�
 check(not E._polish_ok("experience", [{"title": "متدرب", "org": "", "years": "", "bullets": ["عملت في مكان كويس"]}], _exp, _exp),
       "guard rejects dropped facts")
 _sks = "اكسل كويس جدا وبعرف اشتغل على الاكسس وشوية ورد، وبحب الشغل في تيم"
-check(E._polish_ok("skills", ["إجادة برامج اكسل واكسس وورد", "العمل ضمن فريق"], _sks, _sks), "guard accepts reworded skills keeping the tools")
+check(E._polish_ok("skills", ["استخدام برامج اكسل واكسس وورد", "العمل ضمن فريق"], _sks, _sks), "guard accepts reworded skills keeping the tools")
 check(not E._polish_ok("skills", ["إجادة برامج المحاسبة"], _sks, _sks), "guard rejects skills that drop the tools")
 check(E._polish_ok("name", "محمد علي أحمد", "محمد علي احمد", ""), "guard accepts hamza fix in name")
 check(not E._polish_ok("name", "محمد علي أحمد السيد", "محمد علي احمد", ""), "guard rejects appended name part")
@@ -190,4 +190,6 @@ check(E._strip_filler("الحصول على التقدير العام: جيد ج�
 check(not E._polish_ok("skills", ["المايكروسوفت إكسل (متقدم)"], "اكسل كويس جدا", SRC), "polish_ok rejects upgraded skill level")
 check(not E._polish_ok("experience", [{"title": "متدرب محاسبة", "org": "مكتب محاسبة", "years": "سنة واحدة", "bullets": ["إعداد قيود اليومية", "المساعدة في الأعمال الضريبية"]}], "اشتغلت سنة تدريب في مكتب محاسبة في الزقازيق وكنت بعمل قيود اليومية وبساعد في الضرايب", SRC), "polish_ok rejects dropped place")
 check(E._polish_ok("experience", [{"title": "متدرب محاسبة", "org": "مكتب محاسبة بالزقازيق", "years": "سنة واحدة", "bullets": ["إعداد قيود اليومية", "المساعدة في الأعمال الضريبية"]}], "اشتغلت سنة تدريب في مكتب محاسبة في الزقازيق وكنت بعمل قيود اليومية وبساعد في الضرايب", SRC), "polish_ok accepts faithful formal rewrite")
+check(not E._modest_ok("إجادة برامج الإكسل", SRC), "modest: إجادة rejected when user said كويس")
+check(E._modest_ok("استخدام برامج الإكسل", SRC), "modest: neutral استخدام accepted")
 print(f"ALL {ok} CHECKS PASSED; outputs in {out}")
