@@ -34,7 +34,7 @@ def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=6
 # max_chars guards per-minute token caps (Groq free: 8K TPM). Text only: requests with media never leave Gemini.
 PROVIDERS = [
     {"name": "groq", "env": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions",
-     "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"], "max_chars": 14000, "extra": {"reasoning_effort": "low"}},
+     "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"], "max_chars": 12000, "extra": {"reasoning_effort": "low", "max_completion_tokens": 3500}},
     {"name": "mistral", "env": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions",
      "models": ["mistral-large-latest", "mistral-small-latest"], "max_chars": 200000, "extra": {}},
     {"name": "openrouter", "env": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions",
@@ -74,7 +74,9 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
         if len(prompt) + len(system or "") > p["max_chars"]: continue
         for model in p["models"]:
             if PFAIL.get((p["name"], model), 0) > time.time(): continue
-            msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+            sysm = (system or "")
+            if re.search(r"[\u0600-\u06FF]", prompt): sysm += ("\n" if sysm else "") + "Write in pure Arabic script only: do not insert English or other Latin-script words into Arabic sentences (use the Arabic term). Keep citations and DOIs exactly as given."
+            msgs = ([{"role": "system", "content": sysm}] if sysm else []) + [{"role": "user", "content": prompt}]
             body = {"model": model, "messages": msgs, "temperature": temperature}
             body.update(p["extra"])
             if json_mode: body["messages"][-1]["content"] += "\n\nReturn ONLY valid JSON, no markdown fences."
