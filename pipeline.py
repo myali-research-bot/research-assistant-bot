@@ -1,4 +1,4 @@
-import re, os, json, time
+import integrity, re, os, json, time
 import llm, refs, docgen
 SYS_AR = "أنت باحث أكاديمي محترف. تكتب بلغة عربية فصحى سليمة وأسلوب أكاديمي دقيق. لا تخترع مراجع ولا أرقام ولا اقتباسات. لا تستخدم الماركداون ولا النجوم ولا الرموز، فقط فقرات نثرية."
 SYS_EN = "You are a professional academic researcher. You write in clear, precise academic English. Never invent references, numbers or quotations. No markdown, no asterisks or symbols, only plain prose paragraphs."
@@ -34,14 +34,19 @@ def plan(topic, field, kind, pages, lang):
     pl["sections"] = [strip_prefix(h) for h in pl["sections"]]
     return pl
 def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="ar"):
-    cites = "\n".join(f"- {r['authors'][0][1]} ({r['year']}): {r['title']}" for r in ref_list[:12])
+    def _cl(r):
+        ab = integrity.abstract_of(r)[:450]
+        note = (f"Abstract (the ONLY facts you may attribute to this study; paraphrase in your own words, never copy phrases): {ab}" if ab
+                else "No abstract available: cite only for general topical relevance, attribute NO specific finding or number to it")
+        return f"- {r['authors'][0][1]} ({r['year']}): {r['title']}. {note}"
+    cites = "\n".join(_cl(r) for r in ref_list[:12]) if ref_list else "(none: write this part without any citation)"
     if lang == "en":
         p = (f"Write the {kind} of a research paper titled \"{title}\" (topic: {topic}), about {words} words.\n"
-             "Cite in-text where needed as (Surname, year) from these verified studies only, and mention no other study:\n" + cites +
+             "Cite EACH of these verified studies at least once, in-text as (Surname, year) with the surname in Latin letters exactly as given, and mention no other study. Everything must be original wording: never copy sentences or phrases from the abstracts, and attribute to a study only what its abstract states:\n" + cites +
              f"\nOther parts of the paper: {', '.join(prev_heads)}. Separate paragraphs with a blank line. No sub-headings. Start directly with the prose: do NOT write the heading itself, and no 'Chapter'/'Section' labels or numbering in the output." + (f" Write exactly {paras} paragraphs, each about {words // paras} words, no more." if paras else ""))
         return llm.ask(p, SYS_EN, temperature=0.7).replace("*", "").replace("#", "").strip()
     p = (f"اكتب {kind} في بحث عنوانه «{title}» (الموضوع: {topic}) بطول حوالي {words} كلمة.\n"
-         "استشهد داخل النص عند الحاجة بصيغة (اسم العائلة، السنة) فقط من هذه الدراسات الموثقة، ولا تذكر أي دراسة غيرها:\n" + cites +
+         "استشهد بكل دراسة من هذه الدراسات الموثقة مرة واحدة على الأقل داخل النص بصيغة (اسم العائلة، السنة) واكتب اسم العائلة بالحروف اللاتينية كما هو مذكور بالضبط، ولا تذكر أي دراسة غيرها. كل الصياغة لازم تكون أصلية: ممنوع نسخ جمل أو عبارات من الملخصات، ولا تنسب لأي دراسة إلا ما يذكره ملخصها صراحة:\n" + cites +
          f"\nالأجزاء الأخرى في البحث: {', '.join(prev_heads)}. افصل الفقرات بسطر فارغ. بدون عناوين فرعية. ابدأ بالنص مباشرة: لا تكتب العنوان نفسه ولا كلمة 'المبحث' ولا أي ترقيم في بداية النص أو داخله." + (f" اكتب {paras} فقرات بالضبط، كل فقرة حوالي {words // paras} كلمة، ولا تزد." if paras else ""))
     return llm.ask(p, SYS_AR, temperature=0.7).replace("*", "").replace("#", "").strip()
 def pad_words(pages): return int(pages * 230)  # ~230 words/page at 14pt, 1.5 spacing, A4
@@ -85,6 +90,16 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     body_w = int(230 * body_pages / len(heads))
     paras = 2 if body_w < 330 else 3
     from concurrent.futures import ThreadPoolExecutor
+    stats = {}
+    ordered_live = list(ordered)
+    nS = max(1, len(heads))
+    sub = {h: ordered_live[j::nS] for j, h in enumerate(heads)}      # every listed reference is assigned to one section
+    intro_refs = ordered_live[:4]
+    def wp(kind, title_, topic_, words_, rl, heads_, paras_, lang_):
+        """write a part, then enforce originality (n-gram vs retrieved abstracts) and citation integrity on it."""
+        t = write_part(kind, title_, topic_, words_, rl, heads_, paras_, lang_)
+        try: return integrity.process(t, ordered_live, lang_, stats)
+        except Exception: import traceback; traceback.print_exc(); return t
     cnt["t"] = len(heads) + 2; cnt["d"] = 0
     progress(f"أكتب المقدمة و{len(heads)} مباحث والخاتمة بالتوازي...")
     en = (lang == "en")
@@ -95,9 +110,9 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     K_INTRO_GROW = ("a continuation of the last introduction paragraph introducing the importance of the topic without repetition" if en else "امتداد للفقرة الأخيرة من المقدمة يعرّف بأهمية الموضوع ولا يكرر")
     heads = [strip_prefix(h) for h in heads]
     with ThreadPoolExecutor(3) as ex:
-        fi = ex.submit(memo, "intro", lambda: write_part(K_INTRO, pl["title"], topic, intro_w, found, heads, 2, lang))
-        fs = [ex.submit(memo, "sec:" + h, lambda h=h: write_part(f"{K_SEC} {h}", pl["title"], topic, body_w, found, heads, paras, lang)) for h in heads]
-        fc = ex.submit(memo, "concl", lambda: write_part(K_CONCL, pl["title"], topic, concl_w, found, heads, 2, lang))
+        fi = ex.submit(memo, "intro", lambda: wp(K_INTRO, pl["title"], topic, intro_w, intro_refs, heads, 2, lang))
+        fs = [ex.submit(memo, "sec:" + h, lambda h=h: wp(f"{K_SEC} {h}", pl["title"], topic, body_w, sub.get(h, []), heads, paras, lang)) for h in heads]
+        fc = ex.submit(memo, "concl", lambda: wp(K_CONCL, pl["title"], topic, concl_w, [], heads, 2, lang))
         secs = [(h, f.result()) for h, f in zip(heads, fs)]; concl = fc.result(); intro = fi.result()
     def clean_body(h, t):
         """drop lines that repeat the heading or carry مبحث/Chapter-style prefixes (the model sometimes writes them into the text)."""
@@ -112,7 +127,18 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     kind_label = (LABEL_EN if en else LABEL_AR).get(kind, LABEL_EN["research"] if en else LABEL_AR["research"])
     meta = dict(meta, title=pl["title"], kind_label=kind_label)
     path = os.path.join(workdir, "research.docx")
-    fmt = [refs.fmt_apa(r) for r in ordered]
+    fmt = [refs.fmt_apa(r) for r in ordered_live]
+    def _all_text(): return "\n\n".join([intro] + [t for _, t in secs] + [concl])
+    def drop_refs(k):
+        """remove up to k references that no in-text citation uses (never a cited one, so list and text stay consistent)."""
+        nonlocal fmt, ordered_live
+        used = integrity.used_indices(_all_text(), ordered_live)
+        gone = [i for i in range(len(ordered_live) - 1, -1, -1) if i not in used][:k]
+        if not gone: return False
+        ordered_live = [r for i, r in enumerate(ordered_live) if i not in gone]
+        fmt = [refs.fmt_apa(r) for r in ordered_live]
+        return True
+    drop_refs(len(ordered_live))      # the reference list holds only works actually cited in the text
     def render():
         docgen.build_docx(path, meta, intro, secs, concl, fmt, logo=meta.get("logo"), lang=lang)
         pdf = docgen.to_pdf(path); return pdf, docgen.pdf_pages(pdf)
@@ -129,7 +155,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             ps = intro.split("\n\n"); intro = "\n\n".join(ps[:-1] + [trim_last_sentence(ps[-1])])
         elif lines(2) < 0.92 * ref_lines:
             need = int(ref_lines - lines(2))
-            more = write_part(K_INTRO_GROW, pl["title"], topic, max(40, need), found, heads, 1, lang).strip()
+            more = wp(K_INTRO_GROW, pl["title"], topic, max(40, need), intro_refs, heads, 1, lang).strip()
             ps = intro.split("\n\n"); ps[-1] += " " + more; intro = "\n\n".join(ps)
         else: break
         pdf, n = render()
@@ -173,11 +199,11 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
                 need = (body_want - body_now) * fullw - lastw
                 per = max(30, int(need * 0.92 / len(secs)))
                 def grow(j, per=per):
-                    ex_t = write_part(K_GROW, pl["title"], topic + " - " + secs[j][0], per, found, heads, 1, lang).strip()
+                    ex_t = wp(K_GROW, pl["title"], topic + " - " + secs[j][0], per, sub.get(secs[j][0], []), heads, 1, lang).strip()
                     ps = secs[j][1].split("\n\n"); ps[-1] = ps[-1] + " " + ex_t; return (secs[j][0], "\n\n".join(ps))
                 with ThreadPoolExecutor(3) as ex2: secs = list(ex2.map(grow, range(len(secs))))
-            else:                          # body right but refs page count differs: drop refs to fit
-                if len(fmt) > 6: fmt = fmt[:-min(3, len(fmt) - 6)]
+            else:                          # body right but refs page count differs: drop uncited refs to fit
+                if len(fmt) > 6: drop_refs(min(3, len(fmt) - 6))
             pdf, n = render()
         except Exception:
             import traceback; traceback.print_exc(); break
@@ -185,8 +211,13 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     for _ in range(6):
         if n <= pages: break
         try:
-            if len(fmt) > 6: fmt = fmt[:-min(3, len(fmt) - 6)]
+            if len(fmt) > 6 and drop_refs(min(3, len(fmt) - 6)): pass
             else: trim_units(60)
             pdf, n = render()
         except Exception: break
-    return dict(docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"])
+    try:
+        rep_i = integrity.final_report([intro] + [t for _, t in secs] + [concl], ordered_live, ordered_live)
+        rep_i.update({k: v for k, v in stats.items() if k != "_lock"})
+    except Exception:
+        import traceback; traceback.print_exc(); rep_i = {}
+    return dict(integrity=rep_i, docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"])
