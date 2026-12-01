@@ -53,15 +53,16 @@ def run_job(cid, job):
             for key, p in (("الخطة", 10), ("المراجع", 25), ("أكتب", 45), ("أضبط", 88)):
                 if key in m: a["pct"] = max(a["pct"], p)
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, est))
-        res = None
-        for attempt in range(3):
+        res = None; cache = {}
+        llm.on_wait[0] = lambda m: a.__setitem__('last', m)
+        for attempt in range(4):
             try:
                 res = pipeline.build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
-                                     {}, tempfile.mkdtemp(), prog); break
+                                     {}, tempfile.mkdtemp(), prog, cache); break
             except Exception:
                 traceback.print_exc()
-                if attempt == 2: raise
-                send(cid, "⚠️ حصل تعثر مؤقت في الخدمة، بعيد المحاولة تلقائياً..."); time.sleep(5)
+                if attempt == 3: raise
+                a["last"] = "ضغط على خدمة جوجل المجانية، بكمل من آخر نقطة وصلت لها"; time.sleep(10)
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (كل DOI اتفتح وتطابق العنوان والمؤلفين).")
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
         ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
