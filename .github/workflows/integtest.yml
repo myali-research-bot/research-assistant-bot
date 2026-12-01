@@ -1,0 +1,28 @@
+name: integtest
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - name: Install system packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libreoffice-writer poppler-utils fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri >/dev/null
+      - run: pip install -r requirements.txt
+      - name: Run real-key integrity test
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
+        run: python -u t_integ_real.py
+      - name: Publish output to test-output-integ branch
+        if: always()
+        run: |
+          mkdir -p /tmp/pub; cp -r testout_integ/* /tmp/pub/ 2>/dev/null || true
+          cd /tmp/pub; git init -q; git config user.name test; git config user.email test@example.com
+          git add -A; git commit -qm "integ test output"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/test-output-integ
