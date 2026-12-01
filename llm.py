@@ -1,6 +1,6 @@
 import os, json, time, base64, re, requests
 KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-flash-latest", "gemini-3.5-flash"]
+MODELS = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3.5-flash"]
 class LLMError(Exception): pass
 on_wait = [None]
 def _note(msg):
