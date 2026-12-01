@@ -91,9 +91,6 @@ def step(cid):
     if not job.get("type"): return menu(cid)
     if not job.get("pages"):
         return ask(cid, "كام صفحة؟", [[(str(n), f"p:{n}") for n in (3, 5, 8, 10)], [(str(n), f"p:{n}") for n in (15, 20, 30, 50)], [("رقم تاني (اكتبه)", "x:pages")], [("🏠 القائمة", "m:menu")]])
-    if not job.get("field"):
-        ks = list(FIELDS.items()); rows = [[(v, f"f:{k}") for k, v in ks[i:i + 2]] for i in range(0, len(ks), 2)]
-        return ask(cid, "التخصص؟", rows + [[("تخصص تاني (اكتبه)", "x:field")], [("🏠 القائمة", "m:menu")]])
     if not job.get("language"):
         return ask(cid, "لغة الكتابة؟", [[("🇪🇬 عربي", "l:ar"), ("🇬🇧 English", "l:en")], [("🏠 القائمة", "m:menu")]])
     if not job.get("university"):
@@ -102,6 +99,11 @@ def step(cid):
     if not job.get("faculty") and job.get("university") != "-":
         ks = list(FACULTIES.items()); rows = [[(v, f"c:{k}") for k, v in ks[i:i + 2]] for i in range(0, len(ks), 2)]
         return ask(cid, "الكلية؟", rows + [[("كلية تانية (اكتبها)", "x:fac"), ("بدون كلية", "c:none")]])
+    if not job.get("field") and job.get("faculty") not in (None, "", "-"):
+        job["field"] = job["faculty"].replace("كلية ", "", 1)
+    if not job.get("field"):
+        ks = list(FIELDS.items()); rows = [[(v, f"f:{k}") for k, v in ks[i:i + 2]] for i in range(0, len(ks), 2)]
+        return ask(cid, "التخصص؟", rows + [[("تخصص تاني (اكتبه)", "x:field")], [("🏠 القائمة", "m:menu")]])
     if not job.get("topic"):
         st["await"] = "topic"; return send(cid, "اكتب موضوع البحث بالتحديد (نص، أو ابعت صوت أو صورة).")
     if not st.get("confirmed"):
