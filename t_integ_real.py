@@ -5,7 +5,9 @@ def L(m): s = f"[{time.time()-T0:6.1f}s] {m}"; print(s, flush=True); log.append(
 O = "testout_integ"; os.makedirs(O, exist_ok=True)
 llm.on_wait[0] = lambda m: L("WAIT: " + m)
 L("providers active: " + str(llm.active_providers()))
-RUNS = [("ar5", "أثر استخدام وسائل التواصل الاجتماعي على التحصيل الدراسي لدى طلاب الجامعة", "علم النفس التربوي", "research", 5, "ar")]
+RUNS = [("ar5", "أثر استخدام وسائل التواصل الاجتماعي على التحصيل الدراسي لدى طلاب الجامعة", "علم النفس التربوي", "research", 5, "ar"),
+        ("ar8", "دور الذكاء الاصطناعي في تحسين جودة التعليم الجامعي", "تكنولوجيا التعليم", "research", 8, "ar"),
+        ("en5", "The effect of sleep deprivation on memory consolidation in university students", "Psychology", "research", 5, "en")]
 meta = {"university": "جامعة الزقازيق", "faculty": "كلية الآداب", "student": "محمد علي", "supervisor": "أ.د أحمد حسن", "year": "2026"}
 for tag, topic, field, kind, N, lang in RUNS:
     t1 = time.time()
@@ -18,6 +20,11 @@ for tag, topic, field, kind, N, lang in RUNS:
         d = docx.Document(res["docx"]); txt = "\n".join(p.text for p in d.paragraphs)
         open(f"{O}/{tag}.txt", "w", encoding="utf-8").write(txt)
         L(f"last_provider={llm.last_provider[0]}")
+        body, _, rl = txt.partition("قائمة المراجع") if "قائمة المراجع" in txt else txt.partition("References")
+        names = [m.group(1) for m in integrity._ATTR_LAT.finditer(body)]
+        unlisted = [n for n in names if n.split()[0].lower() not in rl.lower()]
+        L(f"NAMED-STUDY MENTIONS in text: {names}; NOT IN REFERENCE LIST: {unlisted}")
+        L("REFLIST:\n" + "\n".join(l for l in txt.splitlines() if "doi.org" in l))
     except Exception:
         L(f"FAILED {tag} after {time.time()-t1:.0f}s:\n" + traceback.format_exc())
     open(f"{O}/timing.log", "w").write("\n".join(log))
