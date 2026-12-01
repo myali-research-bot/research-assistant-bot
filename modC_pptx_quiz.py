@@ -51,6 +51,7 @@ def _sentences(text):
 
 
 def _parse_json(raw):
+    if isinstance(raw, (dict, list)): return raw
     raw = (raw or "").strip()
     raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.M).strip()
     try:
