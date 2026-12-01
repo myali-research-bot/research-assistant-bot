@@ -19,6 +19,12 @@ def _rtl(p, align=WD_ALIGN_PARAGRAPH.JUSTIFY):
     pPr = p._p.get_or_add_pPr()
     b = OxmlElement("w:bidi"); pPr.append(b)
     p.alignment = align if align != WD_ALIGN_PARAGRAPH.LEFT else WD_ALIGN_PARAGRAPH.RIGHT
+    # keep w:bidi in schema position (before w:spacing/w:ind/w:jc) so strict viewers do not drop it
+    pPr.remove(b)
+    pPr.insert_element_before(b, "w:adjustRightInd", "w:snapToGrid", "w:spacing", "w:ind",
+                              "w:contextualSpacing", "w:mirrorIndents", "w:suppressOverlap", "w:jc",
+                              "w:textDirection", "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl",
+                              "w:divId", "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange")
 def _font(run, size=14, bold=False):
     run.font.name = FONT; run.font.size = Pt(size); run.bold = bold
     rPr = run._r.get_or_add_rPr()
@@ -77,11 +83,13 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
             q.paragraph_format.space_after = Pt(0)
             for r in q.runs: _color(r, "6B3A1E")
     for _ in range(5): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
-    q = _para(d, meta.get("kind_label", "بحث"), 54, True, WD_ALIGN_PARAGRAPH.CENTER, 1.2, False)
+    q = _para(d, meta.get("kind_label", "بحث"), 26, True, WD_ALIGN_PARAGRAPH.CENTER, 1.2, False)
     for r in q.runs: _color(r, "B8860B"); pass
-    q = _para(d, meta["title"], 24, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    tl = len(meta["title"])
+    tsize = 40 if tl <= 45 else (34 if tl <= 85 else 28)   # title is the dominant element; long titles shrink a step and wrap
+    q = _para(d, meta["title"], tsize, True, WD_ALIGN_PARAGRAPH.CENTER, 1.3, False)
     for r in q.runs: _color(r, "1F4E79")
-    for _ in range(4): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    for _ in range(4 if tsize == 40 else 2): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     for k, label in (("student", "إعداد الطالب"), ("supervisor", "إشراف")):
         if meta.get(k): _para(d, f"{label}: {meta[k]}", 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     if meta.get("year"): _para(d, str(meta["year"]), 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
