@@ -28,10 +28,12 @@ LRM = "\u200e"
 SECTIONS = {
     "ar": {"summary": "نبذة مختصرة", "education": "التعليم", "experience": "الخبرات",
            "skills": "المهارات", "languages": "اللغات", "courses": "الدورات التدريبية",
-           "objective": "الوظيفة المستهدفة"},
+           "objective": "الوظيفة المستهدفة", "projects": "المشاريع",
+           "activities": "الأنشطة والعمل التطوعي", "extra": "معلومات إضافية"},
     "en": {"summary": "Professional Summary", "education": "Education", "experience": "Experience",
            "skills": "Skills", "languages": "Languages", "courses": "Courses & Certificates",
-           "objective": "Target Position"},
+           "objective": "Target Position", "projects": "Projects",
+           "activities": "Volunteer Work & Activities", "extra": "Additional Information"},
 }
 
 # ---------------------------------------------------------------- questions
@@ -43,15 +45,27 @@ _Q = [
     ("phone", "رقم الهاتف (مثال: 01001234567):", "Phone number (e.g. +20 100 123 4567):", [], True),
     ("email", "البريد الإلكتروني (مثال: name@example.com):", "Email address (e.g. name@example.com):", [], True),
     ("target", "ما الوظيفة أو التدريب أو المجال المستهدف؟", "What job, training or field are you targeting?", [], True),
+    ("objective", "اكتب نبذة قصيرة عن نفسك أو هدفك المهني بكلماتك (سأحسّن الصياغة فقط). أو اضغط (ما عنديش).",
+     "Write a short profile or career objective in your own words (I only polish the wording). Or tap (I have none).",
+     [(_NONE_AR + " / " + _NONE_EN, "")], False),
     ("education", "اكتب تعليمك: المؤهل، الجامعة أو المدرسة، السنوات، والمعدل إن أحببت:",
      "Your education: degree, university/school, years, GPA if you like:", [], True),
+    ("experience", "اكتب خبراتك أو تدريبك: الوظيفة، الجهة، المدة، وماذا فعلت بالتفصيل. أو اضغط (ما عنديش).",
+     "Your experience or internships: title, organisation, dates, and what you did in detail. Or tap (I have none).",
+     [(_NONE_AR + " / " + _NONE_EN, "")], False),
+    ("projects", "المشاريع (مشروع التخرج أو مشاريع دراسية/شخصية): الاسم، وماذا فعلت فيه. أو اضغط (ما عنديش).",
+     "Projects (graduation or study/personal): name and what you did. Or tap (I have none).",
+     [(_NONE_AR + " / " + _NONE_EN, "")], False),
+    ("activities", "الأنشطة أو العمل التطوعي أو العضويات (الجهة، الدور، المدة). أو اضغط (ما عنديش).",
+     "Activities, volunteer work or memberships (organisation, role, dates). Or tap (I have none).",
+     [(_NONE_AR + " / " + _NONE_EN, "")], False),
     ("skills", "اكتب مهاراتك مفصولة بفواصل:", "Your skills, comma separated:", [], True),
     ("languages", "اللغات التي تتقنها ومستواك في كل لغة:", "Languages you speak and your level in each:", [], True),
-    ("experience", "اكتب خبراتك أو تدريبك أو أنشطتك: الوظيفة، الجهة، المدة، وماذا فعلت. أو اضغط (ما عنديش).",
-     "Your experience, internships or activities: title, organisation, dates, what you did. Or tap (I have none).",
-     [(_NONE_AR + " / " + _NONE_EN, "")], False),
     ("courses", "الدورات أو الشهادات (الاسم، الجهة، السنة). أو اضغط (ما عنديش).",
      "Courses or certificates (name, provider, year). Or tap (I have none).", [(_NONE_AR + " / " + _NONE_EN, "")], False),
+    ("extra", "معلومات إضافية (الجنسية، رخصة القيادة، الموقف من التجنيد، تاريخ الميلاد...) أو اضغط (ما عنديش).",
+     "Extra info (nationality, driving licence, military status, date of birth...) or tap (I have none).",
+     [(_NONE_AR + " / " + _NONE_EN, "")], False),
     ("city", "المدينة ورابط LinkedIn إن وجد (اختياري).", "City and LinkedIn link if any (optional).",
      [(_NONE_AR + " / " + _NONE_EN, "")], False),
     ("job_post", "هل تريد خطاب تقديم؟ الصق وصف الوظيفة أو اسم الشركة والوظيفة، أو اضغط (ما عنديش).",
@@ -68,16 +82,18 @@ _MSG = {
            "name": "اكتب الاسم الكامل (كلمتين على الأقل).",
            "fields": {"name": "الاسم", "phone": "رقم الهاتف", "email": "البريد", "target": "الوظيفة المستهدفة",
                       "education": "التعليم", "skills": "المهارات", "languages": "اللغات"},
-           "labels": {"name": "الاسم", "phone": "الهاتف", "email": "البريد", "target": "المستهدف", "education": "التعليم",
-                      "skills": "المهارات", "languages": "اللغات", "experience": "الخبرات", "courses": "الدورات"},
+           "opt": {"objective": "نبذة عنك", "experience": "الخبرات", "projects": "المشاريع", "activities": "الأنشطة والتطوع", "extra": "معلومات إضافية", "courses": "الدورات"},
+           "more": "ممكن تقوّي السيرة لو أضفت:", "labels": {"name": "الاسم", "phone": "الهاتف", "email": "البريد", "target": "المستهدف", "education": "التعليم",
+                      "skills": "المهارات", "languages": "اللغات", "experience": "الخبرات", "courses": "الدورات", "summary": "النبذة", "projects": "المشاريع", "activities": "الأنشطة", "extra": "إضافية"},
            "none": "لا يوجد", "head": "هذه بياناتك بعد تحسين الصياغة (الحقائق كما هي):", "ask": "هل تريد إنشاء السيرة؟ اضغط (تأكيد) أو (تعديل)."},
     "en": {"empty": "That answer is empty. Please write your {f}.", "phone": "That phone number looks off. Digits only, like +20 100 123 4567.",
            "email": "That email looks wrong. Use the form name@example.com.", "short": "That is too short. Please add more detail.",
            "name": "Please write your full name (at least two words).",
            "fields": {"name": "name", "phone": "phone number", "email": "email", "target": "target job",
                       "education": "education", "skills": "skills", "languages": "languages"},
-           "labels": {"name": "Name", "phone": "Phone", "email": "Email", "target": "Target", "education": "Education",
-                      "skills": "Skills", "languages": "Languages", "experience": "Experience", "courses": "Courses"},
+           "opt": {"objective": "a short profile", "experience": "experience", "projects": "projects", "activities": "volunteer work/activities", "extra": "extra info", "courses": "courses"},
+           "more": "You can strengthen the CV by adding:", "labels": {"name": "Name", "phone": "Phone", "email": "Email", "target": "Target", "education": "Education",
+                      "skills": "Skills", "languages": "Languages", "experience": "Experience", "courses": "Courses", "summary": "Profile", "projects": "Projects", "activities": "Activities", "extra": "Extra"},
            "none": "none", "head": "Here are your details with polished wording (facts unchanged):",
            "ask": "Generate the CV? Tap (Confirm) or (Edit)."},
 }
@@ -188,7 +204,13 @@ class Session:
         notes = []
         raw = self.raw_for_build()
         self.polished = structure(raw, self.lang, progress, notes)
-        return {"files": [], "text": format_summary(self.polished, self.lang), "notes": notes}
+        txt = format_summary(self.polished, self.lang)
+        m = _MSG[self.lang]
+        gaps = [k for k in ("objective", "experience", "projects", "activities", "courses", "extra") if not self.data.get(k)]
+        if gaps:
+            sep = "\u060c " if self.lang == "ar" else ", "
+            txt = txt.replace("\n\n" + m["ask"], "\n\n" + m["more"] + " " + sep.join(m["opt"][g] for g in gaps) + "\n\n" + m["ask"])
+        return {"files": [], "text": txt, "notes": notes}
 
     def edit(self, key, text):
         """User edited a field in the confirmation step: re-validate, store, re-polish."""
@@ -224,7 +246,7 @@ def format_summary(d, lang):
                 out.append(_s(e))
         return out
     sep = "\u060c " if lang == "ar" else ", "
-    lines = [m["head"], "",
+    lines = [m["head"], "", f"{L['summary']}: {_s(d.get('summary'))}" if _s(d.get("summary")) else "",
              f"{L['name']}: {_s(d.get('name'))}", f"{L['phone']}/{L['email']}: " + " | ".join(_clean_list(d.get("contact"))),
              f"{L['target']}: {_s(d.get('target'))}",
              f"{L['education']}: " + ("; ".join(ents(d.get("education"))) or m["none"]),
@@ -232,6 +254,10 @@ def format_summary(d, lang):
              f"{L['languages']}: " + (sep.join(_clean_list(d.get("languages"))) or m["none"])]
     ex = ents(d.get("experience"))
     lines.append(f"{L['experience']}: " + ("\n  " + "\n  ".join(ex) if ex else m["none"]))
+    for k in ("projects", "activities"):
+        ex2 = ents(d.get(k))
+        if ex2: lines.append(f"{L[k]}: " + "\n  " + "\n  ".join(ex2))
+    if _clean_list(d.get("extra")): lines.append(f"{L['extra']}: " + " | ".join(_clean_list(d.get("extra"))))
     lines.append(f"{L['courses']}: " + ("; ".join(_clean_list(d.get("courses"))) or m["none"]))
     lines += ["", m["ask"]]
     return "\n".join(lines)
@@ -303,19 +329,44 @@ def _heuristic_structure(raw):
     d["skills"] = _split_list(raw.get("skills", ""))
     d["languages"] = _split_list(raw.get("languages", ""))
     d["courses"] = _lines(raw.get("courses", ""))
-    d["summary"] = ""
+    d["projects"] = [{"title": l, "org": "", "years": "", "bullets": []} for l in _lines(raw.get("projects", ""))]
+    d["activities"] = [{"title": l, "org": "", "years": "", "bullets": []} for l in _lines(raw.get("activities", ""))]
+    d["extra"] = _lines(raw.get("extra", ""))
+    d["summary"] = _s(raw.get("objective")) or _fallback_summary(d, raw.get("lang", "ar"))
     return d
+
+
+def _fallback_summary(d, lang):
+    """Honest template built only from the user's own answers (no model, no invention)."""
+    t = _s(d.get("target"))
+    edu = d.get("education") or []
+    e0 = edu[0] if edu else {}
+    deg = _s(e0.get("title")) if isinstance(e0, dict) else ""
+    org = _s(e0.get("org")) if isinstance(e0, dict) else ""
+    sk = _clean_list(d.get("skills"))[:4]
+    if lang == "ar":
+        parts = [f"أتطلع إلى العمل في: {t}." if t else ""]
+        if deg: parts.append(f"أحمل {deg}" + (f" من {org}" if org else "") + ".")
+        if sk: parts.append("من مهاراتي: " + "، ".join(sk) + ".")
+    else:
+        parts = [f"Seeking a {t} opportunity." if t else ""]
+        if deg: parts.append(f"Holds {deg}" + (f" from {org}" if org else "") + ".")
+        if sk: parts.append("Skills include " + ", ".join(sk) + ".")
+    return " ".join(p for p in parts if p)
 
 
 _SCHEMA = ('{"name":"","target":"","contact":["..."],"summary":"",'
            '"education":[{"title":"degree","org":"school","years":"","bullets":[]}],'
            '"experience":[{"title":"","org":"","years":"","bullets":["..."]}],'
-           '"skills":[],"languages":[],"courses":[]}')
+           '"skills":[],"languages":[],"courses":[],'
+           '"projects":[{"title":"","org":"","years":"","bullets":[]}],'
+           '"activities":[{"title":"","org":"","years":"","bullets":[]}],"extra":["..."]}')
 
 
 def structure(raw, lang="ar", progress=None, notes=None):
     """Turn raw answers into clean CV data. Model may rephrase only; grounded() guards it."""
     notes = notes if notes is not None else []
+    raw = dict(raw, lang=lang)
     base = _heuristic_structure(raw)
     src = "\n".join(str(v) for k, v in raw.items() if k != "job_post" and not k.endswith("_skipped"))
     try:
@@ -325,14 +376,14 @@ def structure(raw, lang="ar", progress=None, notes=None):
              "Never add jobs, degrees, employers, dates, numbers, skills or achievements. IMPROVE the wording: fix grammar and "
              "spelling, use professional CV phrasing, split entries, and turn the user's own described duties into short "
              "action-verb bullets, keeping every fact unchanged. "
-             "If summary data is not provided, set summary to an empty string. Keep missing fields empty.\n"
+             "summary: 2-3 sentences polishing the user's own profile text; if none was given, write a short summary using ONLY the target role, education and skills given (no claims about experience level, years or personal qualities). Keep missing fields empty.\n"
              f"Target role: {raw.get('target','')}\nUSER DATA:\n{src}")
         got = _json_from(_ask(p))
         out = dict(base)
         bad = []
-        for k in ("education", "experience", "skills", "languages", "courses", "contact"):
+        for k in ("education", "experience", "projects", "activities", "extra", "skills", "languages", "courses", "contact"):
             v = got.get(k)
-            if v and grounded(v, src, 0.35 if k in ("experience", "education") else 0.6):
+            if v and grounded(v, src, 0.35 if k in ("experience", "education", "projects", "activities") else 0.6):
                 out[k] = v
             elif v:
                 bad.append(k)
@@ -341,7 +392,7 @@ def structure(raw, lang="ar", progress=None, notes=None):
                 out[k] = got[k]
         # summary: only keep if grounded in source
         sm = got.get("summary") or ""
-        out["summary"] = sm if sm and grounded(sm, src, 0.5) else ""
+        out["summary"] = sm if sm and grounded(sm, src, 0.5) else base["summary"]
         if bad:
             notes.append("kept your original wording for: " + ", ".join(bad))
         return out
@@ -388,12 +439,13 @@ def parse_docx(path, lang="ar", progress=None):
 
 # ---------------------------------------------------------------- docx builder
 class _Fmt:
-    def __init__(self, lang, size):
+    def __init__(self, lang, size, sp=1.0, line=1.0):
         self.ar = lang == "ar"
         self.font = "Simplified Arabic" if self.ar else "Times New Roman"
         self.size = size
-        self.name_size = size + (8 if self.ar else 9)
-        self.head_size = size + (1 if self.ar else 1)
+        self.sp, self.line = sp, line
+        self.name_size = size + (10 if self.ar else 13)
+        self.head_size = size + 1
 
 
 def _rfonts(run, font):
@@ -405,22 +457,29 @@ def _rfonts(run, font):
         rf.set(qn(a), font)
 
 
-def _para(doc, f, align="start", space_after=2, space_before=0, indent=0):
+NAVY = (0x1F, 0x3A, 0x5F)
+TEXT_W_CM = 17.2
+
+
+def _para(doc, f, align="start", space_after=2, space_before=0, tab=False):
     """align: start | center | justify. 'start' = right edge in Arabic, left edge in English.
     In a bidi paragraph jc is LOGICAL: start edge = jc left. So never write jc=right for Arabic."""
     p = doc.add_paragraph()
     pf = p.paragraph_format
-    pf.space_after = Pt(space_after); pf.space_before = Pt(space_before)
-    pf.line_spacing = 1.0
+    pf.space_after = Pt(space_after * f.sp); pf.space_before = Pt(space_before * f.sp)
+    pf.line_spacing = f.line
     ppr = p._p.get_or_add_pPr()
     if f.ar:
-        bidi = OxmlElement("w:bidi"); ppr.insert(0, bidi)
-    jc = {"start": "left", "center": "center", "justify": "both"}[align]
-    p.alignment = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER,
-                   "both": WD_ALIGN_PARAGRAPH.JUSTIFY}[jc]
-    if indent:
-        if f.ar: pf.right_indent = Cm(indent)  # python-docx right_indent -> w:right; in bidi paragraph w:right is... see below
-        else: pf.left_indent = Cm(indent)
+        ppr.insert(0, OxmlElement("w:bidi"))
+    p.alignment = {"start": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER,
+                   "justify": WD_ALIGN_PARAGRAPH.JUSTIFY}[align]
+    if tab:
+        # dates sit at the END edge. Tab alignment is logical like jc: "right" = end edge (visual right in English,
+        # visual left in Arabic). Verified in render: val=left in Arabic wraps, val=right lands on the left edge.
+        tabs = OxmlElement("w:tabs"); t = OxmlElement("w:tab")
+        t.set(qn("w:val"), "right"); t.set(qn("w:pos"), str(int((TEXT_W_CM - 0.2) / 2.54 * 1440)))
+        tabs.append(t)
+        ppr.insert(1 if f.ar else 0, tabs)
     return p
 
 
@@ -432,33 +491,45 @@ def _run(p, f, text, bold=False, size=None, color=None, italic=False):
     _rfonts(r, f.font)
     rpr = r._r.get_or_add_rPr()
     if f.ar:
-        rtl = OxmlElement("w:rtl"); rpr.append(rtl)
+        rpr.append(OxmlElement("w:rtl"))
         szcs = OxmlElement("w:szCs"); szcs.set(qn("w:val"), str(int(sz * 2))); rpr.append(szcs)
-        if bold:
-            bcs = OxmlElement("w:bCs"); rpr.append(bcs)
+        if bold: rpr.append(OxmlElement("w:bCs"))
     if color:
         r.font.color.rgb = RGBColor(*color)
     return r
 
 
-def _border_bottom(p, color="444444"):
+def _border_bottom(p, color="1F3A5F"):
     ppr = p._p.get_or_add_pPr()
     b = OxmlElement("w:pBdr"); bt = OxmlElement("w:bottom")
-    for k, v in (("val", "single"), ("sz", "6"), ("space", "1"), ("color", color)):
+    for k, v in (("val", "single"), ("sz", "8"), ("space", "1"), ("color", color)):
         bt.set(qn("w:" + k), v)
     b.append(bt); ppr.append(b)
 
 
+def _page_border(sec):
+    """Thin double dark-blue frame as a real page border (w:pgBorders), not a table."""
+    pb = OxmlElement("w:pgBorders"); pb.set(qn("w:offsetFrom"), "page")
+    for side in ("top", "left", "bottom", "right"):
+        e = OxmlElement("w:" + side)
+        for k, v in (("val", "double"), ("sz", "6"), ("space", "24"), ("color", "1F3A5F")):
+            e.set(qn("w:" + k), v)
+        pb.append(e)
+    sp = sec._sectPr
+    # schema order: pgBorders goes after pgMar
+    mar = sp.find(qn("w:pgMar"))
+    mar.addnext(pb)
+
+
 def _heading(doc, f, label):
-    p = _para(doc, f, "start", space_after=3, space_before=8)
-    _run(p, f, label, bold=True, size=f.head_size, color=(0x1F, 0x3A, 0x5F))
+    p = _para(doc, f, "start", space_after=3, space_before=9)
+    _run(p, f, label, bold=True, size=f.head_size, color=NAVY)
     _border_bottom(p)
     p.paragraph_format.keep_with_next = True
 
 
 def _bullet(doc, f, text):
-    p = _para(doc, f, "start", space_after=1)
-    # plain dash bullet inside text: ATS-safe, no numbering definitions, no tab stops
+    p = _para(doc, f, "start", space_after=1.5)
     _run(p, f, "\u2022 " + text)
     return p
 
@@ -480,42 +551,44 @@ def _entry_block(doc, f, e):
     t, o, y = _s(e.get("title")), _s(e.get("org")), _s(e.get("years"))
     head = " \u2013 ".join(x for x in (t, o) if x)
     if head or y:
-        p = _para(doc, f, "start", space_after=1, space_before=3)
+        p = _para(doc, f, "start", space_after=1.5, space_before=4, tab=bool(y))
         if head: _run(p, f, head, bold=True)
-        if y: _run(p, f, ("  |  " if head else "") + y, italic=False)
+        if y:
+            _run(p, f, "\t" + (_iso(y) if f.ar else y), color=(0x44, 0x44, 0x44))
+        p.paragraph_format.keep_with_next = True
     for b in _clean_list(e.get("bullets")):
         _bullet(doc, f, b)
 
 
-def _render_cv(data, lang, size, path):
-    f = _Fmt(lang, size)
+def _render_cv(data, lang, size, path, sp=1.0, line=1.0):
+    f = _Fmt(lang, size, sp, line)
     S = SECTIONS[lang]
     doc = Document()
     sec = doc.sections[0]
     sec.page_width, sec.page_height = Cm(21), Cm(29.7)
-    for m in ("left_margin", "right_margin"): setattr(sec, m, Cm(1.9))
-    sec.top_margin = Cm(1.6); sec.bottom_margin = Cm(1.6)
+    sec.left_margin = sec.right_margin = Cm(1.9)
+    sec.top_margin = Cm(2.0); sec.bottom_margin = Cm(2.0)
     if f.ar:
-        sp = OxmlElement("w:bidi"); sec._sectPr.append(sp)
+        sec._sectPr.append(OxmlElement("w:bidi"))
+    _page_border(sec)
     st = doc.styles["Normal"]
     st.font.name = f.font; st.font.size = Pt(size)
     rf = st.element.get_or_add_rPr().find(qn("w:rFonts"))
     if rf is not None:
         for a in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"): rf.set(qn(a), f.font)
-    # name + contact (centered)
-    p = _para(doc, f, "center", space_after=2)
-    _run(p, f, _s(data.get("name")) or "", bold=True, size=f.name_size, color=(0x1F, 0x3A, 0x5F))
+    p = _para(doc, f, "center", space_after=3)
+    _run(p, f, _s(data.get("name")), bold=True, size=f.name_size, color=NAVY)
     contact = _clean_list(data.get("contact"))
     if contact:
-        p = _para(doc, f, "center", space_after=2)
-        _run(p, f, ("  |  ").join(_iso(c) for c in contact), size=size - 1)
+        p = _para(doc, f, "center", space_after=3)
+        _run(p, f, "  |  ".join(_iso(c) for c in contact), size=size - 1)
     if _s(data.get("target")):
         p = _para(doc, f, "center", space_after=2)
-        _run(p, f, _s(data["target"]), bold=True, size=size + 1)
+        _run(p, f, _s(data["target"]), bold=True, size=size + 2, color=(0x33, 0x33, 0x33))
     if _s(data.get("summary")):
         _heading(doc, f, S["summary"])
         p = _para(doc, f, "justify"); _run(p, f, _s(data["summary"]))
-    for key in ("education", "experience"):
+    for key in ("education", "experience", "projects", "activities"):
         items = [e for e in (data.get(key) or []) if isinstance(e, dict) and (_s(e.get("title")) or _s(e.get("org")))]
         if items:
             _heading(doc, f, S[key])
@@ -524,28 +597,61 @@ def _render_cv(data, lang, size, path):
         items = _clean_list(data.get(key))
         if items:
             _heading(doc, f, S[key])
-            p = _para(doc, f, "start"); _run(p, f, ("، " if f.ar else ", ").join(items))
+            p = _para(doc, f, "start"); _run(p, f, ("\u060c " if f.ar else ", ").join(items))
     items = _clean_list(data.get("courses"))
     if items:
         _heading(doc, f, S["courses"])
         for c in items: _bullet(doc, f, c)
+    items = _clean_list(data.get("extra"))
+    if items:
+        _heading(doc, f, S["extra"])
+        p = _para(doc, f, "start"); _run(p, f, "  |  ".join(items))
     doc.core_properties.author = _s(data.get("name"))
     doc.core_properties.title = ("السيرة الذاتية - " if f.ar else "CV - ") + _s(data.get("name"))
     doc.save(path)
 
 
-def _to_pdf(docx_path, out_dir):
+PDF_AR_FONT = "Noto Naskh Arabic"  # Simplified Arabic is a Windows font; the PDF embeds a metric-similar free font
+
+
+def _to_pdf(docx_path, out_dir, subst=True):
+    """Word stays in Simplified Arabic. For the PDF we render a temp copy whose Arabic font is a free,
+    installed one (fallback chain: Noto Naskh Arabic, else leave as is) so the glyphs are embedded."""
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     if not soffice:
         return None
+    work = tempfile.mkdtemp(prefix="cvpdf_")
     prof = tempfile.mkdtemp(prefix="lo_")
     try:
+        src = os.path.join(work, os.path.basename(docx_path))
+        shutil.copy(docx_path, src)
+        if subst and _has_font(PDF_AR_FONT):
+            import zipfile
+            tmp = src + ".t"
+            with zipfile.ZipFile(src) as zi, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
+                for it in zi.infolist():
+                    data = zi.read(it.filename)
+                    if it.filename.endswith(".xml"):
+                        data = data.replace(b"Simplified Arabic", PDF_AR_FONT.encode())
+                    zo.writestr(it, data)
+            os.replace(tmp, src)
         subprocess.run([soffice, f"-env:UserInstallation=file://{prof}", "--headless", "--convert-to", "pdf",
-                        "--outdir", out_dir, docx_path], capture_output=True, timeout=120)
+                        "--outdir", work, src], capture_output=True, timeout=120)
+        pdf_tmp = os.path.splitext(src)[0] + ".pdf"
+        pdf = os.path.splitext(docx_path)[0] + ".pdf"
+        if os.path.exists(pdf_tmp):
+            shutil.copy(pdf_tmp, pdf)
+            return pdf
+        return None
     finally:
-        shutil.rmtree(prof, ignore_errors=True)
-    pdf = os.path.splitext(docx_path)[0] + ".pdf"
-    return pdf if os.path.exists(pdf) else None
+        shutil.rmtree(prof, ignore_errors=True); shutil.rmtree(work, ignore_errors=True)
+
+
+def _has_font(name):
+    try:
+        return name.lower() in subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=10).stdout.lower()
+    except Exception:
+        return False
 
 
 def _pages(pdf):
@@ -556,19 +662,43 @@ def _pages(pdf):
         return 0
 
 
+def _fill(pdf, page=1):
+    """Fraction of the usable page height filled on a page (0..1), measured from pixels."""
+    try:
+        d = tempfile.mkdtemp()
+        subprocess.run(["pdftoppm", "-r", "40", "-f", str(page), "-l", str(page), "-gray", pdf, d + "/p"], capture_output=True, timeout=30)
+        f = [x for x in os.listdir(d) if x.endswith(".pgm")][0]
+        raw = open(os.path.join(d, f), "rb").read()
+        parts = raw.split(b"\n", 3)
+        w, h = map(int, parts[1].split()); px = parts[3]
+        # ignore the page frame: look inside a 12% inset
+        top, bot, l, r = int(h * .07), int(h * .93), int(w * .09), int(w * .91)
+        last = top
+        for y in range(top, bot):
+            row = px[y * w + l: y * w + r]
+            if min(row) < 170:
+                last = y
+        shutil.rmtree(d, ignore_errors=True)
+        return (last - top) / float(bot - top)
+    except Exception:
+        return 1.0
+
+
 def build_cv(data, out_dir, lang="ar", pages=2, progress=None):
-    """data: structured dict (see structure()). pages: max 1 or 2; font shrinks to fit, min 11 (ar) / 10 (en)."""
+    """data: structured dict (see structure()). pages: max 1 or 2.
+    Layout: tries to fill the page with real spacing (never padding text); shrinks the font only if it overflows."""
     notes = []
     try:
         os.makedirs(out_dir, exist_ok=True)
         lang = lang if lang in ("ar", "en") else "ar"
         pages = 1 if pages == 1 else 2
-        size = 14 if lang == "ar" else 11
+        base_size = 14 if lang == "ar" else 11
         lo = 11 if lang == "ar" else 10
         base = re.sub(r"[^\w\-]+", "_", _s(data.get("name")) or "CV")[:40]
         path = os.path.join(out_dir, f"CV_{base}_{lang}.docx")
         if progress: progress("@w 1/3")
-        pdf = None
+        size, pdf, n = base_size, None, 0
+        # 1) shrink to fit
         while True:
             _render_cv(data, lang, size, path)
             pdf = _to_pdf(path, out_dir)
@@ -576,13 +706,31 @@ def build_cv(data, out_dir, lang="ar", pages=2, progress=None):
             if not pdf or n <= pages or size <= lo:
                 break
             size -= 1
+        # 2) breathe: if the last page is sparse, add spacing (not text), keep the page count
+        if pdf and n >= 1:
+            sp, line = 1.0, 1.0
+            steps = ((1.6, 1.08), (2.2, 1.15), (2.8, 1.2), (3.4, 1.25))
+            for sp, line in (steps if n == 1 else steps[:1]):  # multi-page: only a light touch
+                if _fill(pdf, n) >= 0.80:
+                    break
+                _render_cv(data, lang, size, path, sp, line)
+                p2 = _to_pdf(path, out_dir)
+                n2 = _pages(p2) if p2 else 99
+                if n2 > n:  # overflowed: step back
+                    sp, line = {1.6: (1.0, 1.0), 2.2: (1.6, 1.08), 2.8: (2.2, 1.15), 3.4: (2.8, 1.2)}[sp]
+                    _render_cv(data, lang, size, path, sp, line); pdf = _to_pdf(path, out_dir)
+                    break
+                pdf = p2
         if progress: progress("@w 2/3")
+        n = _pages(pdf) if pdf else 0
         if pdf and n > pages:
             notes.append(f"content needs {n} pages at the smallest font; shorten some entries to fit {pages}")
         if not pdf:
             notes.append("PDF conversion unavailable; Word file only")
-        if size != (14 if lang == "ar" else 11):
+        if size != base_size:
             notes.append(f"font reduced to {size}pt to fit {pages} page(s)")
+        if pdf and n == 1 and _fill(pdf, 1) < 0.5:
+            notes.append("page is fairly empty because few details were given; add the optional answers to strengthen it")
         if progress: progress("@w 3/3")
         files = [path] + ([pdf] if pdf else [])
         return {"files": files, "text": "CV ready" if lang == "en" else "السيرة الذاتية جاهزة", "notes": notes}
@@ -636,6 +784,7 @@ def build_cover_letter(data, job, out_dir, lang="ar", progress=None):
         s.page_width, s.page_height = Cm(21), Cm(29.7)
         s.left_margin = s.right_margin = Cm(2.5); s.top_margin = s.bottom_margin = Cm(2.5)
         if f.ar: s._sectPr.append(OxmlElement("w:bidi"))
+        _page_border(s)
         st = doc.styles["Normal"]; st.font.name = f.font; st.font.size = Pt(f.size)
         rf = st.element.get_or_add_rPr().find(qn("w:rFonts"))
         if rf is not None:
