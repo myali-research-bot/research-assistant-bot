@@ -103,7 +103,17 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             keep = max(25, len(words) - per); last = " ".join(words[:keep])
             if keep < len(words): last = trim_last_sentence(last) if len(last.split()) > 25 else last
             ps[-1] = last; return "\n\n".join(ps)
+        before = sum(len(t.split()) for _, t in secs) + len(concl.split())
         secs = [(h, cut_text(t)) for h, t in secs]; concl = cut_text(concl)
+        removed = before - (sum(len(t.split()) for _, t in secs) + len(concl.split()))
+        if removed < 0.5 * total:      # text is already near its minimum: drop whole paragraphs from the longest parts
+            left = total - removed
+            for _ in range(len(secs) + 1):
+                if left <= 0: break
+                cand = [(len(t.split()), i) for i, (h, t) in enumerate(secs) if len(t.split("\n\n")) > 1]
+                if not cand: break
+                _, i = max(cand); ps = secs[i][1].split("\n\n"); left -= len(ps[-1].split())
+                secs[i] = (secs[i][0], "\n\n".join(ps[:-1]))
     prev = None
     for it in range(5):
         if n == pages: break
