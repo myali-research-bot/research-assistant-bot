@@ -32,19 +32,21 @@ def delete(path):
             if s: requests.delete(API + path, headers=H, json={"message": "done", "sha": s}, timeout=30)
             _sha.pop(path, None)
         except Exception: pass
-def list_jobs():
+def listdir(prefix):
     if not ON: return []
     try:
-        r = requests.get(API + "jobs", headers=H, timeout=30)
+        r = requests.get(API + prefix, headers=H, timeout=30)
         if r.status_code != 200: return []
         out = []
         for f in r.json():
             if f["name"].endswith(".json"):
-                t, s = _get("jobs/" + f["name"]); _sha["jobs/" + f["name"]] = s
+                t, s = _get(prefix + "/" + f["name"]); _sha[prefix + "/" + f["name"]] = s
                 try: out.append(json.loads(t))
                 except Exception: pass
         return out
     except Exception: return []
+def list_jobs():
+    return listdir("jobs")
 class Cache(dict):
     """dict that persists itself (debounced, in a thread) every time a part is stored."""
     def __init__(self, jid, record, init=None):
