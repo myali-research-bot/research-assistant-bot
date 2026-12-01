@@ -290,6 +290,14 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             return "\n\n".join(x for x in out if x.strip())
         intro = _guard(intro); secs = [(h, _guard(t)) for h, t in secs]; concl = _guard(concl)
         drop_refs(len(ordered_live))          # trimming may have orphaned a reference: list only what is cited
+        if len(fmt) < 5:   # sources floor: re-cite dropped verified refs in the conclusion instead of going under 5
+            back = [r for r in ordered if r not in ordered_live][: 5 - len(fmt)]
+            if back:
+                add = wp(K_WEAVE, pl["title"], topic, 60 * len(back), back, heads, 1, lang).strip()
+                if add:
+                    ps = concl.split("\n\n"); ps[-1] += " " + add; concl = "\n\n".join(ps)
+                    ordered_live = refs.sort_refs(ordered_live + back)
+                    fmt = [refs.fmt_apa(r) for r in ordered_live]
         pdf, n = render()
     except Exception:
         import traceback; traceback.print_exc()
