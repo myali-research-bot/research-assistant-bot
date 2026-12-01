@@ -30,14 +30,13 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     heads = pl["sections"]
     intro_w, concl_w = int(total * .12), int(total * .1)
     body_w = (total - intro_w - concl_w) // len(heads)
-    progress("أكتب المقدمة...")
-    intro = write_part("مقدمة", pl["title"], topic, intro_w, found, heads)
     from concurrent.futures import ThreadPoolExecutor
-    progress(f"أكتب {len(heads)} مباحث والخاتمة بالتوازي...")
-    with ThreadPoolExecutor(4) as ex:
+    progress(f"أكتب المقدمة و{len(heads)} مباحث والخاتمة بالتوازي...")
+    with ThreadPoolExecutor(8) as ex:
+        fi = ex.submit(write_part, "مقدمة", pl["title"], topic, intro_w, found, heads)
         fs = [ex.submit(write_part, f"المبحث: {h}", pl["title"], topic, body_w, found, heads) for h in heads]
         fc = ex.submit(write_part, "خاتمة تتضمن النتائج والتوصيات", pl["title"], topic, concl_w, found, heads)
-        secs = [(h, f.result()) for h, f in zip(heads, fs)]; concl = fc.result()
+        secs = [(h, f.result()) for h, f in zip(heads, fs)]; concl = fc.result(); intro = fi.result()
     meta = dict(meta, title=pl["title"])
     path = os.path.join(workdir, "research.docx")
     docgen.build_docx(path, meta, intro, secs, concl, [refs.fmt_apa(r) for r in ordered])
