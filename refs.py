@@ -7,6 +7,8 @@ def _clean_txt(s):
     s = _html.unescape(_html.unescape(s or ""))  # twice: sources sometimes double-encode (&amp;amp;)
     s = re.sub(r"</?[A-Za-z][^>]*>", "", s)   # stray markup like <scp>ChatGPT</scp>
     s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\(\s+", "(", s); s = re.sub(r"\s+\)", ")", s)          # "( ChatGPT )" -> "(ChatGPT)"
+    s = re.sub(r"([:;,])\s*,", r"\1", s); s = re.sub(r"\s+([,;:])", r"\1", s)   # ":," and " ," stray punctuation
     s = re.sub(r"^\d+(\.\d+)*[\s#.:;-]+", "", s).strip()
     letters = [ch for ch in s if ch.isalpha() and ch.isascii()]
     if len(letters) > 12 and sum(ch.isupper() for ch in letters) / len(letters) > 0.7:
@@ -84,7 +86,9 @@ def verify(c):
         if r.status_code not in (301, 302, 303, 307, 308, 200): return None
     except Exception: return None
     y = ((m.get("issued") or {}).get("date-parts") or [[c.get("year")]])[0][0] or c.get("year")
-    authors = [(a.get("given", ""), a.get("family", "")) for a in m.get("author", []) if a.get("family")]
+    BAD = {"مشترك", "anonymous", "unknown", "admin", "staff", "editor", "editors", "مجهول"}
+    authors = [(a.get("given", ""), a.get("family", "")) for a in m.get("author", []) if a.get("family") and _norm(a.get("family")) not in BAD]
+    if not authors: return None
     t = _clean_txt(t)
     return dict(doi=c["doi"], title=t, authors=authors, year=y, venue=_clean_txt((m.get("container-title") or [c.get("venue","")])[0]),
                url="https://doi.org/" + c["doi"], verified=True, ar=is_arabic(t),
