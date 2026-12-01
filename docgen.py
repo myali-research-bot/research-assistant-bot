@@ -118,12 +118,12 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     _heading(d, "References" if _EN[0] else "قائمة المراجع", break_before=True)
     for r in refs_text:
         is_ar = (not _EN[0]) and bool(re.search(r"[\u0600-\u06FF]", r))
-        p = _para(d, r, 14, False, WD_ALIGN_PARAGRAPH.RIGHT if is_ar else WD_ALIGN_PARAGRAPH.LEFT, 1.5, False)
+        p = _para(d, r, 14, False, WD_ALIGN_PARAGRAPH.RIGHT if is_ar else WD_ALIGN_PARAGRAPH.LEFT, 1.15, False)
         if not is_ar and not _EN[0]:  # foreign refs LTR inside Arabic doc
             bidi = p._p.pPr.find(qn("w:bidi"))
             if bidi is not None: p._p.pPr.remove(bidi)
             p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        p.paragraph_format.left_indent = Cm(1.25); p.paragraph_format.first_line_indent = Cm(-1.25)
+        p.paragraph_format.left_indent = Cm(1.25); p.paragraph_format.first_line_indent = Cm(-1.25); p.paragraph_format.space_after = Pt(6)
     d.save(path); return path
 
 def to_pdf(docx_path):
