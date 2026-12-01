@@ -501,9 +501,11 @@ class JobStore:
                 "title": j.get("title") or doc.get("title") or "", "topic": j.get("topic") or doc.get("topic") or "",
                 "pages": j.get("pages") or doc.get("pages"), "has_doc": bool(doc)}
 
-    def list(self, limit=10):
+    def list(self, limit=10, cid=None):
         with self._lock:
             jobs = self._load()["jobs"]
+        if cid is not None:
+            jobs = [j for j in jobs if str(j.get("cid")) == str(cid)]
         return [self._meta(j) for j in reversed(jobs)][: max(0, int(limit))]
 
     def get(self, jid):
@@ -532,8 +534,8 @@ class JobStore:
             return len(data["jobs"]) < n
 
 
-def history_text(store, limit=10):
-    items = store.list(limit)
+def history_text(store, limit=10, cid=None):
+    items = store.list(limit, cid=cid)
     if not items:
         return "لا توجد أعمال محفوظة بعد."
     lines = ["🗂 آخر أعمالك:"]
