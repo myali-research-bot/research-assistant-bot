@@ -1,7 +1,7 @@
 import os, time, json, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, pipeline
-TOKEN = os.environ["TELEGRAM_TOKEN"]; OWNER = int(os.environ.get("OWNER_ID", "5550669288"))
+TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 API = f"https://api.telegram.org/bot{TOKEN}"; FILE = f"https://api.telegram.org/file/bot{TOKEN}"
 state = {}
 def tg(m, **k):
