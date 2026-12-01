@@ -14,7 +14,7 @@ for m in llm.MODELS:
             llm._nothink["on"] = think
             r = llm._call(m, [{"text": "قل: تمام"}], timeout=30); L(f"DIAG {m} nothink={think} -> {r.status_code} {r.text[:260]!r}")
         except Exception as e: L(f"DIAG {m} nothink={think} -> EXC {type(e).__name__}")
-llm._nothink["on"] = True
+llm._nothink["on"] = False
 try:
     L("health: " + json.dumps(llm.health(), ensure_ascii=False))
     llm.on_wait[0] = lambda m: L("WAIT: " + m)
