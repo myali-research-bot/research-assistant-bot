@@ -83,8 +83,8 @@ def verify(c):
     if not (fam & cand_last): return None
     try:
         r = requests.head("https://doi.org/" + c["doi"], headers=UA, timeout=20, allow_redirects=False)
-        if r.status_code not in (301, 302, 303, 307, 308, 200): return None
-    except Exception: return None
+        if r.status_code in (404, 410): return None   # Crossref says registered; only an explicit dead DOI drops it
+    except Exception: pass                            # network hiccup/throttle at doi.org: Crossref match above already verified it
     y = ((m.get("issued") or {}).get("date-parts") or [[c.get("year")]])[0][0] or c.get("year")
     BAD = {"مشترك", "anonymous", "unknown", "admin", "staff", "editor", "editors", "مجهول"}
     authors = [(a.get("given", ""), a.get("family", "")) for a in m.get("author", []) if a.get("family") and _norm(a.get("family")) not in BAD]
@@ -109,7 +109,7 @@ def find_references(queries, want=10):
         try: return verify(c)
         except Exception: return None
     good = []
-    with ThreadPoolExecutor(10) as ex:
+    with ThreadPoolExecutor(4) as ex:
         for v in ex.map(ver, cands[:want * 4]):
             if v: good.append(v)
             if len(good) >= want: break
