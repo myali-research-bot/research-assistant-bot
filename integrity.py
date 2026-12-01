@@ -1,0 +1,241 @@
+# -*- coding: utf-8 -*-
+"""Source integrity + originality guard for generated research text.
+
+What it measures (honestly): word n-gram overlap between the generated text and the abstracts of the sources we
+retrieved, citation <-> reference-list consistency, and (best effort, model judged) whether a cited claim is supported
+by the cited source's abstract. It cannot see external detector databases (Turnitin, iThenticate...): 0% there is not
+something any tool can guarantee."""
+import re, json, threading
+import llm
+
+N = 5                    # shingle size (words)
+MAX_FRAC = 0.05          # a paragraph above 5% shared 5-grams is rewritten
+MAX_RUN = 8              # or sharing a run of 8+ consecutive words with one abstract
+_AR_DIG = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+_YEAR = r"(?:19|20)\d{2}"
+
+
+def _norm(s):
+    s = (s or "").translate(_AR_DIG).lower()
+    s = re.sub(r"[\u064b-\u0652\u0640]", "", s)
+    s = re.sub("[أإآ]", "ا", s).replace("ى", "ي").replace("ة", "ه")
+    return s
+
+
+def tokens(s):
+    return re.findall(r"\w+", _norm(s))
+
+
+def _sh(tk, n=N):
+    return [tuple(tk[i:i + n]) for i in range(len(tk) - n + 1)]
+
+
+def overlap(par, abstracts):
+    """Returns (fraction of the paragraph's 5-grams found in any abstract, longest shared run in words, shared text or '')."""
+    tk = tokens(par)
+    ps = _sh(tk)
+    if not ps:
+        return 0.0, 0, ""
+    src = set()
+    for a in abstracts:
+        src.update(_sh(tokens(a)))
+    hit = [p in src for p in ps]
+    frac = sum(hit) / len(ps)
+    best = cur = 0; best_end = -1
+    for i, h in enumerate(hit):
+        cur = cur + 1 if h else 0
+        if cur > best: best, best_end = cur, i
+    run = best + N - 1 if best else 0
+    text = " ".join(tk[best_end - best + 1: best_end + N]) if best else ""
+    return frac, run, text
+
+
+def abstract_of(r):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", r.get("abstract") or "")).strip()
+
+
+# ---------------------------------------------------------------- citations
+_PAREN = re.compile(r"\(([^()\n]{2,160}?)\)")
+_NARR = re.compile(r"([A-Z][\w'’\-]+(?:\s+et\s+al\.?)?)\s*\(\s*(" + _YEAR + r")[a-z]?\s*\)")
+
+
+def _surnames(r):
+    return {_norm(a[1]) for a in r.get("authors", []) if len(a) > 1 and a[1]}
+
+
+def _match(name, year, refs):
+    """Index of the reference a (name, year) citation points to, or None. Arabic-script names fall back to a unique year match."""
+    nm = _norm(name)
+    cand = [i for i, r in enumerate(refs) if str(r.get("year")) == str(year)]
+    for i in cand:
+        for s in _surnames(refs[i]):
+            if s and s in nm:
+                return i
+    if cand and re.search(r"[\u0600-\u06FF]", name) and len(cand) == 1:
+        return cand[0]
+    return None
+
+
+def find_citations(text):
+    """List of dicts {span, name, year} for every parenthetical or narrative citation in text."""
+    out = []
+    for m in _PAREN.finditer(text):
+        inner = m.group(1)
+        if not re.search(_YEAR, inner):
+            continue
+        parts = re.split(r"[;؛]", inner)
+        for p in parts:
+            y = re.search(r"(" + _YEAR + r")", p)
+            if y and not p[:y.start()].strip(" ,،"):
+                # bare "(2021)": narrative citation, the name is the word just before the bracket
+                pm = re.search(r"([\w'’\-]+)\s*$", text[:m.start()])
+                if pm:
+                    out.append({"span": (pm.start(), m.end()), "whole": text[pm.start():m.end()], "name": pm.group(1), "year": y.group(1), "paren": False, "multi": False})
+            elif y:
+                out.append({"span": m.span(), "whole": m.group(0), "name": p[:y.start()].strip(" ,،"), "year": y.group(1), "paren": True, "multi": len(parts) > 1})
+    for m in _NARR.finditer(text):
+        if any(o["span"][0] <= m.start() < o["span"][1] or m.start() <= o["span"][0] < m.end() for o in out):
+            continue
+        out.append({"span": m.span(), "whole": m.group(0), "name": m.group(1), "year": m.group(2), "paren": False, "multi": False})
+    return out
+
+
+def check_citations(text, refs):
+    """Strip citations that point to no listed reference. Returns (clean_text, stats)."""
+    cites = find_citations(text)
+    ok, bad, used = 0, 0, set()
+    for c in cites:
+        i = _match(c["name"], c["year"], refs)
+        if i is None:
+            bad += 1
+            if not c["multi"]:
+                text = text.replace(c["whole"], "", 1) if c["paren"] else text.replace(c["whole"], c["name"].split()[0], 1)
+        else:
+            ok += 1; used.add(i)
+    text = re.sub(r"\s+([.,،؛:])", r"\1", re.sub(r"[ \t]{2,}", " ", text))
+    return text, {"found": len(cites), "matched": ok, "removed": bad, "used": used}
+
+
+# ---------------------------------------------------------------- originality
+def _rewrite(par, shared, lang):
+    p = ("Rewrite this paragraph completely in your own words and sentence structure. Keep every fact, number and every "
+         "citation like (Surname, year) exactly as is. Do not add facts. " +
+         (f"Do not reuse this phrase from a source: \"{shared}\". " if shared else "") +
+         ("Write in formal Modern Standard Arabic. " if lang == "ar" else "Write in formal English. ") +
+         "Output ONLY the rewritten paragraph.\n\n" + par)
+    return llm.ask(p, temperature=0.8).replace("*", "").replace("#", "").strip()
+
+
+def enforce_text(text, refs, lang="ar", stats=None):
+    """Paragraph-wise: drop dangling citations, rewrite paragraphs that copy abstracts. Returns the cleaned text."""
+    stats = stats if stats is not None else {}
+    lock = stats.setdefault("_lock", threading.Lock())
+    abstracts = [abstract_of(r) + " " + (r.get("title") or "") for r in refs]
+    text, cs = check_citations(text, refs)
+    with lock:
+        for k in ("found", "matched", "removed"):
+            stats["cit_" + k] = stats.get("cit_" + k, 0) + cs[k]
+    out = []
+    for par in re.split(r"\n\s*\n", text):
+        cur = par
+        frac, run, shared = overlap(cur, abstracts)
+        tries = 0
+        while (frac > MAX_FRAC or run >= MAX_RUN) and tries < 2:
+            tries += 1
+            try:
+                new = _rewrite(cur, shared, lang)
+            except Exception:
+                break
+            f2, r2, s2 = overlap(new, abstracts)
+            if (f2, r2) < (frac, run):
+                cur, frac, run, shared = new, f2, r2, s2
+        with lock:
+            stats["paras"] = stats.get("paras", 0) + 1
+            if tries:
+                stats["rewritten"] = stats.get("rewritten", 0) + 1
+            if frac > MAX_FRAC or run >= MAX_RUN:
+                stats["still_high"] = stats.get("still_high", 0) + 1
+        out.append(cur)
+    return "\n\n".join(out)
+
+
+def support_check(text, refs, stats=None):
+    """Best effort, model judged: remove citations whose claim the cited abstract does not support. Never raises."""
+    stats = stats if stats is not None else {}
+    lock = stats.setdefault("_lock", threading.Lock())
+    sents = re.split(r"(?<=[.؟!])\s+", text)
+    items = []
+    for si, s in enumerate(sents):
+        for c in find_citations(s):
+            i = _match(c["name"], c["year"], refs)
+            if i is not None and abstract_of(refs[i]):
+                items.append({"id": len(items), "si": si, "whole": c["whole"], "claim": s[:400], "title": refs[i]["title"], "abstract": abstract_of(refs[i])[:700]})
+    if not items:
+        return text
+    items = items[:12]
+    try:
+        prompt = ("For each item decide if the CLAIM could be reasonably supported by the cited source (title + abstract). "
+                  "Answer supported=false only when the claim states a finding, number or topic the abstract clearly does not cover. "
+                  "Return ONLY JSON: {\"results\":[{\"id\":0,\"supported\":true}]}\n" +
+                  json.dumps([{k: it[k] for k in ("id", "claim", "title", "abstract")} for it in items], ensure_ascii=False))
+        got = llm.ask(prompt, json_mode=True, temperature=0.0)
+        verdict = {int(x["id"]): bool(x["supported"]) for x in got.get("results", [])}
+    except Exception:
+        with lock: stats["support_unchecked"] = stats.get("support_unchecked", 0) + len(items)
+        return text
+    ok = bad = 0
+    for it in items:
+        v = verdict.get(it["id"])
+        if v is None:
+            with lock: stats["support_unchecked"] = stats.get("support_unchecked", 0) + 1
+            continue
+        if v:
+            ok += 1
+        else:
+            bad += 1
+            if re.search(r"\d", sents[it["si"]]):
+                sents[it["si"]] = ""
+            else:
+                sents[it["si"]] = sents[it["si"]].replace(it["whole"], "", 1)
+    with lock:
+        stats["support_ok"] = stats.get("support_ok", 0) + ok
+        stats["support_removed"] = stats.get("support_removed", 0) + bad
+    return re.sub(r"[ \t]{2,}", " ", " ".join(s for s in sents if s.strip()))
+
+
+def process(text, refs, lang="ar", stats=None):
+    """Full per-part pipeline used on every generated part."""
+    t = enforce_text(text, refs, lang, stats)
+    return support_check(t, refs, stats)
+
+
+def final_report(parts, refs, listed):
+    """Measure the FINAL text (after trimming/growth): overlap vs retrieved abstracts, citation consistency, uncited refs."""
+    abstracts = [abstract_of(r) + " " + (r.get("title") or "") for r in refs]
+    full = "\n\n".join(parts)
+    pars = [p for p in re.split(r"\n\s*\n", full) if len(tokens(p)) >= N]
+    fr = [overlap(p, abstracts) for p in pars]
+    cites = find_citations(full)
+    used, bad = set(), 0
+    for c in cites:
+        i = _match(c["name"], c["year"], listed)
+        if i is None: bad += 1
+        else: used.add(i)
+    return {
+        "max_overlap_pct": round(100 * max([f[0] for f in fr] or [0]), 1),
+        "mean_overlap_pct": round(100 * (sum(f[0] for f in fr) / len(fr)) if fr else 0, 1),
+        "longest_run": max([f[1] for f in fr] or [0]),
+        "paras": len(pars),
+        "paras_over": sum(1 for f in fr if f[0] > MAX_FRAC or f[1] >= MAX_RUN),
+        "cites": len(cites), "cites_unmatched": bad,
+        "refs_listed": len(listed), "refs_uncited": len(listed) - len(used),
+        "abstracts_available": sum(1 for r in listed if abstract_of(r)),
+    }
+
+
+def used_indices(text, listed):
+    used = set()
+    for c in find_citations(text):
+        i = _match(c["name"], c["year"], listed)
+        if i is not None: used.add(i)
+    return used
