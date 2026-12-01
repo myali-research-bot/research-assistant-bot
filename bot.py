@@ -26,7 +26,14 @@ def logo_for(uni):
     for k, v in UNIS.items():
         if v == uni:
             f = os.path.join(LOGO_DIR, k + ".png")
-            return f if os.path.exists(f) else None
+            if os.path.exists(f): return f
+            import base64
+            data = os.environ.get("LOGO_" + k.upper(), "").strip()
+            if data:
+                try:
+                    f = os.path.join(tempfile.gettempdir(), "logo_" + k + ".png"); open(f, "wb").write(base64.b64decode(data)); return f
+                except Exception: return None
+            return None
 OTHER = {"trans": ("🌐 ترجمة", "ترجمة"), "rewrite": ("✍️ إعادة صياغة", "إعادة صياغة"), "format": ("🧾 تنسيق ملف", "تنسيق"), "transcribe": ("🎙 تفريغ صوت أو صورة", "تفريغ")}
 def kb(rows): return json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in r] for r in rows]}, ensure_ascii=False)
 
@@ -44,14 +51,14 @@ active = {}
 def status_text(a, t0, est):
     el = int(time.time() - t0); p = a.get("pct", 3)
     # blend: time-based creep inside a stage so the bar keeps moving, capped below the next stage
-    p = min(p + min(12, el // 10), 95) if p < 88 else p
+    p = min(p + min(4, el // 30), 95) if p < 88 else p
     if a.get("t88"): p = min(97, 88 + int((time.time() - a["t88"]) // 6))
     left = max(10, int(est * (100 - p) / 100)); bar = "▓" * (p // 10) + "░" * (10 - p // 10)
     return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | المتبقي تقريباً {left // 60} د {left % 60} ث"
 def run_job(cid, job):
     try:
         pages = int(job["pages"]); est = 100 + pages * 18   # rough total seconds, refined as stages finish
-        t0 = time.time(); a = active[cid]; a.update(pct=3, stop=False)
+        t0 = time.time(); a = active[cid]; a.clear(); a.update(pct=3, stop=False)
         r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, est)); mid = (r.get("result") or {}).get("message_id")
         def beat():
             while not a["stop"]:
@@ -62,7 +69,10 @@ def run_job(cid, job):
         def prog(m):
             a["last"] = m
             if "أضبط" in m and not a.get("t88"): a["t88"] = time.time()
-            for key, p in (("الخطة", 10), ("المراجع", 25), ("أكتب", 45), ("أضبط", 88)):
+            mm = re.match(r"@w (\d+)/(\d+)", m)
+            if mm:
+                d, t = int(mm.group(1)), int(mm.group(2)); a["last"] = f"أكتب الأجزاء: خلّصت {d} من {t}"; a["pct"] = max(a["pct"], 40 + int(45 * d / t)); m = a["last"]
+            for key, p in (("الخطة", 10), ("المراجع", 25), ("أكتب المقدمة", 40), ("أضبط", 88)):
                 if key in m: a["pct"] = max(a["pct"], p)
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, est))
         res = None; cache = {}
@@ -76,7 +86,10 @@ def run_job(cid, job):
                 if attempt == 3: raise
                 a["last"] = "ضغط على خدمة جوجل المجانية، بكمل من آخر نقطة وصلت لها"; time.sleep(10)
         a["stop"] = True; a["pct"] = 100; a["last"] = "تم الانتهاء ✅"
-        if mid: tg("editMessageText", chat_id=cid, message_id=mid, text="✅ تم الانتهاء\n" + "▓" * 10 + " 100%\nالمدة الفعلية: %d:%02d" % divmod(int(time.time() - t0), 60))
+        el = int(time.time() - t0)
+        try:
+            if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=f"✅ تم الانتهاء\n{'▓' * 10} 100%\nالمدة الفعلية: {el // 60}:{el % 60:02d}")
+        except Exception: traceback.print_exc()
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).")
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
         ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
