@@ -21,8 +21,14 @@ def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0):
 def pad_words(pages): return int(pages * 230)  # ~230 words/page at 14pt, 1.5 spacing, A4
 def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None):
     cache = {} if cache is None else cache
+    cnt = {"d": 0, "t": 0}
     def memo(key, fn):
-        if key not in cache: cache[key] = fn()
+        if key not in cache:
+            cache[key] = fn()
+            if key == "intro" or key == "concl" or key.startswith("sec:"):
+                cnt["d"] += 1; progress(f"@w {cnt['d']}/{cnt['t']}")
+        else:
+            if key == "intro" or key == "concl" or key.startswith("sec:"): cnt["d"] += 1
         return cache[key]
     os.makedirs(workdir, exist_ok=True)
     progress("أضع الخطة...")
@@ -51,6 +57,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     body_w = int(230 * body_pages / len(heads))
     paras = 2 if body_w < 330 else 3
     from concurrent.futures import ThreadPoolExecutor
+    cnt["t"] = len(heads) + 2; cnt["d"] = 0
     progress(f"أكتب المقدمة و{len(heads)} مباحث والخاتمة بالتوازي...")
     with ThreadPoolExecutor(3) as ex:
         fi = ex.submit(memo, "intro", lambda: write_part("مقدمة", pl["title"], topic, intro_w, found, heads, 2))
