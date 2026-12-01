@@ -310,6 +310,100 @@ def grounded(value, source, min_ratio=0.6):
     return len(vt & _tokens(source)) / len(vt) >= min_ratio
 
 
+_STOP = {_norm(w) for w in "في من إلى على عن أو ثم مع هو هي هذا هذه ذلك التي الذي لدى كان يكون ضمن خلال بين بعد قبل عند عبر نحو حسب حيث كل بعض غير ذات أي اي بشكل جدا طبعا واحده واحد".split()}
+_PREFIXES = ("وال", "فال", "بال", "كال", "لل", "ال", "و", "ف", "ب", "ك", "ل", "س")
+_SUFFIXES = ("يات", "ات", "ون", "ين", "ان", "ية", "يه", "ته", "تك", "كم", "نا", "هم", "ها", "ة", "ه", "ك", "ي", "ن")
+
+def _stem(w):
+    """Light Arabic stemmer: normalize, strip one common prefix/suffix, cap at 5 chars."""
+    w = _norm(w)
+    for p in _PREFIXES:
+        if w.startswith(p) and len(w) - len(p) >= 3:
+            w = w[len(p):]; break
+    for s in _SUFFIXES:
+        if w.endswith(s) and len(w) - len(s) >= 3:
+            w = w[:-len(s)]; break
+    return w[:5]
+
+def _stems(s):
+    out = set()
+    for w in re.findall(r"\w+", _norm(s)):
+        if len(w) >= 3 and w not in _STOP:
+            out.add(_stem(w))
+    return out
+
+def _smatch(a, b):
+    """Same-root heuristic: equal, substring, or a shared 3-char run."""
+    if a == b:
+        return True
+    if len(a) >= 3 and len(b) >= 3 and (a in b or b in a):
+        return True
+    if len(a) >= 3 and len(b) >= 3:
+        sa = {a[i:i + 3] for i in range(len(a) - 2)}
+        sb = {b[i:i + 3] for i in range(len(b) - 2)}
+        return bool(sa & sb)
+    return False
+
+def _stem_in(st, others):
+    return any(_smatch(st, o) for o in others)
+
+def fact_guard(value, source):
+    """Free-text guard: no invented numbers/dates. Rewording is allowed and expected."""
+    if isinstance(value, (list, tuple)):
+        return all(fact_guard(v, source) for v in value)
+    if isinstance(value, dict):
+        return all(fact_guard(v, source) for v in value.values())
+    v = str(value or "")
+    if not v.strip():
+        return True
+    ns = _norm(source)
+    for n in _NUM.findall(_norm(v)):
+        if n not in ns:
+            return False
+    return True
+
+def _strict_ground(value, source):
+    """Entity guard for names/titles/orgs/years: nothing checkable may be invented."""
+    v = str(value or "")
+    if not v.strip():
+        return True
+    if not fact_guard(v, source):
+        return False
+    ss = _stems(source)
+    return all(_stem_in(st, ss) for st in _stems(v))
+
+def _keeps_facts(value, source, ratio=0.5):
+    """Dropped-fact guard: enough of the source's content stems must survive in the polished value."""
+    ss = _stems(source)
+    if not ss:
+        return True
+    vs = _stems(json.dumps(value, ensure_ascii=False) if isinstance(value, (list, tuple, dict)) else str(value or ""))
+    kept = sum(1 for st in ss if _stem_in(st, vs))
+    return kept / len(ss) >= ratio
+
+def _entry_ok(e, source):
+    if not isinstance(e, dict):
+        return fact_guard(e, source)
+    for k in ("title", "org"):
+        if e.get(k) and not _strict_ground(e[k], source):
+            return False
+    return fact_guard(e.get("years", ""), source) and fact_guard(e.get("bullets") or [], source)
+
+def _polish_ok(key, val, field_src, full_src):
+    """Per-field acceptance of the model's polished version: no invented numbers/dates/entities, no dropped facts."""
+    src = (field_src or "") + "\n" + (full_src or "")
+    fsrc = field_src or full_src
+    if key in ("name", "target"):
+        return _strict_ground(val, fsrc) and _keeps_facts(val, fsrc, 0.8)
+    if key in ("education", "experience", "projects", "activities"):
+        return all(_entry_ok(e, src) for e in val) and _keeps_facts(val, fsrc, 0.5)
+    if key in ("skills", "languages", "courses", "extra", "contact"):
+        return fact_guard(val, src) and _keeps_facts(val, fsrc, 0.25)
+    if key == "summary":
+        return fact_guard(val, full_src)
+    return True
+
+
 def _lines(t):
     return [x.strip(" -•*\t") for x in re.split(r"[\n\r]+", t or "") if x.strip(" -•*\t")]
 
@@ -396,16 +490,16 @@ def structure(raw, lang="ar", progress=None, notes=None):
         bad = []
         for k in ("education", "experience", "projects", "activities", "extra", "skills", "languages", "courses", "contact"):
             v = got.get(k)
-            if v and grounded(v, src, 0.35 if k in ("experience", "education", "projects", "activities") else 0.6):
+            if v and _polish_ok(k, v, str(raw.get(k, "")), src):
                 out[k] = v
             elif v:
                 bad.append(k)
         for k in ("name", "target"):
-            if got.get(k) and grounded(got[k], src):
+            if got.get(k) and _polish_ok(k, got[k], str(raw.get(k, "")), src):
                 out[k] = got[k]
-        # summary: only keep if grounded in source
+        # summary: reworded freely but no invented numbers/dates
         sm = got.get("summary") or ""
-        out["summary"] = sm if sm and grounded(sm, src, 0.5) else base["summary"]
+        out["summary"] = sm if sm and _polish_ok("summary", sm, "", src) else base["summary"]
         if bad:
             notes.append("kept your original wording for: " + ", ".join(bad))
         return out
