@@ -1,6 +1,7 @@
 import sys, re, os, time, json, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, pipeline, store, tq
+import commerce_ui as CU
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
 LOCAL_API = bool(os.environ.get("TG_LOCAL", "").strip())            # self-hosted Bot API server: no 20 MB download limit
@@ -260,12 +261,13 @@ def help_menu(cid):
 def menu(cid):
     _state_save(cid); _MENU_SAVED.add(cid)
     state.pop(cid, None)
+    if CU.active_for(cid) and CU.get_role(cid) is None: return CU.first_screen(cid)   # owner-test mode: first screen student / merchant
     HIST.pop(cid, None); CURRENT.pop(cid, None)
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["master"], "t:master")], [(TYPES["phd"], "t:phd")],
         [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
         [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
         [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل سيرة ذاتية", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")],
-        [("🐞 الإبلاغ عن مشكلة", "m:report")]] + ([[("⏪ استكمال آخر خطوة", "m:resume")]] if _state_load(cid) else []) + ([[("📊 إحصائيات البوت", "m:stats")]] if cid == OWNER else []), nav=False)
+        [("🐞 الإبلاغ عن مشكلة", "m:report")]] + ([[("⏪ استكمال آخر خطوة", "m:resume")]] if _state_load(cid) else []) + ([[("📊 إحصائيات البوت", "m:stats")]] if cid == OWNER else []) + ([[("💳 حسابي والدفع", "cm:home")]] if CU.active_for(cid) else []), nav=False)
 active = {}
 QUEUE = {}
 QLOCK = threading.Lock()
@@ -578,10 +580,16 @@ def _oldest_head_heavy():
 def _start_item(cid, item):
     threading.Thread(target=_exec_item, args=(cid, item), daemon=True).start()
 def _exec_item(cid, item):
+    paid = (item.get("spec") or {}).get("_paid")
     try:
+        if paid and not CU.before(cid, paid):
+            active.pop(cid, None); _pump_queue(cid); return
+        CU.OUTCOME.pop(cid, None)
         BUILDERS[item["fn"]](cid, item.get("spec") or {})
+        if paid and item["fn"] != "job": CU.finish(cid, paid, CU.OUTCOME.pop(cid, False))
     except Exception:
         traceback.print_exc(); active.pop(cid, None)
+        if paid and item["fn"] != "job": CU.finish(cid, paid, False)
         send(cid, "حصلت مشكلة في بدء الطلب ده" + (" من الطابور" if item.get("qid") else "") + ". لو كان فيه ملف مرفوع، ابعته تاني من فضلك.")
         _pump_queue(cid)
     finally:
@@ -613,6 +621,7 @@ def _pump_queue(cid):
     _start_item(cid, item)
 def start_or_queue(cid, fn_name, spec, label):
     """Run the request now if the chat is idle; otherwise enqueue it (persisted) with a position notice and a cancel button."""
+    if CU.gate(cid, fn_name, spec, label): return True   # owner-test mode: price screen / payment first
     _stats_touch(cid, feature=fn_name)
     with QLOCK:
         heavy_free = fn_name not in HEAVY_FNS or (HEAVY_ACT[0] < HEAVY_MAX and _oldest_head_heavy() is None)
@@ -751,6 +760,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).\n" + integrity_note(res.get("integrity") or {}))
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
         _record_job(cid, job, res["title"], res["pages"])
+        CU.OUTCOME[cid] = True
         rate_ask(cid, "job")
     except llm.LLMError:
         send(cid, "⏸️ التجهيز وقف مؤقتاً لظرف خارجي عنّا. اللي اتكتب لحد دلوقتي محفوظ، ومش هيتمسح. جرّب تاني بعد 30 دقيقة من القائمة وهيكمّل من آخر نقطة وصلتلها بشكل أسرع.")
@@ -760,6 +770,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         if cid in active: active[cid]["stop"] = True
         active.pop(cid, None)
         if jid: store.delete(f"jobs/{jid}.json")
+        CU.finish(cid, job.get("_paid"), CU.OUTCOME.pop(cid, False))
         _pump_queue(cid)
 
 def run_feature(cid, title, fn, kind=""):
@@ -795,6 +806,7 @@ def run_feature(cid, title, fn, kind=""):
         res_out = None
     finally:
         active.pop(cid, None)
+    CU.OUTCOME[cid] = res_out is not None
     if res_out is not None: rate_ask(cid, kind)
     elif not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
     _pump_queue(cid)
@@ -1197,7 +1209,7 @@ CMDS = [("menu", "القائمة الرئيسية", None), ("research", "اكت�
         ("slides", "عرض تقديمي", "o:pptx"), ("quiz", "أسئلة استذكار", "o:quiz"), ("cv", "عمل سيرة ذاتية", "o:cv"), ("transcribe", "تفريغ صوت أو صورة", "o:transcribe"),
         ("history", "سجل أعمالي", "o:history"), ("help", "مساعدة", "m:help"), ("report", "الإبلاغ عن مشكلة", "m:report")]
 CMD_MAP = {c: d for c, _t, d in CMDS if d}
-MENU_BOTS = {"tagropa_2026_bot"}      # the command list is switched on per bot; the real bot joins it only after the owner's go
+MENU_BOTS = {"tagropa_2026_bot", "Office_Master_2026_bot"}      # owner approved the menu button for the real bot (51081587)
 def setup_menu():
     """Register the command list and make the Menu button open it. Never raises; safe to repeat."""
     try:
@@ -1223,6 +1235,8 @@ def on_callback(cq):
     if cq.get("id"): tg("answerCallbackQuery", callback_query_id=cq["id"])
     EDIT[cid] = cq["message"]["message_id"]
     k, _, v = data.partition(":")
+    if k == "cm": return CU.on_cb(cid, v)
+    if k == "cmo": return CU.on_owner_cb(cid, v)
     if k == "rp":
         if cid != OWNER: return menu(cid)
         if v == "list": state.pop(cid, None); return rep_screen(cid)
@@ -1418,6 +1432,7 @@ def handle(msg):
     if text.startswith("/stats"):
         if uid != OWNER: return menu(cid)   # owner-only
         return ask(cid, _stats_report(), [[("🐞 البلاغات", "rp:list")]], push=False)
+    if CU.handle_msg(msg, uid, text): return
     if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")) and run_command(cid, text): return
     if text.startswith("/start") or text.startswith("/menu"):
         if text.startswith("/start"): send(cid, "أهلاً بك في مكتب الأستاذ 🎓\nمساعد للأبحاث والرسائل العلمية والترجمة والتلخيص والتوثيق وغيرها. اختار من القائمة تحت، ولو محتاج شرح لأي خدمة مع أمثلة اضغط «ℹ️ مساعدة».")
@@ -1812,6 +1827,7 @@ def _reap_stuck():
             except Exception: pass
             try: _pump_queue(cid)
             except Exception: traceback.print_exc()
+CU.init(sys.modules[__name__])
 def main():
     base = os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("PUBLIC_URL")
     port = int(os.environ.get("PORT", 7860))
