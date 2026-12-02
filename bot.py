@@ -920,7 +920,7 @@ def _transcribe_audio(cid, raw, mime, prog=None):
             send(cid, f"⏳ التسجيل طويل جدًا (حوالي {max(1, round(tot / 60))} دقيقة). هفرّغ أول {TR_MAX_PARTS * TR_CHUNK_SECONDS // 3600} ساعات منه بس عشان الخدمة المجانية، وبعدها ابعتلي الباقي في ملف لوحده وأكمّل.")
             parts = parts[:TR_MAX_PARTS]
         if len(parts) > 1:
-            send(cid, f"🎙 التسجيل حوالي {max(1, round(tot / 60))} دقيقة، هفرّغه على {len(parts)} أجزاء وهبعتلك كل جزء أول ما يخلص. التفريغ الكامل ممكن ياخد حوالي {len(parts) * 2 + 1} دقيقة، ماتقلقش الشغل شغال.")
+            send(cid, f"🎙 التسجيل حوالي {max(1, round(tot / 60))} دقيقة، هفرّغه على {len(parts)} أجزاء وهبعتلك كل جزء أول ما يخلص. التفريغ الكامل ممكن ياخد حوالي {len(parts) * 2 + 1} دقيقة، وجارٍ استخراج النص الآن.")
     done, failed = 0, []
     for i, (f, b, mt) in enumerate(parts, 1):
         if f: b = open(f, "rb").read()
@@ -1187,7 +1187,7 @@ def busy(cid):
     now = time.time()
     if now - active[cid].get("busy_ts", 0) < 300: return
     active[cid]["busy_ts"] = now
-    send(cid, "الشغل شغال دلوقتي، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
+    send(cid, "جارٍ تنفيذ طلبك الآن، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
 def on_callback(cq):
     cid = cq["message"]["chat"]["id"]; data = cq.get("data", "")
     _stats_touch(cid)
