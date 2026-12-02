@@ -71,6 +71,30 @@ def text_docx(text, path):
     d = Document()
     for para in text.split("\n"): d.add_paragraph(para)
     d.save(path); return path
+FMT_MARK = "officemaster-formatted-v1"
+def is_formatted_docx(src):
+    """True if the file already carries our academic format (marker or structure)."""
+    from docx import Document
+    from docx.oxml.ns import qn as _qn
+    try:
+        d = Document(src)
+    except Exception:
+        return False
+    if "officemaster" in (d.core_properties.keywords or ""):
+        return True
+    paras = [p for p in d.paragraphs if p.text.strip()][:30]
+    if len(paras) < 5:
+        return False
+    ok = 0
+    for p in paras:
+        ls = p.paragraph_format.line_spacing
+        good_ls = isinstance(ls, float) and 1.0 <= ls <= 1.6
+        runs = [r for r in p.runs if r.text.strip()]
+        good_font = bool(runs) and all((r.font.name or "") == "Times New Roman" for r in runs)
+        if good_ls and good_font:
+            ok += 1
+    return ok / len(paras) >= 0.85
+
 def format_docx(src, out):
     """Deterministic academic formatting of a .docx. Returns number of paragraphs adjusted."""
     from docx import Document
@@ -120,6 +144,7 @@ def format_docx(src, out):
             for r in p.runs: _cs(r, 14 if ar else 12)
         if ar: _bidi(p)
         n += 1
+    d.core_properties.keywords = FMT_MARK
     d.save(out); return n
 def kb(rows): return json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in r] for r in rows]}, ensure_ascii=False)
 
@@ -525,6 +550,10 @@ def do_rewrite(cid, msg, text, mode):
     run_feature(cid, "إعادة صياغة (" + RW_LABELS.get(mode, mode) + ")", fn)
 def _format_fn(path, out, prog):
     prog("بنسق الملف…")
+    if is_formatted_docx(path):
+        prog("@w 1/1")
+        return {"files": [{"path": path, "caption": "الملف كما هو"}],
+                "text": "✅ الملف متنسق بالفعل بالتنسيق الأكاديمي، فرجعتهولك زي ما هو من غير أي تغيير. لو عايز خط أو حجم مختلف قولي.", "notes": ""}
     n = format_docx(path, out)
     prog("@w 1/1")
     return {"files": [{"path": out, "caption": "الملف بعد التنسيق"}],
@@ -558,13 +587,31 @@ def _text_source(msg, text):
             if t: return (t, None)
         except Exception: pass
     return (None, None)
+def _fix_visual_line(line):
+    r = line[::-1]
+    return re.sub(r"[0-9A-Za-z][0-9A-Za-z\-._:/%?=&#+]*", lambda m: m.group(0)[::-1], r)
+def _repair_visual_rtl(t):
+    # some extractors return Arabic lines in visual (reversed) order; flip those lines back
+    out = []
+    for line in t.split("\n"):
+        if line.count("\u0644\u0627") > line.count("\u0627\u0644"):
+            line = _fix_visual_line(line)
+        out.append(line)
+    return "\n".join(out)
 def _extract_text(path):
     low = path.lower()
     try:
         if low.endswith(".pdf"):
+            try:
+                import pymupdf
+                with pymupdf.open(path) as doc:
+                    t = "\n".join(pg.get_text() for pg in doc)
+                if len(t.strip()) >= 50:
+                    return t
+            except Exception: traceback.print_exc()
             import pdfplumber
             with pdfplumber.open(path) as pdf:
-                return "\n".join((pg.extract_text() or "") for pg in pdf.pages)
+                return _repair_visual_rtl("\n".join((pg.extract_text() or "") for pg in pdf.pages))
         if low.endswith(".docx"):
             from docx import Document
             return "\n".join(p.text for p in Document(path).paragraphs)
@@ -597,7 +644,8 @@ def do_pptx(cid, msg, text):
     t, path = _text_source(msg, text)
     if not t and path: t = _extract_text(path)
     if not t or len(t) < 100: return send(cid, "النص قصير جداً لعمل عرض، ابعت نص أطول أو ملف فيه محتوى.")
-    title = t.strip().split("\n", 1)[0][:60]
+    _lines = [ln.strip() for ln in t.split("\n") if ln.strip()]
+    title = (_lines[0] if _lines else "")[:60]
     wd = tempfile.mkdtemp()
     run_feature(cid, "عرض تقديمي", lambda prog: modC_pptx_quiz.make_pptx(_doc_dict(title, t), wd, prog))
 def do_quiz(cid, msg, text):
