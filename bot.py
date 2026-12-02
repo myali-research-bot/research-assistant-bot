@@ -212,7 +212,7 @@ HELP_TEXT = {
   "• ترجمة: ابعت نص أو ملف واختار اللغة (إنجليزي، عربي، فرنسي، ألماني، إسباني، تركي).\n"
   "• إعادة صياغة: خمس أنماط: صياغة مختلفة، رسمي أكاديمي، تبسيط، اختصار، توسيع.\n"
   "• تلخيص (قصير أو متوسط أو مفصّل) وتدقيق لغوي: ابعت النص أو الملف.\n"
-  "• تحويل ملف: PDF إلى Word أو Word إلى PDF. تنسيق ملف: تنسيق أكاديمي لملف Word.\n"
+  "• تحويل ملف: من بي دي إف إلى وورد، أو من وورد إلى بي دي إف. تنسيق ملف: تنسيق أكاديمي لملف Word.\n"
   "• توثيق المراجع: APA 7 و MLA 9 و Harvard و IEEE و Chicago.\n"
   "• فحص التشابه: تقدير تقريبي مقابل مصادر مفتوحة (مش بديل Turnitin).\n"
   "• عرض تقديمي (PowerPoint): من نص أو ملف أو صورة. أسئلة استذكار: اختيار من متعدد وصح وخطأ مع الإجابات.\n"
@@ -248,7 +248,7 @@ def menu(cid):
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["master"], "t:master")], [(TYPES["phd"], "t:phd")],
         [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
         [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
-        [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل CV", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")],
+        [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل سيرة ذاتية", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")],
         [("🐞 الإبلاغ عن مشكلة", "m:report")]] + ([[("⏪ استكمال آخر خطوة", "m:resume")]] if _state_load(cid) else []) + ([[("📊 إحصائيات البوت", "m:stats")]] if cid == OWNER else []), nav=False)
 active = {}
 QUEUE = {}
@@ -919,11 +919,11 @@ def do_convert(cid, msg, direction):
     import modB_convert
     wd = tempfile.mkdtemp()
     if direction == "p2w":
-        if not path.lower().endswith(".pdf"): return send(cid, "ده مش ملف PDF، ابعت PDF أو غيّر الاتجاه من القائمة.")
-        run_feature(cid, "تحويل PDF إلى Word", lambda prog: modB_convert.pdf_to_word(path, wd, prog), "convert")
+        if not path.lower().endswith(".pdf"): return send(cid, "ده مش ملف بي دي إف. ابعت ملف بي دي إف أو غيّر الاتجاه من القائمة.")
+        run_feature(cid, "تحويل من بي دي إف إلى وورد", lambda prog: modB_convert.pdf_to_word(path, wd, prog), "convert")
     else:
-        if not path.lower().endswith((".docx", ".doc")): return send(cid, "ده مش ملف Word، ابعت docx أو غيّر الاتجاه من القائمة.")
-        run_feature(cid, "تحويل Word إلى PDF", lambda prog: modB_convert.word_to_pdf(path, wd, prog), "convert")
+        if not path.lower().endswith((".docx", ".doc")): return send(cid, "ده مش ملف وورد. ابعت ملف وورد (docx) أو غيّر الاتجاه من القائمة.")
+        run_feature(cid, "تحويل من وورد إلى بي دي إف", lambda prog: modB_convert.word_to_pdf(path, wd, prog), "convert")
 def do_summarize(cid, msg, text, length):
     import modB_convert
     t, path = _text_source(msg, text)
@@ -1177,8 +1177,9 @@ def on_callback(cq):
     elif k == "go": st["confirmed"] = True
     elif k == "cv":
         state[cid] = {"await": "other:convert:" + v, "job": {}}
-        want = "PDF" if v == "p2w" else "Word (docx)"
-        return ask(cid, f"ابعتلي ملف {want} وهحوّلهولك.", [])
+        want = "بي دي إف" if v == "p2w" else "وورد (docx)"
+        got = "وورد" if v == "p2w" else "بي دي إف"
+        return ask(cid, f"ابعت ملف {want}.\nوهرجعلك ملف {got}.", [])
     elif k == "sum":
         state[cid] = {"await": "other:sum:" + v, "job": {}}
         return ask(cid, "ابعتلي الملف (PDF أو Word) أو الصق النص اللي عايز تلخيصه.", [])
@@ -1201,7 +1202,7 @@ def on_callback(cq):
         if v == "format": return ask(cid, "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.", [])
         if v == "transcribe": return ask(cid, "🎙 تفريغ: ابعتلي رسالة صوتية أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق.", [])
         if v == "convert":
-            return ask(cid, "تحويل أي اتجاه؟", [[("PDF إلى Word 📄", "cv:p2w"), ("Word إلى PDF 📑", "cv:w2p")]])
+            return ask(cid, "تحويل أي اتجاه؟", [[("📄 من بي دي إف إلى وورد", "cv:p2w")], [("📑 من وورد إلى بي دي إف", "cv:w2p")]])
         if v == "sum":
             return ask(cid, "طول الملخص؟", [[("قصير", "sum:short"), ("متوسط", "sum:medium"), ("مفصّل", "sum:long")]])
         if v == "cite":
@@ -1275,6 +1276,8 @@ def handle(msg):
             state.pop(cid, None); return start_or_queue(cid, "format", {"msg": msg}, "🧾 تنسيق ملف")
         if aw == "other:transcribe":
             state.pop(cid, None); return start_or_queue(cid, "transcribe", {"msg": msg}, "🎙 تفريغ صوت/صورة")
+        if aw == "other:convert":   # file sent before choosing a direction: never ignore it silently
+            return ask(cid, "الأول اختار اتجاه التحويل من الأزرار، وبعدها ابعت الملف:", [[("📄 من بي دي إف إلى وورد", "cv:p2w")], [("📑 من وورد إلى بي دي إف", "cv:w2p")]])
         if aw and aw.startswith("other:convert:"):
             state.pop(cid, None); return start_or_queue(cid, "convert", {"msg": msg, "direction": aw.rsplit(":", 1)[1]}, "🔄 تحويل ملف")
         if aw and aw.startswith("other:sum:"):
