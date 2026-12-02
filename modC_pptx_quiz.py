@@ -147,8 +147,8 @@ def _doc_parts(doc):
 def _bullets_extractive(text, k):
     out = []
     for s in _sentences(text):
-        s = re.sub(r"^[^0-9A-Za-z\u0600-\u06FF]+", "", s).strip()
-        if not s:
+        s = _clean_bullet(s)
+        if not s or _URLISH.search(s):
             continue
         if len(s) > 120:
             s = s[:118].rsplit(" ", 1)[0] + "…"
@@ -215,6 +215,47 @@ def _split_text(t, n):
     return [c for c in chunks if c.strip()] or [t]
 
 
+def _clean_bullet(s):
+    s = re.sub(r" ([\u064B-\u0652\u0670]+)([\u0621-\u064A])", r"\2\1 ", s)  # fix PDF diacritic reorder
+    s = s.replace("\u0640", "")
+    for a in ("\u00AB", "\u00BB", "\u201E", "\u201C", "\u201D", "\u2033"):
+        s = s.replace(a, '"')
+    for a in ("\u2018", "\u2019"):
+        s = s.replace(a, "'")
+    s = re.sub(r"[\u02BA\u02B9\u02CA\u02CB]", "", s)
+    s = re.sub(r"^[^0-9A-Za-z\u0600-\u06FF\"'(]+", "", s)
+    s = re.sub(r"[^0-9A-Za-z\u0600-\u06FF\"'.!\u061F?)…]+$", "", s)
+    s = re.sub(r"([\u0600-\u06FF])([A-Za-z])", r"\1 \2", s)
+    s = re.sub(r"([A-Za-z])([\u0600-\u06FF])", r"\1 \2", s)
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    words = s.split()
+    while words and words[-1].rstrip("،,:؛") in ("و", "ف", "عن", "على", "إلى", "الى", "في", "من", "مع", "أو", "او", "ثم", "التي", "الذي", "مما", "وما", "بين", "كما", "حيث", "هو", "هي", "فضلاً", "فضلا", "خاصة", "لكن", "لكنها", "وهو", "وهي", "غير"):
+        words.pop()
+    s = " ".join(words)
+    s = re.sub(r"[^0-9A-Za-z\u0600-\u06FF\"'.!\u061F?)…]+$", "", s)
+    return s.rstrip(" \t\u060C,\u061B:\u00AB\u00BB")
+
+
+_REF_HEAD = re.compile(r"^(قائمة\s+)?(المراجع|المصادر|references|bibliography)\s*:?\s*$", re.I)
+def _drop_refs_section(t):
+    out = []
+    for ln in t.split("\n"):
+        if _REF_HEAD.match(ln.strip()):
+            break
+        out.append(ln)
+    return "\n".join(out)
+
+
+_URLISH = re.compile(r"(doi\.org|https?://|www\.)", re.I)
+def _topic_title(tx):
+    for s in _sentences(tx):
+        s = _clean_bullet(s)
+        words = s.split()
+        if len(words) >= 3:
+            return " ".join(words[:7])[:60]
+    return None
+
+
 def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
     from pptx import Presentation
     from pptx.util import Inches, Pt
@@ -228,6 +269,8 @@ def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
     clock = _Clock()
     notes = []
     parts, ar = _doc_parts(doc)
+    parts = [(h, _drop_refs_section(t)) for h, t in parts]
+    parts = [(h, t) for h, t in parts if len(t.strip()) > 80]
     L = _labels(ar)
     title = _clean(doc.get("title")) or ("عرض تقديمي" if ar else "Presentation")
     meta = doc.get("meta") or {}
@@ -276,9 +319,8 @@ def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
     for sp in specs:
         if sp["chunks"] > 1:
             cts = _split_text(sp["t"], sp["chunks"])
-            nn = len(cts)
             for ci, ct in enumerate(cts):
-                work.append((sp["h"], ct, 4, " (%d/%d)" % (ci + 1, nn) if nn > 1 else None))
+                work.append((sp["h"], ct, 4, (ci, len(cts))))
         else:
             work.append((sp["h"], sp["t"], 4, None))
     if concl:
@@ -286,7 +328,8 @@ def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
     total = len(work)
     progress("جارٍ تلخيص الأقسام في نقاط…" if ar else "summarizing")
     fallback_cnt = 0
-    for i, (hd, tx, k, suffix) in enumerate(work):
+    seen_h = {}
+    for i, (hd, tx, k, part) in enumerate(work):
         bl = _gen_bullets(hd, tx, k, ar, clock)
         if len(bl) < 3:
             bl2 = _bullets_extractive(tx, k)
@@ -295,7 +338,20 @@ def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
                 fallback_cnt += 1
         if not bl:
             bl = [tx[:120]]
-        slides.append({"h": hd + (suffix or ""), "b": bl[:5]})
+        bl = [c for c in (_clean_bullet(x) for x in bl) if len(c.split()) >= 3 and not _URLISH.search(c)]
+        if not bl:
+            bl = [_clean_bullet(tx[:120])]
+        disp = hd
+        if hd.strip() in ("النص", "Text"):
+            disp = _topic_title(tx) or hd
+            if part and disp == hd:
+                disp = "%s (%d/%d)" % (hd, part[0] + 1, part[1])
+        if disp in seen_h:
+            seen_h[disp] += 1
+            disp = "%s (%d)" % (disp, seen_h[disp])
+        else:
+            seen_h[disp] = 1
+        slides.append({"h": disp, "b": bl[:5]})
         progress("@w %d/%d" % (i + 1, total))
     if fallback_cnt:
         notes.append("%d شريحة أُخذت نقاطها مباشرة من جمل النص (بدون تلخيص آلي) لانشغال الذكاء الاصطناعي." % fallback_cnt)
