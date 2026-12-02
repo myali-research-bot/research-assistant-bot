@@ -1,0 +1,422 @@
+"""Commercial layer UI (owner-test mode): first screen, price before creation, manual payment with owner approve/reject,
+merchant accounts, hold/settle/release around jobs, owner commands and alerts. Logic lives in commerce.py (ledger, accounts).
+Only chats for which active_for(cid) is true are touched; everyone else keeps the free flow unchanged."""
+import time, json, re, math, traceback, secrets
+import commerce as C
+import store
+
+B = None            # the bot module (set by init)
+PENDING = {}        # cid -> {fn, spec, label}: a request waiting for the price confirmation
+SESS = {}           # cid -> merchant account number (cache; the account record in the store is the truth)
+OUTCOME = {}        # cid -> True when the last job delivered its result
+LOWSENT = {}        # acct -> True while the low-balance alert was already sent
+SERVICE = {"cv_build": "cv", "translate": "translate", "summarize": "summarize", "rewrite": "rewrite", "pptx": "pptx", "format": "format", "cite": "cite", "quiz": "quiz"}
+NAMES = {"research": "بحث", "cv": "سيرة ذاتية", "translate": "ترجمة", "summarize": "تلخيص", "rewrite": "إعادة صياغة", "pptx": "عرض تقديمي", "format": "تنسيق", "cite": "توثيق مراجع", "quiz": "أسئلة مراجعة"}
+LOW_BALANCE = 100
+
+
+def init(bot):
+    global B
+    B = bot
+
+
+def active_for(cid):
+    try:
+        if not store.ON: return False
+        c = C.cfg()
+        return (cid == B.OWNER) if c.get("owner_test_mode", True) else True
+    except Exception:
+        return False
+
+
+def alert(text):
+    """Immediate owner alert; never raises."""
+    try: B.send(B.OWNER, "🔔 " + text)
+    except Exception: traceback.print_exc()
+
+
+def say(cid, text): B.send(cid, text)
+
+
+# ------------------------------------------------------------------ roles
+def get_role(cid):
+    r = store.get(f"roles/{cid}.json", None)
+    return r.get("role") if isinstance(r, dict) else None
+
+
+def set_role(cid, role): return store.put(f"roles/{cid}.json", {"role": role, "ts": time.time()})
+
+
+def acct_of(cid):
+    """The merchant account number logged in on this chat, or None."""
+    no = SESS.get(cid)
+    if no:
+        a = C.get_account(no)
+        if a and a.get("tg") == cid and a.get("status") == "active": return no
+        SESS.pop(cid, None)
+    a = C.account_of_tg(cid)
+    if a: SESS[cid] = a["no"]; return a["no"]
+    return None
+
+
+# ------------------------------------------------------------------ pricing
+def units_of(fn, spec):
+    if fn == "job":
+        try: return int((spec.get("job") or {}).get("pages") or 1)
+        except Exception: return 1
+    if fn in ("translate", "summarize", "rewrite"):
+        t = spec.get("text") or ""
+        return max(1, math.ceil(len(t) / 1800)) if t else 1
+    return 1
+
+
+def service_of(fn, spec):
+    if fn == "job":
+        return "research" if (spec.get("job") or {}).get("type") == "research" else None
+    return SERVICE.get(fn)
+
+
+def tier_text(svc, units):
+    """'حتى N صفحات' for the tier a size falls in."""
+    for mx, _p in C.cfg()["prices"].get(svc, []):
+        if units <= mx: return mx
+    return None
+
+
+def pay_numbers():
+    p = C.cfg()["pay"]
+    return f"• فودافون كاش: {p['vodafone']}\n• أورنج كاش وإنستا باي: {p['orange']}"
+
+
+# ------------------------------------------------------------------ gate (before a request is created)
+def gate(cid, fn, spec, label):
+    """True = this request was taken over (price screen etc.); False = go on as usual (free)."""
+    try:
+        if not active_for(cid) or spec.get("_paid"): return False
+        svc = service_of(fn, spec)
+        if fn == "job" and (spec.get("job") or {}).get("type") in ("master", "phd") and get_role(cid) == "s":
+            say(cid, "رسائل الماجستير والدكتوراه مش متاحة في حساب الطالب."); return True
+        if not svc: return False
+        role = get_role(cid)
+        PENDING[cid] = {"fn": fn, "spec": spec, "label": label}
+        if role is None: first_screen(cid); return True
+        if role == "m":
+            no = acct_of(cid)
+            if not no: merchant_entry(cid); return True
+        price_screen(cid)
+        return True
+    except Exception:
+        traceback.print_exc(); alert("خطأ في نظام الدفع أثناء تجهيز شاشة السعر، الطلب اتوقف ومحدش اتخصم منه.")
+        say(cid, "حصلت مشكلة مؤقتة في حساب السعر. جرّب تاني بعد شوية من فضلك.")
+        return True
+
+
+def first_screen(cid):
+    B.ask(cid, "أهلاً بيك في مكتب الأستاذ 🎓\nإنت مين؟", [[("🎓 طالب / شخصي", "cm:role:s")], [("🏪 تاجر (خصم 40%)", "cm:role:m")]], nav=False)
+
+
+def merchant_entry(cid):
+    B.ask(cid, "حساب التاجر:", [[("🔑 دخول بحسابي", "cm:login")], [("🆕 طلب حساب تاجر", "cm:req")]])
+
+
+def price_screen(cid):
+    p = PENDING.get(cid)
+    if not p: return B.menu(cid)
+    fn, spec = p["fn"], p["spec"]; svc = service_of(fn, spec); u = units_of(fn, spec); role = get_role(cid)
+    egp = C.student_price(svc, u)
+    if egp is None:
+        PENDING.pop(cid, None)
+        return say(cid, "حجم الطلب ده أكبر من اللي بنبيعه في طلب واحد. قسّمه لأجزاء أصغر وابعت كل جزء لوحده.")
+    mx = tier_text(svc, u)
+    size = f" (لحد {mx} صفحات)" if svc in ("research", "translate", "summarize", "rewrite") else ""
+    if role == "m":
+        no = acct_of(cid)
+        if not no: return merchant_entry(cid)
+        pts = C.points_for(svc, u, True); bal = C.balance(no)
+        txt = f"{NAMES[svc]}{size}\nالتكلفة: {pts} نقطة\nرصيدك: {bal} نقطة"
+        rows = [[("✅ موافق وابدأ", "cm:go")]] if bal >= pts else [[("➕ شحن رصيد", "cm:recharge")]]
+        if bal < pts: txt += "\nرصيدك مش كفاية للطلب ده."
+    else:
+        credit = C.balance(f"s{cid}")
+        txt = f"{NAMES[svc]}{size}\nالسعر: {egp} جنيه"
+        if credit >= egp: txt += f"\nعندك رصيد {credit} جنيه من قبل، هيتخصم منه."
+        rows = [[("✅ موافق" + (" وابدأ" if credit >= egp else " وأدفع"), "cm:go")]]
+    if fn in ("translate", "summarize", "rewrite") and not spec.get("text"):
+        txt += "\n(السعر على أول 5 صفحات، وبيتحدد على حجم الملف)"
+    B.ask(cid, txt, rows + [[("❌ إلغاء", "cm:no")]], push=False)
+
+
+# ------------------------------------------------------------------ start with a paid reference
+def _start(cid, p, paid):
+    spec = dict(p["spec"]); spec["_paid"] = paid
+    if p["fn"] == "job":
+        j = dict(spec["job"]); j["_paid"] = paid; spec["job"] = j
+    B.start_or_queue(cid, p["fn"], spec, p["label"])
+
+
+def go(cid):
+    p = PENDING.get(cid)
+    if not p: return B.menu(cid)
+    fn, spec = p["fn"], p["spec"]; svc = service_of(fn, spec); u = units_of(fn, spec); role = get_role(cid)
+    hid = f"j{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
+    if role == "m":
+        no = acct_of(cid)
+        if not no: return merchant_entry(cid)
+        pts = C.points_for(svc, u, True)
+        if C.balance(no) < pts: return price_screen(cid)
+        PENDING.pop(cid, None); return _start(cid, p, ["m", no, pts, hid])
+    egp = C.student_price(svc, u); acct = f"s{cid}"
+    if C.balance(acct) >= egp:
+        PENDING.pop(cid, None); return _start(cid, p, ["s", acct, egp, hid])
+    P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
+    rec = {"id": P, "cid": cid, "kind": "job", "fn": fn, "spec": spec, "label": p["label"], "egp": egp, "status": "await_shot", "ts": time.time()}
+    if not store.put(f"pay/{P}.json", rec):
+        alert("فشل حفظ طلب دفع، الطلب اتوقف.")
+        return say(cid, "حصلت مشكلة مؤقتة عندي، جرّب تاني بعد شوية.")
+    PENDING.pop(cid, None)
+    B.state[cid] = {"await": f"cm:shot:{P}"}
+    say(cid, f"المبلغ المطلوب: {egp} جنيه\nحوّل على أي رقم من دول:\n{pay_numbers()}\n\nبعد التحويل ابعتلي صورة التحويل هنا (سكرين شوت). هنراجعها وأول ما تتأكد الشغل يبدأ.")
+
+
+# ------------------------------------------------------------------ payment screenshot -> owner review
+def on_shot(msg, cid, P):
+    rec = store.get(f"pay/{P}.json", None)
+    if not isinstance(rec, dict) or rec.get("status") != "await_shot":
+        B.state.pop(cid, None); return say(cid, "الطلب ده خلص أو اتلغى. ابدأ من القائمة.")
+    if not (msg.get("photo") or (msg.get("document") or {}).get("mime_type", "").startswith("image/")):
+        return say(cid, "ابعت صورة التحويل (سكرين شوت) من فضلك.")
+    rec["status"] = "review"; rec["shot_msg"] = msg.get("message_id")
+    if not store.put(f"pay/{P}.json", rec):
+        alert("فشل حفظ حالة دفع، لسه مراجعتها مش مسجلة.")
+        return say(cid, "مقدرتش أسجّل الصورة دلوقتي، ابعتها تاني بعد شوية.")
+    B.state.pop(cid, None)
+    B.tg("copyMessage", chat_id=B.OWNER, from_chat_id=cid, message_id=msg["message_id"])
+    what = {"job": f"طلب: {rec.get('label', '')}", "merch": f"حساب تاجر جديد، باقة {rec.get('pack')} باسم {rec.get('name', '')}", "recharge": f"شحن رصيد حساب {rec.get('acct')} باقة {rec.get('pack')}"}.get(rec["kind"], "")
+    B.ask(B.OWNER, f"💳 دفع جديد #{P[-9:]}\n{what}\nالمبلغ: {rec['egp']} جنيه\nمن شات: {cid}", [[("✅ موافقة", f"cmo:ok:{P}"), ("❌ رفض", f"cmo:no:{P}")]], push=False, nav=False)
+    say(cid, "وصلت الصورة ✅ بنراجعها وهنبلغك فورًا.")
+
+
+def owner_decide(cq_cid, act, P):
+    if cq_cid != B.OWNER: return
+    rec = store.get(f"pay/{P}.json", None)
+    if not isinstance(rec, dict): return say(B.OWNER, "الدفع ده مش لاقيه.")
+    if rec.get("status") != "review": return say(B.OWNER, f"الدفع ده اتعالج قبل كده ({rec.get('status')}).")
+    cid = rec["cid"]
+    if act == "no":
+        rec["status"] = "rejected"; store.put(f"pay/{P}.json", rec)
+        say(cid, "❌ التحويل مااتأكدش. لو دفعت فعلًا ابعت صورة أوضح أو كلمنا، ومفيش حاجة اتخصمت.")
+        return say(B.OWNER, "اترفض وتم إبلاغه.")
+    try:
+        kind = rec["kind"]
+        if kind == "job":
+            C.append(f"s{cid}", "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
+            rec["status"] = "approved"; store.put(f"pay/{P}.json", rec)
+            say(cid, "✅ التحويل اتأكد. بدأت شغلك.")
+            _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", f"s{cid}", rec["egp"], f"j{P}"])
+        elif kind == "merch":
+            no, pin = C.create_account(rec.get("name") or "تاجر", tg_id=cid)
+            C.topup(no, rec["pack"], P, note="activated")
+            rec["status"] = "approved"; rec["acct"] = no; store.put(f"pay/{P}.json", rec); SESS[cid] = no; set_role(cid, "m")
+            say(cid, f"✅ تم تفعيل حسابك كتاجر.\nرقم الحساب: {no}\nالرقم السري: {pin}\nاحفظهم دلوقتي، الرقم السري مش هيتعرض تاني. رصيدك: {C.balance(no)} نقطة.")
+            B.menu(cid)
+        elif kind == "recharge":
+            C.topup(rec["acct"], rec["pack"], P)
+            rec["status"] = "approved"; store.put(f"pay/{P}.json", rec)
+            say(cid, f"✅ تم الشحن. رصيدك دلوقتي: {C.balance(rec['acct'])} نقطة.")
+        say(B.OWNER, "اتوافق عليه ✅")
+    except Exception as ex:
+        traceback.print_exc(); alert(f"فشل تنفيذ موافقة الدفع #{P[-9:]} ({type(ex).__name__}). مفيش خصم ولا شغل بدأ، جرّب الموافقة تاني بعد شوية.")
+
+
+# ------------------------------------------------------------------ merchant login / request / balance
+def _del(msg):
+    try: B.tg("deleteMessage", chat_id=msg["chat"]["id"], message_id=msg["message_id"])
+    except Exception: pass
+
+
+def on_login_no(cid, text):
+    no = re.sub(r"\D", "", text or "")
+    if not re.fullmatch(r"\d{4}", no): return say(cid, "رقم الحساب 4 أرقام. اكتبه تاني.")
+    B.state[cid] = {"await": f"cm:pin:{no}"}; say(cid, "اكتب الرقم السري (8 أرقام). هامسح رسالتك بعدها.")
+
+
+def on_login_pin(msg, cid, no):
+    pin = re.sub(r"\D", "", msg.get("text") or ""); _del(msg); B.state.pop(cid, None)
+    r = C.login(no, pin, cid)
+    if r[0] == "ok":
+        SESS[cid] = r[1]; set_role(cid, "m")
+        if r[2]:
+            try: say(r[2], "⚠️ حسابك اتفتح من تليجرام تاني واتسجل خروجك من هنا.")
+            except Exception: pass
+            alert(f"حساب التاجر {r[1]} اتفتح من تليجرام جديد وتم نقل الجلسة.")
+        say(cid, f"✅ تم الدخول. رصيدك: {C.balance(r[1])} نقطة.")
+        return resume_pending(cid)
+    if r[0] == "locked":
+        alert(f"حساب {no} اتقفل مؤقتًا بعد محاولات غلط ({r[1] // 60} دقيقة)."); return say(cid, f"الحساب مقفول مؤقتًا لمدة {max(1, r[1] // 60)} دقيقة بعد محاولات غلط.")
+    if r[0] == "frozen":
+        alert(f"حساب {no} متجمد ومحاولة دخول اتعملت."); return say(cid, "الحساب متجمد. كلّم المسؤول.")
+    if r[0] == "slow": return say(cid, "محاولات كتير. استنى شوية وجرّب تاني.")
+    a2 = C.get_account(no) if re.fullmatch(r"\d{4}", no or "") else None
+    if a2 and (a2.get("status") == "frozen" or a2.get("lock_until", 0) > time.time()):
+        alert(f"حساب {no} اتقفل بعد محاولات دخول غلط" + (" وبقى متجمد." if a2.get("status") == "frozen" else "."))
+        return say(cid, "الحساب اتقفل مؤقتًا بعد محاولات غلط.")
+    say(cid, "الرقم أو الرقم السري مش مظبوط.")
+
+
+def resume_pending(cid):
+    if PENDING.get(cid): price_screen(cid)
+    else: B.menu(cid)
+
+
+def packs_screen(cid, prefix):
+    pk = C.cfg()["packs"]
+    B.ask(cid, f"اختار الباقة:\n• باقة أ: {pk['A']['egp']} جنيه = {pk['A']['points']} نقطة، صالحة شهر (الباقي بيتنقل لو جددت في الميعاد)\n• باقة ب: {pk['B']['egp']} جنيه = {pk['B']['points']} نقطة، من غير تاريخ انتهاء",
+          [[("باقة أ", f"cm:{prefix}:A"), ("باقة ب", f"cm:{prefix}:B")]])
+
+
+def ask_shot(cid, rec):
+    P = rec["id"]
+    if not store.put(f"pay/{P}.json", rec):
+        alert("فشل حفظ طلب دفع."); return say(cid, "حصلت مشكلة مؤقتة، جرّب تاني بعد شوية.")
+    B.state[cid] = {"await": f"cm:shot:{P}"}
+    say(cid, f"المبلغ: {rec['egp']} جنيه\nحوّل على:\n{pay_numbers()}\n\nوابعت صورة التحويل هنا.")
+
+
+def show_balance(cid):
+    no = acct_of(cid)
+    if not no: return merchant_entry(cid)
+    ents = C.entries(no); c = C.compute(ents)
+    lines = [f"رصيدك المتاح: {c['available']} نقطة", f"محجوز لطلبات شغالة: {c['held']} نقطة"]
+    exps = [b for b in c["buckets"] if b.get("exp") and b["rem"] > 0]
+    if exps: lines.append("ينتهي: " + time.strftime("%Y-%m-%d", time.localtime(min(b["exp"] for b in exps))))
+    lines.append("\nآخر العمليات:")
+    kinds = {"topup": "شحن", "hold": "حجز", "settle": "تأكيد خصم", "release": "إلغاء حجز", "refund": "استرجاع", "adjust": "تعديل", "expiry": "انتهاء", "charge": "خصم"}
+    for e in ents[-10:][::-1]:
+        lines.append(f"• {kinds.get(e['type'], e['type'])} {e.get('amt', 0) or ''} — {time.strftime('%m-%d %H:%M', time.localtime(e['ts']))}")
+    B.ask(cid, "\n".join(lines), [[("➕ شحن رصيد", "cm:recharge")]])
+
+
+def home(cid):
+    role = get_role(cid)
+    if role is None: return first_screen(cid)
+    rows = [[("🔄 تغيير النوع (طالب/تاجر)", "cm:switch")]]
+    if role == "m":
+        rows = [[("💰 رصيدي وعملياتي", "cm:bal"), ("➕ شحن رصيد", "cm:recharge")], [("🚪 خروج", "cm:logout")]] + rows if acct_of(cid) else [[("🔑 دخول بحسابي", "cm:login"), ("🆕 طلب حساب", "cm:req")]] + rows
+    B.ask(cid, "حسابي والدفع:", rows)
+
+
+# ------------------------------------------------------------------ callbacks
+def on_cb(cid, v):
+    k, _, rest = v.partition(":")
+    if k == "role":
+        set_role(cid, rest); return (merchant_entry(cid) if rest == "m" and not acct_of(cid) else resume_pending(cid))
+    if k == "home": return home(cid)
+    if k == "switch": store.put(f"roles/{cid}.json", {"role": None}); return first_screen(cid)
+    if k == "go": return go(cid)
+    if k == "no": PENDING.pop(cid, None); return B.menu(cid)
+    if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب رقم الحساب (4 أرقام).")
+    if k == "logout":
+        no = acct_of(cid)
+        if no:
+            a = C.get_account(no)
+            if a: a["tg"] = None; C._save_account(a)
+        SESS.pop(cid, None); say(cid, "تم الخروج."); return B.menu(cid)
+    if k == "bal": return show_balance(cid)
+    if k == "req": return packs_screen(cid, "rq")
+    if k == "rq":
+        B.state[cid] = {"await": f"cm:name:{rest}"}; return say(cid, "اكتب اسمك (للحساب).")
+    if k == "recharge":
+        if not acct_of(cid): return merchant_entry(cid)
+        return packs_screen(cid, "rc")
+    if k == "rc":
+        no = acct_of(cid)
+        if not no: return merchant_entry(cid)
+        P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
+        return ask_shot(cid, {"id": P, "cid": cid, "kind": "recharge", "acct": no, "pack": rest, "egp": C.cfg()["packs"][rest]["egp"], "status": "await_shot", "ts": time.time()})
+
+
+def on_owner_cb(cid, v):
+    act, _, P = v.partition(":")
+    if act in ("ok", "no"): owner_decide(cid, act, P)
+
+
+# ------------------------------------------------------------------ messages
+def handle_msg(msg, uid, text):
+    """True when the message was consumed by the commercial layer."""
+    try:
+        cid = msg["chat"]["id"]
+        if uid == B.OWNER and text.startswith("/") and owner_command(cid, text): return True
+        st = B.state.get(cid); aw = (st or {}).get("await") or ""
+        if not aw.startswith("cm:") or text.startswith(("/start", "/menu")): return False
+        if aw == "cm:no": on_login_no(cid, text); return True
+        if aw.startswith("cm:pin:"): on_login_pin(msg, cid, aw.split(":", 2)[2]); return True
+        if aw.startswith("cm:shot:"): on_shot(msg, cid, aw.split(":", 2)[2]); return True
+        if aw.startswith("cm:name:"):
+            pack = aw.split(":", 2)[2]; name = (text or "").strip()[:40]
+            if not name: say(cid, "اكتب اسمك نص."); return True
+            P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
+            ask_shot(cid, {"id": P, "cid": cid, "kind": "merch", "pack": pack, "name": name, "egp": C.cfg()["packs"][pack]["egp"], "status": "await_shot", "ts": time.time()}); return True
+    except Exception:
+        traceback.print_exc(); alert("خطأ في نظام الدفع أثناء معالجة رسالة."); say(msg["chat"]["id"], "حصلت مشكلة مؤقتة، جرّب تاني بعد شوية.")
+        return True
+    return False
+
+
+def owner_command(cid, text):
+    p = text.split()
+    cmd = p[0].lower().split("@")[0]
+    try:
+        if cmd == "/acct":
+            rows = C.reconcile()
+            if not rows: return say(cid, "مفيش حسابات تجار لسه.") or True
+            say(cid, "\n".join(f"{r['no']} {r['name']} [{r['status']}] متاح {r['available']} محجوز {r['held']} طلبات مفتوحة {r['open_holds']}" + (" ⚠️ قديم" if r["stale"] else "") + (" ⚠️ اختلاف" if r["mismatch"] else "") for r in rows)); return True
+        if cmd == "/topup" and len(p) >= 4:
+            e = C.topup(p[1], p[2].upper(), p[3]); say(cid, f"تم. رصيد {p[1]}: {C.balance(p[1])}"); return True
+        if cmd == "/refund" and len(p) >= 4:
+            e = C.refund(p[1], int(p[2]), p[3]); say(cid, f"تم. ترجّع للعميل {e.get('egp_back')} جنيه (بعد خصم {e.get('fee')}). رصيد {p[1]}: {C.balance(p[1])}"); return True
+        if cmd == "/resetpin" and len(p) >= 2:
+            pin = C.owner_reset_pin(p[1]); say(cid, f"الرقم السري الجديد لحساب {p[1]}: {pin}"); return True
+        if cmd in ("/freeze", "/unfreeze") and len(p) >= 2:
+            C.owner_set_status(p[1], "frozen" if cmd == "/freeze" else "active"); say(cid, "تم."); return True
+        if cmd == "/pays":
+            rows = [r for r in store.listdir("pay") if isinstance(r, dict) and r.get("status") == "review"]
+            say(cid, "\n".join(f"#{r['id'][-9:]} {r['kind']} {r['egp']} جنيه" for r in rows) or "مفيش دفعات مستنية."); return True
+    except C.Refused as ex:
+        say(cid, f"مرفوض: {ex.why}"); return True
+    except Exception as ex:
+        traceback.print_exc(); say(cid, f"فشل الأمر ({type(ex).__name__})."); return True
+    return False
+
+
+# ------------------------------------------------------------------ job hooks
+def before(cid, paid, label=""):
+    """Hold the points. Returns True when the job may run. A store failure refuses the job and alerts the owner."""
+    kind, acct, pts, hid = paid
+    try:
+        C.hold(acct, hid, pts); return True
+    except C.Refused:
+        say(cid, "رصيدك مش كفاية للطلب ده دلوقتي. مفيش حاجة اتخصمت."); return False
+    except Exception as ex:
+        traceback.print_exc(); alert(f"فشل حجز نقاط ({acct}, {pts}) بسبب خطأ تخزين ({type(ex).__name__}). الطلب اتوقف بدون خصم.")
+        say(cid, "حصلت مشكلة مؤقتة في حساب الرصيد، الطلب ماتنفذش ومفيش حاجة اتخصمت. جرّب تاني بعد شوية."); return False
+
+
+def finish(cid, paid, ok):
+    """Settle on delivery, release otherwise. Idempotent, so a restart replay cannot charge twice."""
+    if not paid: return
+    kind, acct, pts, hid = paid
+    try:
+        if ok:
+            C.settle(acct, hid)
+            bal = C.balance(acct)
+            if kind == "m":
+                say(cid, f"تم خصم {pts} نقطة. رصيدك: {bal} نقطة.")
+                if bal <= LOW_BALANCE and not LOWSENT.get(acct):
+                    LOWSENT[acct] = True; say(cid, f"⚠️ رصيدك قرب يخلص ({bal} نقطة). اشحن من 💳 حسابي."); alert(f"رصيد التاجر {acct} وصل {bal} نقطة.")
+                elif bal > LOW_BALANCE: LOWSENT.pop(acct, None)
+            else: say(cid, f"تم احتساب {pts} جنيه.")
+        else:
+            C.release(acct, hid, why="job failed")
+            say(cid, "الطلب ماخلصش، فمفيش حاجة اتخصمت" + (" ورصيدك محفوظ." if kind == "m" else ". لو دفعت، المبلغ محفوظ كرصيد ليك في طلبك الجاي، أو اطلب استرجاع."))
+    except Exception as ex:
+        traceback.print_exc(); alert(f"فشل تسجيل {'خصم' if ok else 'إلغاء حجز'} ({acct}, {pts}, {hid}) ({type(ex).__name__}). الحجز لسه مفتوح ومحتاج مراجعة /acct.")
