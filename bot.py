@@ -845,7 +845,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         while True:
             try:
                 res = pipeline.build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
-                                     {"university": job.get("university") if job.get("university") != "-" else "", "faculty": job.get("faculty") if job.get("faculty") != "-" else "", "logo": logo_for(job.get("university"))}, tempfile.mkdtemp(), prog, cache); break
+                                     {"university": job.get("university") if job.get("university") != "-" else "", "faculty": job.get("faculty") if job.get("faculty") != "-" else "", "logo": logo_for(job.get("university")), **cover_meta(job)}, tempfile.mkdtemp(), prog, cache); break
             except llm.LLMError as ex:
                 print("LLMError:", ex, flush=True)
                 if nw >= len(waits) or time.time() > deadline: raise
@@ -1309,6 +1309,12 @@ def hist_resend(cid, hid):
     if it.get("text"): send(cid, it["text"])
     if bad: send(cid, "⚠️ بعض الملفات مش متاحة دلوقتي من تيليجرام. اطلب العمل تاني من القائمة.")
     ask(cid, "تحب تعمل حاجة تانية؟", [[("🗂 سجل أعمالي", "o:history")], [("🏠 القائمة", "m:menu")]], push=False)
+COVER_FIELDS = [("c_student", "اسم الطالب", "student"), ("c_section", "السكشن", "section"), ("c_dept", "القسم", "department"), ("c_sup", "اسم الدكتور المشرف", "supervisor")]
+def cover_meta(job):
+    """Cover fields the user provided; skipped ('-') or missing ones are left out."""
+    return {m: job[k] for k, _l, m in COVER_FIELDS if job.get(k) and job[k] != "-"}
+def cover_lines(job):
+    return "".join(f"\n{l}: {job[k]}" for k, l, _m in COVER_FIELDS if job.get(k) and job[k] != "-")
 def step(cid):
     """Ask the next missing piece with buttons, or start the job."""
     st = state[cid]; job = st["job"]
@@ -1330,9 +1336,14 @@ def step(cid):
         return ask(cid, "التخصص؟", rows + [[("تخصص تاني (اكتبه)", "x:field")], [("🏠 القائمة", "m:menu")]])
     if not job.get("topic"):
         st["await"] = "topic"; return ask(cid, "اكتب موضوع البحث بالتحديد (نص، أو ابعت صوت أو صورة).", [])
+    if job.get("type") == "research":   # cover-page details, research only (Mohamed 51297775); every step can be skipped
+        for key, label, _meta in COVER_FIELDS:
+            if key not in job:
+                st["await"] = "cf:" + key
+                return ask(cid, f"اكتب {label} (هيظهر على الغلاف تحت العنوان)، أو اضغط تخطي.", [[("⏭ تخطي", "cf:skip")]])
     if not st.get("confirmed"):
         lang = "عربي" if job["language"] == "ar" else "English"
-        return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}" + CU.price_line(cid, "job", {"job": job}),
+        return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}{cover_lines(job)}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}" + CU.price_line(cid, "job", {"job": job}),
                    [[("✅ ابدأ", "go:1"), ("❌ إلغاء", "m:menu")]])
     state.pop(cid, None)
     label = f"{TYPES[job['type']]}: «{job['topic']}» ({job['pages']} ص)"
@@ -1394,6 +1405,10 @@ def on_callback(cq):
     if k == "cm": return CU.on_cb(cid, v)
     if k == "sec": return section_screen(cid, v)
     if k == "hs": return hist_resend(cid, v)
+    if k == "cf":
+        st = state.get(cid); aw = (st or {}).get("await") or ""
+        if v != "skip" or not aw.startswith("cf:"): return menu(cid) if not st else step(cid)
+        st["job"][aw[3:]] = "-"; st["await"] = None; return step(cid)
     if k == "st": return stats_screen(cid, "" if v == "home" else v)
     if k == "cmo": return CU.on_owner_cb(cid, v)
     if k == "rp":
@@ -1670,6 +1685,12 @@ def handle(msg):
             return cv_polish(cid, st)
         if aw and aw.startswith("other:"):
             state.pop(cid, None); return menu(cid)
+        if st and aw and aw.startswith("cf:") and not text:
+            return send(cid, "اكتبه كنص، أو اضغط تخطي.")
+        if st and aw and aw.startswith("cf:") and text:
+            t = " ".join(text.split())
+            if len(t) > 60 or len(t) < 2: return send(cid, "اكتبه في سطر واحد قصير (من ٢ لحد ٦٠ حرف)، أو اضغط تخطي.")
+            st["job"][aw[3:]] = t; st["await"] = None; return step(cid)
         if st and aw in ("uni", "fac") and text:
             st["job"]["university" if aw == "uni" else "faculty"] = text; st["await"] = None; return step(cid)
         if st and aw in ("pages", "field", "topic") and (text or media):
