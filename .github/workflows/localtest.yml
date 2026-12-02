@@ -15,8 +15,12 @@ jobs:
           python-version: "3.11"
       - name: Install system packages
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg poppler-utils >/dev/null
+          sudo apt-get update -o Acquire::Retries=5
+          for i in 1 2 3 4; do
+            sudo timeout 420 apt-get install -y --no-install-recommends -o Acquire::http::Timeout=25 -o Acquire::Retries=5 libreoffice-writer poppler-utils ffmpeg fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri && break
+            echo "apt attempt $i did not finish, retrying"; sudo dpkg --configure -a || true; sleep 3
+          done
+          ffmpeg -version | head -1; soffice --version | head -1
       - run: pip install -q -r requirements.txt
       - name: Check the test bot on the public server (stops if it is another bot)
         env:
