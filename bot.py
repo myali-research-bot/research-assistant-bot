@@ -587,6 +587,9 @@ def _text_source(msg, text):
             if t: return (t, None)
         except Exception: pass
     return (None, None)
+def _fix_diacritics(t):
+    # PDF extraction can move a space before diacritic+alef ("فضل ًاعن" for "فضلاً عن")
+    return re.sub(r" ([\u064B-\u0652\u0670]+)([\u0621-\u064A])", r"\2\1 ", t)
 def _fix_visual_line(line):
     r = line[::-1]
     return re.sub(r"[0-9A-Za-z][0-9A-Za-z\-._:/%?=&#+]*", lambda m: m.group(0)[::-1], r)
@@ -607,7 +610,7 @@ def _extract_text(path):
                 with pymupdf.open(path) as doc:
                     t = "\n".join(pg.get_text() for pg in doc)
                 if len(t.strip()) >= 50:
-                    return t
+                    return _fix_diacritics(t)
             except Exception: traceback.print_exc()
             import pdfplumber
             with pdfplumber.open(path) as pdf:
