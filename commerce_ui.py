@@ -216,10 +216,16 @@ def owner_decide(cq_cid, act, P):
             say(cid, "✅ التحويل اتأكد. بدأت شغلك.")
             _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", f"s{cid}", rec["egp"], f"j{P}"])
         elif kind == "merch":
-            no, pin = C.create_account(rec.get("name") or "تاجر", tg_id=cid)
+            try: no, pin = C.create_account(rec.get("name") or "", tg_id=cid)
+            except C.Refused as ex:
+                if not ex.why.startswith("name_"): raise
+                rec["status"] = "needs_name"; store.put(f"pay/{P}.json", rec)
+                B.state[cid] = {"await": f"cm:rename:{P}"}
+                say(cid, "تم قبول الدفع بس الاسم اللي اخترته مبقاش متاح. اكتب اسم حساب تاني وهنفعّل حسابك علطول.")
+                return say(B.OWNER, "الاسم اتاخد قبل التفعيل، طلبت من التاجر اسم تاني.")
             C.topup(no, rec["pack"], P, note="activated")
             rec["status"] = "approved"; rec["acct"] = no; store.put(f"pay/{P}.json", rec); SESS[cid] = no; set_role(cid, "m")
-            say(cid, f"✅ تم تفعيل حسابك كتاجر.\nرقم الحساب: {no}\nالرقم السري: {pin}\nاحفظهم دلوقتي، الرقم السري مش هيتعرض تاني. رصيدك: {C.balance(no)} نقطة.")
+            say(cid, f"✅ تم تفعيل حسابك كتاجر.\nاسم الحساب: {rec.get('name')}\nالرقم السري: {pin}\nاحفظهم دلوقتي، الرقم السري مش هيتعرض تاني. رصيدك: {C.balance(no)} نقطة.")
             B.menu(cid)
         elif kind == "recharge":
             C.topup(rec["acct"], rec["pack"], P)
@@ -237,9 +243,9 @@ def _del(msg):
 
 
 def on_login_no(cid, text):
-    no = re.sub(r"\D", "", text or "")
-    if not re.fullmatch(r"\d{4}", no): return say(cid, "رقم الحساب 4 أرقام. اكتبه تاني.")
-    B.state[cid] = {"await": f"cm:pin:{no}"}; say(cid, "اكتب الرقم السري (8 أرقام). هامسح رسالتك بعدها.")
+    name = (text or "").strip()[:40]
+    if not C.norm_name(name): return say(cid, "اكتب اسم الحساب (حروف وأرقام).")
+    B.state[cid] = {"await": f"cm:pin:{name}"}; say(cid, "اكتب الرقم السري (8 أرقام). هامسح رسالتك بعدها.")
 
 
 def on_login_pin(msg, cid, no):
@@ -250,7 +256,7 @@ def on_login_pin(msg, cid, no):
         if r[2]:
             try: say(r[2], "⚠️ حسابك اتفتح من تليجرام تاني واتسجل خروجك من هنا.")
             except Exception: pass
-            alert(f"حساب التاجر {r[1]} اتفتح من تليجرام جديد وتم نقل الجلسة.")
+            alert(f"حساب التاجر {no} اتفتح من تليجرام جديد وتم نقل الجلسة.")
         say(cid, f"✅ تم الدخول. رصيدك: {C.balance(r[1])} نقطة.")
         return resume_pending(cid)
     if r[0] == "locked":
@@ -258,12 +264,18 @@ def on_login_pin(msg, cid, no):
     if r[0] == "frozen":
         alert(f"حساب {no} متجمد ومحاولة دخول اتعملت."); return say(cid, "الحساب متجمد. كلّم المسؤول.")
     if r[0] == "slow": return merchant_entry(cid) or say(cid, "محاولات كتير. استنى شوية وجرّب تاني.")
-    a2 = C.get_account(no) if re.fullmatch(r"\d{4}", no or "") else None
+    a2 = C.resolve(no)
     if a2 and (a2.get("status") == "frozen" or a2.get("lock_until", 0) > time.time()):
         alert(f"حساب {no} اتقفل بعد محاولات دخول غلط" + (" وبقى متجمد." if a2.get("status") == "frozen" else "."))
         return say(cid, "الحساب اتقفل مؤقتًا بعد محاولات غلط.")
     B.state[cid] = {"await": "cm:no"}
-    B.ask(cid, "الرقم أو الرقم السري مش مظبوط. اكتب رقم الحساب (4 أرقام) تاني، أو اطلب حساب جديد.", [[("🆕 طلب حساب تاجر", "cm:req")]], push=False)
+    B.ask(cid, "الاسم أو الرقم السري مش مظبوط. اكتب اسم الحساب تاني، أو اطلب حساب جديد.", [[("🆕 طلب حساب تاجر", "cm:req")]], push=False)
+
+
+def name_error(why):
+    return {"length": "الاسم لازم يكون من 3 لـ 24 حرف. اكتب اسم تاني.", "chars": "الاسم حروف وأرقام ومسافة بس (من غير رموز). اكتب اسم تاني.",
+            "letters": "الاسم لازم يكون فيه حروف مش أرقام بس. اكتب اسم تاني.",
+            "taken": "الاسم ده أو اسم شبهه جدًا مستخدم. اختار اسم تاني مختلف."}.get(why, "اكتب اسم تاني.")
 
 
 def resume_pending(cid):
@@ -296,7 +308,7 @@ def show_balance(cid):
     kinds = {"topup": "شحن", "hold": "حجز", "settle": "تأكيد خصم", "release": "إلغاء حجز", "refund": "استرجاع", "adjust": "تعديل", "expiry": "انتهاء", "charge": "خصم"}
     for e in ents[-10:][::-1]:
         lines.append(f"• {kinds.get(e['type'], e['type'])} {e.get('amt', 0) or ''} — {time.strftime('%m-%d %H:%M', time.localtime(e['ts']))}")
-    B.ask(cid, "\n".join(lines), [[("➕ شحن رصيد", "cm:recharge")]])
+    B.ask(cid, "\n".join(lines), [[("➕ شحن رصيد", "cm:recharge")], [("🚪 تسجيل خروج", "cm:logout")]])
 
 
 def home(cid):
@@ -304,7 +316,7 @@ def home(cid):
     if role is None: return first_screen(cid)
     rows = [[("🔄 تغيير النوع (طالب/تاجر)", "cm:switch")]]
     if role == "m":
-        rows = [[("💰 رصيدي وعملياتي", "cm:bal"), ("➕ شحن رصيد", "cm:recharge")], [("🚪 خروج", "cm:logout")]] + rows if acct_of(cid) else [[("🔑 دخول بحسابي", "cm:login"), ("🆕 طلب حساب", "cm:req")]] + rows
+        rows = [[("💰 رصيدي وعملياتي", "cm:bal"), ("➕ شحن رصيد", "cm:recharge")], [("🚪 تسجيل خروج", "cm:logout")]] + rows if acct_of(cid) else [[("🔑 دخول بحسابي", "cm:login"), ("🆕 طلب حساب", "cm:req")]] + rows
     B.ask(cid, "حسابي والدفع:", rows)
 
 
@@ -317,17 +329,17 @@ def on_cb(cid, v):
     if k == "switch": store.put(f"roles/{cid}.json", {"role": None}); return first_screen(cid)
     if k == "go": return go(cid)
     if k == "no": PENDING.pop(cid, None); return B.menu(cid)
-    if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب رقم الحساب (4 أرقام).")
+    if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب اسم الحساب.")
     if k == "logout":
-        no = acct_of(cid)
-        if no:
-            a = C.get_account(no)
-            if a: a["tg"] = None; C._save_account(a)
-        SESS.pop(cid, None); say(cid, "تم الخروج."); return B.menu(cid)
+        try: C.unlink_tg(cid)
+        except Exception:
+            traceback.print_exc(); alert("فشل تسجيل خروج تاجر (خطأ تخزين)."); return say(cid, "مقدرتش أسجّل الخروج دلوقتي، جرّب تاني بعد شوية.")
+        SESS.pop(cid, None); PENDING.pop(cid, None); B.state.pop(cid, None)
+        store.put(f"roles/{cid}.json", {"role": None}); say(cid, "تم تسجيل الخروج."); return first_screen(cid)
     if k == "bal": return show_balance(cid)
     if k == "req": return packs_screen(cid, "rq")
     if k == "rq":
-        B.state[cid] = {"await": f"cm:name:{rest}"}; return say(cid, "اكتب اسمك (للحساب).")
+        B.state[cid] = {"await": f"cm:name:{rest}"}; return say(cid, "اختار اسم لحسابك (حروف وأرقام، عربي أو إنجليزي، من 3 لـ 24 حرف). هتدخل بيه كل مرة.")
     if k == "recharge":
         if not acct_of(cid): return merchant_entry(cid)
         return packs_screen(cid, "rc")
@@ -354,10 +366,17 @@ def handle_msg(msg, uid, text):
         if aw == "cm:no": on_login_no(cid, text); return True
         if aw.startswith("cm:pin:"): on_login_pin(msg, cid, aw.split(":", 2)[2]); return True
         if aw.startswith("cm:shot:"): on_shot(msg, cid, aw.split(":", 2)[2]); return True
+        if aw.startswith("cm:rename:"):
+            P = aw.split(":", 2)[2]; rec = store.get(f"pay/{P}.json", None); name = (text or "").strip()
+            if not isinstance(rec, dict) or rec.get("status") != "needs_name": B.state.pop(cid, None); return True
+            okn, why = C.check_name(name)
+            if not okn: say(cid, name_error(why)); return True
+            rec["name"] = name; rec["status"] = "review"; store.put(f"pay/{P}.json", rec); B.state.pop(cid, None)
+            say(cid, "تمام، بنفعّل الحساب."); owner_decide(B.OWNER, "ok", P); return True
         if aw.startswith("cm:name:"):
-            pack = aw.split(":", 2)[2]; name = (text or "").strip()[:40]
-            if not re.search(r"[A-Za-z\u0600-\u06FF]{2}", name) or re.fullmatch(r"[\d\s+\-_.]+", name) or len(name) < 2:
-                say(cid, "اكتب اسمك بالحروف (مثال: أحمد محمد)."); return True
+            pack = aw.split(":", 2)[2]; name = (text or "").strip()
+            okn, why = C.check_name(name)
+            if not okn: say(cid, name_error(why)); return True
             P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
             ask_shot(cid, {"id": P, "cid": cid, "kind": "merch", "pack": pack, "name": name, "egp": C.cfg()["packs"][pack]["egp"], "status": "await_shot", "ts": time.time()}); return True
     except Exception:
@@ -375,13 +394,21 @@ def owner_command(cid, text):
             if not rows: return say(cid, "مفيش حسابات تجار لسه.") or True
             say(cid, "\n".join(f"{r['no']} {r['name']} [{r['status']}] متاح {r['available']} محجوز {r['held']} طلبات مفتوحة {r['open_holds']}" + (" ⚠️ قديم" if r["stale"] else "") + (" ⚠️ اختلاف" if r["mismatch"] else "") for r in rows)); return True
         if cmd == "/topup" and len(p) >= 4:
-            e = C.topup(p[1], p[2].upper(), p[3]); say(cid, f"تم. رصيد {p[1]}: {C.balance(p[1])}"); return True
+            a = C.find(p[1])
+            if not a: return say(cid, "الحساب مش موجود.") or True
+            e = C.topup(a["no"], p[2].upper(), p[3]); say(cid, f"تم. رصيد {a['name']}: {C.balance(a['no'])}"); return True
         if cmd == "/refund" and len(p) >= 4:
-            e = C.refund(p[1], int(p[2]), p[3]); say(cid, f"تم. ترجّع للعميل {e.get('egp_back')} جنيه (بعد خصم {e.get('fee')}). رصيد {p[1]}: {C.balance(p[1])}"); return True
+            a = C.find(p[1])
+            if not a: return say(cid, "الحساب مش موجود.") or True
+            e = C.refund(a["no"], int(p[2]), p[3]); say(cid, f"تم. ترجّع للعميل {e.get('egp_back')} جنيه (بعد خصم {e.get('fee')}). رصيد {a['name']}: {C.balance(a['no'])}"); return True
         if cmd == "/resetpin" and len(p) >= 2:
-            pin = C.owner_reset_pin(p[1]); say(cid, f"الرقم السري الجديد لحساب {p[1]}: {pin}"); return True
+            a = C.find(p[1])
+            if not a: return say(cid, "الحساب مش موجود.") or True
+            pin = C.owner_reset_pin(a["no"]); say(cid, f"الرقم السري الجديد لحساب {a['name']}: {pin}"); return True
         if cmd in ("/freeze", "/unfreeze") and len(p) >= 2:
-            C.owner_set_status(p[1], "frozen" if cmd == "/freeze" else "active"); say(cid, "تم."); return True
+            a = C.find(p[1])
+            if not a: return say(cid, "الحساب مش موجود.") or True
+            C.owner_set_status(a["no"], "frozen" if cmd == "/freeze" else "active"); say(cid, "تم."); return True
         if cmd == "/pays":
             rows = [r for r in store.listdir("pay") if isinstance(r, dict) and r.get("status") == "review"]
             say(cid, "\n".join(f"#{r['id'][-9:]} {r['kind']} {r['egp']} جنيه" for r in rows) or "مفيش دفعات مستنية."); return True
