@@ -358,12 +358,37 @@ def statement(cid):
     except Exception:
         traceback.print_exc(); return say(cid, "مقدرتش أجيب الكشف دلوقتي، جرّب تاني بعد شوية.")
     B.ask(cid, txt, [[("➕ شحن رصيد", "cm:recharge")]] if role == "m" else [])
+def prices_text(cid):
+    """The user-facing price list. Students see EGP, merchants see points (the same tiers, from the live config)."""
+    role = get_role(cid); m = role == "m"; unit = "نقطة" if m else "جنيه"
+    P = C.cfg()["prices"]
+    def pr(svc, u): return C.points_for(svc, u, True) if m else C.student_price(svc, u)
+    def tiers(svc, word="صفحات"):
+        out = []; prev = 0
+        for mx, _p in P.get(svc, []):
+            lab = f"حتى {B._ar(mx)} {word}" if prev == 0 else f"من {B._ar(prev + 1)} إلى {B._ar(mx)} {word}"
+            out.append(f"   • {lab}: {B._ar(pr(svc, mx))} {unit}"); prev = mx
+        return out
+    L = ["💲 الأسعار", ""]
+    flat = lambda svc: f"{B._ar(pr(svc, 1))} {unit}"
+    if "research" in P: L += ["📄 بحث (على حسب عدد الصفحات)"] + tiers("research") + [""]
+    for svc, name in (("translate", "🌐 ترجمة"), ("summarize", "📝 تلخيص"), ("rewrite", "✍️ إعادة صياغة")):
+        if svc in P: L += [f"{name} (على حجم الملف: صفحات/شرائح/شيتات)"] + tiers(svc, "صفحات") + [""]
+    for svc, name in (("pptx", "📊 عرض تقديمي"), ("cv", "📄 سيرة ذاتية"), ("format", "📐 تنسيق"), ("cite", "📚 توثيق مراجع"), ("quiz", "❓ أسئلة استذكار")):
+        if svc in P: L.append(f"{name}: {flat(svc)}")
+    L += ["", "السعر بيظهر لك قبل ما الطلب يبدأ، وبتوافق عليه الأول."]
+    if m: L.append("الأسعار بالنقاط وبتتخصم من رصيدك.")
+    return "\n".join((B._RLM + l) if l else "" for l in L)
+def prices(cid):
+    if not active_for(cid): return B.ask(cid, "الخدمات كلها مجانية دلوقتي، مفيش أسعار.", [])
+    if get_role(cid) is None: return first_screen(cid)
+    B.ask(cid, prices_text(cid), [])
 def home(cid):
     role = get_role(cid)
     if role is None: return first_screen(cid)
     sw = [("🔄 تغيير النوع (طالب/تاجر)", "cm:switch")]
-    if role != "m": rows = [[("📄 كشف حساب", "cm:stmt")], sw]
-    elif acct_of(cid): rows = [[("💰 رصيدي وعملياتي", "cm:bal"), ("➕ شحن رصيد", "cm:recharge")], [("📄 كشف حساب", "cm:stmt"), ("🚪 تسجيل خروج", "cm:logout")], sw]
+    if role != "m": rows = [[("📄 كشف حساب", "cm:stmt"), ("💲 الأسعار", "cm:prices")], sw]
+    elif acct_of(cid): rows = [[("💰 رصيدي وعملياتي", "cm:bal"), ("➕ شحن رصيد", "cm:recharge")], [("📄 كشف حساب", "cm:stmt"), ("🚪 تسجيل خروج", "cm:logout")], [("💲 الأسعار", "cm:prices")], sw]
     else: rows = [[("🔑 دخول بحسابي", "cm:login"), ("🆕 طلب حساب", "cm:req")], sw]
     B.ask(cid, "حسابي والدفع:", rows)
 
@@ -386,6 +411,7 @@ def on_cb(cid, v):
         store.put(f"roles/{cid}.json", {"role": None}); say(cid, "تم تسجيل الخروج."); return first_screen(cid)
     if k == "bal": return show_balance(cid)
     if k == "stmt": return statement(cid)
+    if k == "prices": return prices(cid)
     if k == "req": return packs_screen(cid, "rq")
     if k == "rq":
         B.state[cid] = {"await": f"cm:name:{rest}"}; return say(cid, "اختار اسم لحسابك (حروف وأرقام، عربي أو إنجليزي، من 3 لـ 24 حرف). هتدخل بيه كل مرة.")
