@@ -99,7 +99,8 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     q = _para(d, meta["title"], tsize, True, WD_ALIGN_PARAGRAPH.CENTER, 1.3, False)
     for r in q.runs: _color(r, "1F4E79")
     for _ in range(4 if est_lines <= 1 else 2): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
-    for k, label in (("student", "Prepared by" if _EN[0] else "إعداد الطالب"), ("supervisor", "Supervised by" if _EN[0] else "إشراف")):
+    for k, label in (("student", "Prepared by" if _EN[0] else "إعداد الطالب"), ("section", "Section" if _EN[0] else "السكشن"),
+                     ("department", "Department" if _EN[0] else "القسم"), ("supervisor", "Supervised by" if _EN[0] else "إشراف")):
         if meta.get(k): _para(d, f"{label}: {meta[k]}", 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     if meta.get("year"): _para(d, str(meta["year"]), 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     # ---- body in a new section (no frame) ----
