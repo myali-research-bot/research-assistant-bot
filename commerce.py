@@ -125,8 +125,12 @@ def topup(acct, pack, ref, now=None, note=""):
     now = now or time.time()
     exp = now + p["days"] * 86400 if p.get("days") else None
     return append(acct, "topup", p["points"], key=f"topup-{ref}", now=now, pack=pack, exp=exp, egp=p["egp"], ref=ref, note=note)
+def _valid_amount(x):
+    """A real positive whole number of points/EGP. Rejects bool, NaN, inf, strings, None, fractions, zero, negatives and absurd sizes."""
+    return isinstance(x, int) and not isinstance(x, bool) and 0 < x <= 1_000_000
 def hold(acct, job_key, points, now=None):
     now = now or time.time()
+    if not _valid_amount(points): raise Refused("price")
     with LOCK:
         for e in entries(acct):
             if e["id"] == "e-" + _safe("hold-" + job_key): return e   # replay after restart: same hold
@@ -135,6 +139,12 @@ def hold(acct, job_key, points, now=None):
         return append(acct, "hold", points, key="hold-" + job_key, now=now, job=job_key)
 def settle(acct, job_key, now=None):
     h = "e-" + _safe("hold-" + job_key)
+    with LOCK:
+        ents = entries(acct)
+        if any(e["type"] == "settle" and e.get("hold") == h for e in ents): pass   # replay: append() returns the same entry
+        else:
+            if not any(e["id"] == h and e["type"] == "hold" for e in ents): raise Refused("nohold")      # nothing was held for this job
+            if any(e["type"] == "release" and e.get("hold") == h for e in ents): raise Refused("released")  # the hold was already given back
     return append(acct, "settle", 0, key="settle-" + job_key, now=now, hold=h)
 def release(acct, job_key, now=None, why=""):
     h = "e-" + _safe("hold-" + job_key)
@@ -146,6 +156,7 @@ def stale_holds(acct, now=None):
     return [h for h in compute(entries(acct), now)["open_holds"].values() if now - h["ts"] > cfg()["hold_max_age"]]
 def refund(acct, points, ref, now=None, note=""):
     """Manual owner refund: removes points; EGP returned = points*point_egp minus the fixed fee, recorded on the entry."""
+    if not _valid_amount(points): raise Refused("amount")
     egp = max(0, points * cfg()["point_egp"] - cfg()["refund_fee_egp"])
     if balance(acct, now) < points: raise Refused("insufficient")
     return append(acct, "refund", points, key=f"refund-{ref}", now=now, egp_back=egp, fee=cfg()["refund_fee_egp"], note=note)
