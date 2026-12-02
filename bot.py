@@ -934,7 +934,10 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         if not txt:
             failed.append(i); continue
         head = f"📝 الجزء {i} من {len(parts)}\n\n" if len(parts) > 1 else ""
-        note = "\n\n⚠️ فيه مقاطع في الجزء ده صوتها مش واضح أو التفريغ فيها مش مضمون، راجعها مع التسجيل الأصلي." if sc > 0 else ""
+        if sc > 0 and "translit" in fl: note = "\n\n⚠️ الجزء ده فيه كلمات إنجليزي ممكن تكون مكتوبة بحروف عربي أو مش مضبوطة، راجعها مع التسجيل الأصلي."
+        elif sc > 0: note = "\n\n⚠️ فيه مقاطع في الجزء ده صوتها مش واضح أو التفريغ فيها مش مضمون، راجعها مع التسجيل الأصلي."
+        elif fl.get("relatinized"): note = "\n\nℹ️ الكلمات الإنجليزي في الجزء ده اتكتبت بحروف لاتينية تلقائيًا من سياق الكلام، راجع المصطلحات المهمة مع التسجيل الأصلي."
+        else: note = ""
         for chunk in _split_msg(head + txt + note): send(cid, chunk)
         ctx = txt[-400:]
         done += 1
@@ -1187,10 +1190,37 @@ def busy(cid):
     if now - active[cid].get("busy_ts", 0) < 300: return
     active[cid]["busy_ts"] = now
     send(cid, "جارٍ تنفيذ طلبك الآن، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
+# Telegram "Menu" button: the bot's command list. Command names must be latin lowercase; the descriptions are Arabic.
+CMDS = [("menu", "القائمة الرئيسية", None), ("research", "اكتب بحث", "t:research"), ("master", "رسالة ماجستير", "t:master"), ("phd", "رسالة دكتوراه", "t:phd"),
+        ("translate", "ترجمة", "o:trans"), ("rewrite", "إعادة صياغة", "o:rewrite"), ("summary", "تلخيص", "o:sum"), ("grammar", "تدقيق لغوي", "o:grammar"),
+        ("convert", "تحويل ملف", "o:convert"), ("format", "تنسيق ملف", "o:format"), ("cite", "توثيق المراجع", "o:cite"), ("similarity", "فحص التشابه", "o:sim"),
+        ("slides", "عرض تقديمي", "o:pptx"), ("quiz", "أسئلة استذكار", "o:quiz"), ("cv", "عمل سيرة ذاتية", "o:cv"), ("transcribe", "تفريغ صوت أو صورة", "o:transcribe"),
+        ("history", "سجل أعمالي", "o:history"), ("help", "مساعدة", "m:help"), ("report", "الإبلاغ عن مشكلة", "m:report")]
+CMD_MAP = {c: d for c, _t, d in CMDS if d}
+MENU_BOTS = {"tagropa_2026_bot", "Office_Master_2026_bot"}      # owner approved the menu button for the real bot (51081587)
+def setup_menu():
+    """Register the command list and make the Menu button open it. Never raises; safe to repeat."""
+    try:
+        me = (tg("getMe") or {}).get("result") or {}
+        if not (me.get("username") in MENU_BOTS or os.environ.get("MENU_BUTTON") == "1"): return False
+        r1 = tg("setMyCommands", commands=json.dumps([{"command": c, "description": t} for c, t, _d in CMDS], ensure_ascii=False))
+        r2 = tg("setChatMenuButton", menu_button=json.dumps({"type": "commands"}))
+        print("menu setup", (r1 or {}).get("ok"), (r2 or {}).get("ok"), flush=True)
+        return bool((r1 or {}).get("ok") and (r2 or {}).get("ok"))
+    except Exception:
+        traceback.print_exc(); return False
+def run_command(cid, text):
+    """/translate etc. behave exactly like the matching button. Returns True when handled."""
+    m = re.match(r"/([A-Za-z_]+)(?:@\w+)?(?:\s|$)", text or "")
+    d = CMD_MAP.get(m.group(1).lower()) if m else None
+    if not d: return False
+    state.pop(cid, None)
+    on_callback({"id": None, "message": {"chat": {"id": cid}, "message_id": 0}, "data": d})
+    return True
 def on_callback(cq):
     cid = cq["message"]["chat"]["id"]; data = cq.get("data", "")
     _stats_touch(cid)
-    tg("answerCallbackQuery", callback_query_id=cq["id"])
+    if cq.get("id"): tg("answerCallbackQuery", callback_query_id=cq["id"])
     EDIT[cid] = cq["message"]["message_id"]
     k, _, v = data.partition(":")
     if k == "rp":
@@ -1388,6 +1418,7 @@ def handle(msg):
     if text.startswith("/stats"):
         if uid != OWNER: return menu(cid)   # owner-only
         return ask(cid, _stats_report(), [[("🐞 البلاغات", "rp:list")]], push=False)
+    if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")) and run_command(cid, text): return
     if text.startswith("/start") or text.startswith("/menu"):
         if text.startswith("/start"): send(cid, "أهلاً بك في مكتب الأستاذ 🎓\nمساعد للأبحاث والرسائل العلمية والترجمة والتلخيص والتوثيق وغيرها. اختار من القائمة تحت، ولو محتاج شرح لأي خدمة مع أمثلة اضغط «ℹ️ مساعدة».")
         menu(cid)
@@ -1792,6 +1823,7 @@ def main():
     try:   # build marker so a deploy can be verified from the store instead of guessed
         if store.ON: store.put("build.json", {"head": (HEAD0 or "")[:12], "ts": int(time.time())})
     except Exception: traceback.print_exc()
+    setup_menu()
     try:   # boot notice, throttled to once per 30 min via the store
         _noted = back_notice()
         _bt, _ = store._get("boot.txt") if store.ON else (None, None)
