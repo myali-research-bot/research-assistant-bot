@@ -10,6 +10,7 @@ class Fake:
         if s.fail_get: return default
         return json.loads(s.f[p]) if p in s.f else default
     def put(s, p, d): s.f[p] = json.dumps(d); return True
+    def delete(s, p): s.f.pop(p, None)
     def listdir(s, prefix): return [json.loads(v) for k, v in sorted(s.f.items()) if k.startswith(prefix + "/")]
 F = Fake(); C.S = F
 ok = 0
@@ -25,34 +26,36 @@ chk("merchant 40% off: 30 -> 18", C.points_for("research", 4, True) == 18)
 chk("student 30 -> 30", C.points_for("research", 4, False) == 30)
 chk("cv merchant 60 -> 36", C.points_for("cv", 1, True) == 36)
 # account + pin
-no, pin = C.create_account("Ahmed")
+NM = {}
+no, pin = C.create_account("Ahmed"); NM[no] = "Ahmed"
 chk("account no is 4 digits non sequential-looking", re.fullmatch(r"[1-9]\d{3}", no) is not None)
 chk("pin is 8 digits", re.fullmatch(r"\d{8}", pin) is not None)
 raw = F.f[f"accounts/{no}.json"]
 chk("pin never stored plain", pin not in raw)
-nos = {C.create_account("m%d" % i)[0] for i in range(40)}
+import hashlib
+nos = {C.create_account("shop" + hashlib.md5(str(i).encode()).hexdigest()[:9])[0] for i in range(40)}
 chk("40 more accounts all unique numbers", len(nos) == 40 and no not in nos)
-r = C.login(no, pin, 111, now=T0)
+r = C.login(NM[no], pin, 111, now=T0)
 chk("login ok links tg", r[0] == "ok" and C.get_account(no)["tg"] == 111 and r[2] is None)
-r = C.login(no, pin, 222, now=T0 + 10)
+r = C.login(NM[no], pin, 222, now=T0 + 10)
 chk("login from new tg moves account and reports old tg", r[0] == "ok" and r[2] == 111 and C.get_account(no)["tg"] == 222)
 chk("old tg no longer owns account", C.account_of_tg(111) is None and C.account_of_tg(222)["no"] == no)
 # lockout
 bad = "11112222" if pin != "11112222" else "33334444"
-for i in range(3): r = C.login(no, bad, 333 + i * 1000, now=T0 + 100 + i)
-chk("3 wrong = locked 15 min", C.login(no, pin, 9, now=T0 + 110)[0] == "locked")
+for i in range(3): r = C.login(NM[no], bad, 333 + i * 1000, now=T0 + 100 + i)
+chk("3 wrong = locked 15 min", C.login(NM[no], pin, 9, now=T0 + 110)[0] == "locked")
 chk("lock survives restart (persisted)", C.get_account(no)["lock_until"] > T0 + 110)
-chk("correct pin ok after lock expires", C.login(no, pin, 9, now=T0 + 100 + 2 + 901)[0] == "ok")
+chk("correct pin ok after lock expires", C.login(NM[no], pin, 9, now=T0 + 100 + 2 + 901)[0] == "ok")
 no2, pin2 = C.create_account("Sara")
 for i in range(10):
-    C.TGTRY.clear(); C.login(no2, "00001111", 5, now=T0 + 5000 + i * 5000)
+    C.TGTRY.clear(); C.login("Sara", "00001111", 5, now=T0 + 5000 + i * 5000)
 chk("10 wrong = frozen", C.get_account(no2)["status"] == "frozen")
-chk("frozen refuses even the right pin", C.login(no2, pin2, 5, now=T0 + 99999999)[0] == "frozen")
+chk("frozen refuses even the right pin", C.login("Sara", pin2, 5, now=T0 + 99999999)[0] == "frozen")
 newpin = C.owner_reset_pin(no2)
-chk("owner reset unfreezes with new pin", C.login(no2, newpin, 6, now=T0 + 99999999)[0] == "ok")
+chk("owner reset unfreezes with new pin", C.login("Sara", newpin, 6, now=T0 + 99999999)[0] == "ok")
 C.TGTRY.clear()
-for i in range(5): C.login("1234", "00000000", 77, now=T0 + i)
-chk("per-telegram rate limit", C.login("1234", "00000000", 77, now=T0 + 6)[0] == "slow")
+for i in range(5): C.login("نيك", "00000000", 77, now=T0 + i)
+chk("per-telegram rate limit", C.login("نيك", "00000000", 77, now=T0 + 6)[0] == "slow")
 chk("bad number gives generic bad", C.login("abcd", "00000000", 78, now=T0)[0] == "bad")
 chk("pin validator rejects trivial", not C.valid_pin("12345678") and not C.valid_pin("11111111") and not C.valid_pin("1234") and C.valid_pin("48201937"))
 # ledger
@@ -110,4 +113,34 @@ chk("stale hold can be released by the reaper", C.release(n4, "stuck", now=T0 + 
 F.fail_get = True
 chk("unreadable account is None (caller must refuse, not assume)", C.get_account(n4) is None)
 F.fail_get = False
+
+# ---- account names: unique, similar refused, Arabic allowed, name is the login
+chk("name valid english", C.check_name("Mohamed2026")[0])
+for bad,why in (("ab","length"),("a"*25,"length"),("ahmed!","chars"),("12345","letters"),("  ","length"),("a1","length")): chk(f"invalid name {bad!r} -> {why}", C.check_name(bad)==(False,why))
+chk("exact same name refused", C.check_name("Ahmed")==(False,"taken"))
+chk("case/space differences refused", C.check_name("  AHMED ")[1]=="taken" and C.check_name("a h m e d")[1]=="taken")
+chk("symbol differences refused", C.check_name("Ah.med")[1]=="taken" and C.check_name("ahmed_")[1]=="taken")
+C.create_account("سارة محمد")
+chk("arabic name allowed and stored", C.check_name("ورده")[0] and C.login("سارة محمد","00000000",1,now=T0)[0]=="bad")
+chk("arabic letter variants refused", C.check_name("ساره محمد")[1]=="taken" and C.check_name("سارة  مُحَمَّد")[1]=="taken")
+C.create_account("أحمد إبراهيم"); chk("أحمد vs احمد refused", C.check_name("احمد ابراهيم")[1]=="taken" and C.check_name("احمد ابراهيمى")[1]=="taken")
+C.create_account("مصطفى كمال"); chk("ى vs ي refused", C.check_name("مصطفي كمال")[1]=="taken")
+C.create_account("store٧٧٧"); chk("arabic-indic digits equal ascii", C.check_name("store777")[1]=="taken")
+chk("one letter apart refused (5+ chars)", C.check_name("Ahmedd")[1]=="taken")
+C.create_account("Zoe9"); chk("short names differ by one letter allowed", C.check_name("Zoa9")[0])
+chk("same name different trailing digits refused", C.check_name("Ahmed77")[1]=="taken" and C.check_name("Ahmed1")[1]=="taken")
+chk("clearly different name allowed", C.check_name("Karim Store")[0])
+try: C.create_account("ahmed"); chk("exact duplicate raises", False)
+except C.Refused as ex: chk("exact duplicate raises Refused", ex.why=="name_taken")
+try: C.create_account("x!"); chk("invalid raises", False)
+except C.Refused as ex: chk("invalid name raises Refused", ex.why.startswith("name_"))
+chk("login works with name in other case/spacing", C.login("  aHmEd ", "00000000", 4242, now=T0)[0]=="bad" and C.resolve("AHMED")["no"]==no)
+chk("account number alone does not log in", C.login(no, pin, 4243, now=T0+1)[0]=="bad")
+chk("owner commands resolve by number or name", C.find(no)["no"]==no and C.find("ahmed")["no"]==no and C.find("nobody") is None)
+chk("names persisted as files", any(k.startswith("names/") for k in F.f))
+F.fail_create = 2
+try: C.create_account("Rare Name Co")
+except Exception: pass
+F.fail_create = 0
+chk("failed account write gives the name back", C.check_name("Rare Name Co")[0])
 print("ALL", ok, "CHECKS PASS")
