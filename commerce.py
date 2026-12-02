@@ -1,6 +1,6 @@
 """Commercial layer: point ledger (append-only, idempotent, holds), merchant accounts (4-digit number + 8-digit PIN, hashed), price config.
 Pure logic over a store object S with create(path,data)->True|'exists'|False, get(path), put(path,data), listdir(prefix). Free, no external service."""
-import time, json, secrets, hashlib, hmac, os, re, threading
+import time, json, secrets, hashlib, hmac, os, re, threading, unicodedata
 import store as S
 LOCK = threading.RLock()
 class StoreError(Exception): pass
@@ -171,17 +171,77 @@ def gen_pin():
     while True:
         p = "".join(str(secrets.randbelow(10)) for _ in range(8))
         if valid_pin(p): return p
+# ---- account names: the login identifier. Unique after normalizing; similar names are refused.
+_AR = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه", "ؤ": "و", "ئ": "ي", "ء": "", "ـ": ""})
+_DIG = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+def norm_name(n):
+    """Case, spaces, symbols, Arabic letter variants (أإآ=ا، ى=ي، ة=ه، ؤ=و، ئ=ي), diacritics and Arabic-Indic digits are all ignored."""
+    n = unicodedata.normalize("NFKC", str(n or "")).translate(_DIG).translate(_AR).lower()
+    n = "".join(ch for ch in unicodedata.normalize("NFD", n) if not unicodedata.combining(ch))
+    return re.sub(r"[^0-9a-z\u0621-\u064A]", "", n)
+def valid_name(n):
+    """(ok, why). Letters (Arabic or English) and digits, with spaces . _ - allowed; 3 to 24 characters; at least 2 letters."""
+    n = (n or "").strip()
+    if not (3 <= len(n) <= 24): return False, "length"
+    if any(not (ch.isalnum() or ch in " ._-" or unicodedata.combining(ch)) for ch in n): return False, "chars"
+    if sum(1 for ch in n if ch.isalpha()) < 2 or len(norm_name(n)) < 3: return False, "letters"
+    return True, ""
+def _lev(a, b):
+    if len(a) < len(b): a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1): cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+def names_similar(a, b):
+    """a, b are normalized. Same, one letter apart (names of 5+ characters), or the same name with different trailing digits."""
+    if a == b: return True
+    if min(len(a), len(b)) >= 5 and _lev(a, b) <= 1: return True
+    ba, bb = a.rstrip("0123456789"), b.rstrip("0123456789")
+    return len(ba) >= 4 and ba == bb
+def _name_key(k): return hashlib.sha1(k.encode()).hexdigest()[:24]
+def check_name(name):
+    """(ok, why): why is length|chars|letters|taken. Registered, revoked and frozen accounts all count."""
+    ok, why = valid_name(name)
+    if not ok: return False, why
+    k = norm_name(name)
+    if S.get(f"names/{_name_key(k)}.json", None): return False, "taken"
+    for a in list(S.listdir("accounts")) + list(S.listdir("accounts_revoked")):
+        if isinstance(a, dict) and a.get("key") and names_similar(k, a["key"]): return False, "taken"
+    return True, ""
+def resolve(ident):
+    """The account record for a login name, or None. Only the name works as a login identifier."""
+    k = norm_name(ident)
+    if not k: return None
+    idx = S.get(f"names/{_name_key(k)}.json", None)
+    return get_account(str(idx.get("no"))) if isinstance(idx, dict) and idx.get("no") else None
+def find(ref):
+    """Owner commands: an internal account number or a name."""
+    ref = str(ref or "").strip()
+    a = get_account(ref) if re.fullmatch(r"\d{4}", ref) else None
+    return a or resolve(ref)
 def create_account(name, tg_id=None):
-    """Owner creates a merchant. Returns (account_no, pin): the PIN is shown once and only its hash is stored."""
+    """Owner approval creates a merchant under a chosen, unique name. Returns (account_id, pin): the id is internal (ledger key); the PIN is shown once and only its hash is stored."""
+    ok, why = check_name(name)
+    if not ok: raise Refused("name_" + why)
+    k = norm_name(name)
     with LOCK:
         taken = {a.get("no") for a in S.listdir("accounts")} | {a.get("no") for a in S.listdir("accounts_revoked")}
         for _ in range(200):
             no = str(1000 + secrets.randbelow(9000))
             if no not in taken: break
         else: raise Refused("no free number")
+        r = S.create(f"names/{_name_key(k)}.json", {"no": no, "name": name.strip()})
+        if r == "exists": raise Refused("name_taken")
+        if r is not True: raise StoreError("name reserve failed")
         pin = gen_pin(); salt = secrets.token_hex(16)
-        rec = {"no": no, "name": name, "salt": salt, "h": _hash(pin, salt), "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time()}
-        if S.create(f"accounts/{no}.json", rec) is not True: raise StoreError("account create failed")
+        rec = {"no": no, "name": name.strip(), "key": k, "salt": salt, "h": _hash(pin, salt), "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time()}
+        if S.create(f"accounts/{no}.json", rec) is not True:
+            try: S.delete(f"names/{_name_key(k)}.json")   # give the name back
+            except Exception: pass
+            raise StoreError("account create failed")
+        _detach_others(tg_id, no)
         return no, pin
 def get_account(no):
     a = S.get(f"accounts/{no}.json", None)
@@ -195,7 +255,7 @@ def login(no, pin, tg_id, now=None):
     w = TGTRY.setdefault(tg_id, []); w[:] = [t for t in w if now - t < c["tg_window"][1]]
     if len(w) >= c["tg_window"][0]: return ("slow",)
     w.append(now)
-    a = get_account(str(no)) if re.fullmatch(r"\d{4}", str(no or "")) else None
+    a = resolve(no)
     if not a:
         _hash("00000000", "00" * 16); return ("bad",)   # same cost as a real check
     with LOCK:
@@ -210,7 +270,7 @@ def login(no, pin, tg_id, now=None):
             elif a["fails"] >= c["t1"][0]: a["lock_until"] = now + c["t1"][1]
             _save_account(a); return ("bad",)
         old = a.get("tg"); a["tg"] = tg_id; a["fails"] = 0; a["lock_until"] = 0; a["last_login"] = now
-        _save_account(a); return ("ok", a["no"], old if old != tg_id else None)
+        _save_account(a); _detach_others(tg_id, a["no"]); return ("ok", a["no"], old if old != tg_id else None)
 def owner_reset_pin(no):
     with LOCK:
         a = get_account(no)
@@ -229,3 +289,18 @@ def account_of_tg(tg_id):
     for a in S.listdir("accounts"):
         if a.get("tg") == tg_id and a.get("status") == "active": return a
     return None
+
+def _detach_others(tg_id, keep_no):
+    """One chat holds one account at a time: any other account linked to this chat is detached."""
+    if tg_id is None: return
+    for o in S.listdir("accounts"):
+        if isinstance(o, dict) and o.get("tg") == tg_id and o.get("no") != keep_no:
+            o["tg"] = None; _save_account(o)
+def unlink_tg(tg_id):
+    """Logout: detach this Telegram chat from every account it holds. Returns how many were detached."""
+    n = 0
+    with LOCK:
+        for a in S.listdir("accounts"):
+            if isinstance(a, dict) and a.get("tg") == tg_id:
+                a["tg"] = None; _save_account(a); n += 1
+    return n
