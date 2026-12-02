@@ -24,6 +24,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libreoffice-writer poppler-utils fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri
       - run: pip install -r requirements.txt
+      - name: Local Bot API server (real bot)
+        env:
+          H: ${{ secrets.TG_API_HASH }}
+          T: ${{ secrets.TELEGRAM_TOKEN }}
+        run: |
+          mkdir -p /tmp/tgdata
+          docker run -d --name tgapi --network host -v /tmp/tgdata:/var/lib/telegram-bot-api -e TELEGRAM_API_ID=37990868 -e TELEGRAM_API_HASH="$H" -e TELEGRAM_LOCAL=1 aiogram/telegram-bot-api:latest
+          for i in $(seq 1 90); do curl -s -o /dev/null http://localhost:8081/ && break; sleep 1; done
+          code=$(curl -s -o /tmp/me.json -w '%{http_code}' "https://api.telegram.org/bot${T}/getMe")
+          u=$(jq -r '.result.username // empty' /tmp/me.json 2>/dev/null)
+          echo "cloud getMe http=$code username=${u:-none}"
+          if [ -n "$u" ]; then curl -s "https://api.telegram.org/bot${T}/logOut" | jq -c '{ok,description}'; sleep 3; fi
+          ok=0
+          for i in $(seq 1 24); do r=$(curl -s "http://localhost:8081/bot${T}/getMe"); lu=$(echo "$r" | jq -r '.result.username // empty'); echo "local getMe username=${lu:-none} desc=$(echo "$r" | jq -r '.description // empty')"; [ -n "$lu" ] && ok=1 && break; sleep 15; done
+          [ $ok = 1 ] || { echo "local server does not serve the bot"; exit 1; }
+          echo "LOCAL_ON=1" >> $GITHUB_ENV
       - name: Run bot
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
@@ -37,6 +53,8 @@ jobs:
           LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
         run: |
           export RUN_VER=$(cat RESTART_RUN 2>/dev/null || true)
+          if [ "$LOCAL_ON" = "1" ]; then export TG_BASE=http://localhost:8081 TG_LOCAL=1 TG_PATHMAP=/var/lib/telegram-bot-api=/tmp/tgdata; fi
+          if [ "$LOCAL_ON" = "1" ]; then (while true; do sudo chmod -R a+rX /tmp/tgdata 2>/dev/null; sleep 1; done) & fi
           end=$((SECONDS+21000))
           while [ $SECONDS -lt $end ]; do
             git pull -q origin main || true
