@@ -205,7 +205,7 @@ def menu(cid):
         [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
         [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
         [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل CV", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")],
-        [("🐞 الإبلاغ عن مشكلة", "m:report")]])
+        [("🐞 الإبلاغ عن مشكلة", "m:report")]] + ([[("📊 إحصائيات البوت", "m:stats")]] if cid == OWNER else []))
 active = {}
 QUEUE = {}
 QLOCK = threading.Lock()
@@ -234,6 +234,7 @@ def register_user(msg):
         nm = ((fr.get("first_name") or "") + (" " + fr["last_name"] if fr.get("last_name") else "")).strip()
         users[str(cid)] = {"name": nm, "username": fr.get("username") or "", "ts": time.time()}
         store.put("users.json", users)
+        _stats_touch(cid, new_user=True)
         if cid != OWNER:
             un = (" @" + users[str(cid)]["username"]) if users[str(cid)]["username"] else ""
             send(OWNER, f"👤 مستخدم جديد بدأ البوت: {nm or 'بدون اسم'}{un}\nإجمالي المستخدمين: {len(users)}")
@@ -254,6 +255,86 @@ def usage_ok(cid):
         store.put("usage.json", u)
         return True
     except Exception: return True
+
+
+STAT_FEATURES = {
+    "job": "🔬 بحث / رسالة",
+    "similarity": "🔍 فحص التشابه",
+    "translate": "🌐 الترجمة",
+    "rewrite": "✏️ إعادة الصياغة",
+    "format": "🧾 تنسيق ملف",
+    "transcribe": "🎙 تفريغ صوت/صورة",
+    "convert": "🔄 تحويل ملف",
+    "summarize": "📝 تلخيص",
+    "pptx": "📊 عرض تقديمي",
+    "quiz": "❓ أسئلة استذكار",
+    "cite": "📚 توثيق المراجع",
+    "grammar": "✅ تدقيق لغوي",
+    "cv_build": "📄 عمل CV",
+    "report": "🐞 الإبلاغ عن مشكلة",
+}
+_STATS_LOCK = threading.Lock(); _STATS = None; _STATS_FLUSH = [None]
+
+def _stats_day():
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7200))   # Egypt local day (UTC+2)
+
+def _stats():
+    global _STATS
+    if _STATS is None:
+        _STATS = {"features": {}, "day": _stats_day(), "new_today": 0, "active_today": set()}
+        if store.ON:
+            try:
+                s, _sh = store._get("stats.json")
+                if isinstance(s, dict):
+                    _STATS["features"] = {k: int(v) for k, v in (s.get("features") or {}).items()}
+                    if s.get("day") == _STATS["day"]:
+                        _STATS["new_today"] = int(s.get("new_today", 0))
+                        _STATS["active_today"] = set(str(c) for c in (s.get("active_today") or []))
+            except Exception: traceback.print_exc()
+    if _STATS["day"] != _stats_day():
+        _STATS["day"] = _stats_day(); _STATS["new_today"] = 0; _STATS["active_today"] = set()
+    return _STATS
+
+def _stats_flush():
+    time.sleep(5); _STATS_FLUSH[0] = None
+    if not store.ON: return
+    with _STATS_LOCK:
+        s = _STATS
+        data = {"features": dict(s["features"]), "day": s["day"], "new_today": s["new_today"],
+                "active_today": sorted(s["active_today"])} if s else None
+    if data: store.put("stats.json", data)
+
+def _stats_touch(cid=None, feature=None, new_user=False):
+    """Counters only: feature uses, active users, new users. No content, never raises."""
+    try:
+        with _STATS_LOCK:
+            s = _stats()
+            if feature: s["features"][feature] = s["features"].get(feature, 0) + 1
+            if new_user: s["new_today"] += 1
+            if cid is not None: s["active_today"].add(str(cid))
+        if store.ON and _STATS_FLUSH[0] is None:
+            _STATS_FLUSH[0] = threading.Thread(target=_stats_flush, daemon=True); _STATS_FLUSH[0].start()
+    except Exception: traceback.print_exc()
+
+def _stats_report():
+    with _STATS_LOCK:
+        s = _stats(); feats = dict(s["features"]); act = len(s["active_today"]); newt = s["new_today"]
+    total = 0
+    if store.ON:
+        try:
+            users, _s2 = store._get("users.json")
+            if isinstance(users, dict): total = len(users)
+        except Exception: pass
+    lines = ["📊 إحصائيات مكتب الأستاذ", "",
+             f"👥 إجمالي المستخدمين: {total}",
+             f"🆕 مستخدمون جدد اليوم: {newt}",
+             f"⚡ مستخدمون نشطون اليوم: {act}", "",
+             "عدد مرات استخدام كل خدمة (الأكثر أولاً):"]
+    order = sorted(feats.items(), key=lambda kv: (-kv[1], kv[0]))
+    if not order: lines.append("لا يوجد استخدام مسجل بعد.")
+    for i, (k, n) in enumerate(order, 1):
+        lines.append(f"{i}. {STAT_FEATURES.get(k, k)}: {n}")
+    return "\n".join(lines)
 
 
 def _oldest_head_heavy():
@@ -311,6 +392,7 @@ def start_or_queue(cid, fn_name, spec, label):
         if cap == "global":
             send(cid, "الخدمة وصلت لطاقتها النهارده. جرّب تاني بكرة إن شاء الله، وباقي الخدمات شغالة عادي.")
             return True
+    _stats_touch(cid, feature=fn_name)
     with QLOCK:
         heavy_free = fn_name not in HEAVY_FNS or (HEAVY_ACT[0] < HEAVY_MAX and _oldest_head_heavy() is None)
         if cid not in active and heavy_free:
@@ -757,6 +839,7 @@ def busy(cid):
     send(cid, "الشغل شغال دلوقتي، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
 def on_callback(cq):
     cid = cq["message"]["chat"]["id"]; data = cq.get("data", "")
+    _stats_touch(cid)
     tg("answerCallbackQuery", callback_query_id=cq["id"])
     EDIT[cid] = cq["message"]["message_id"]
     k, _, v = data.partition(":")
@@ -781,8 +864,12 @@ def on_callback(cq):
         return ask(cid, "📋 الطابور الحالي:\n" + "\n".join(f"{i + 1}. {it['label']}" for i, it in enumerate(q)), rows)
     if k == "m":
         if v == "report":
+            _stats_touch(cid, feature="report")
             state[cid] = {"await": "report", "job": {}}
             return send(cid, "🐞 اكتب المشكلة اللي واجهتك: إيه اللي كنت بتعمله وإيه اللي حصل غلط. هيوصل للمشرف وهبعتلك هنا أول ما تتصلح.")
+        if v == "stats":
+            if cid != OWNER: return menu(cid)
+            return send(cid, _stats_report())
         if v == "help": return help_menu(cid)
         if v in HELP_TEXT:
             send(cid, HELP_TEXT[v]); return ask(cid, "تحب تشوف حاجة تانية؟", HELP_ROWS)
@@ -895,6 +982,7 @@ def on_callback(cq):
 def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
     register_user(msg)
+    _stats_touch(cid)
     text = (msg.get("text") or msg.get("caption") or "").strip()
     if text.startswith("/health"):
         if uid != OWNER: return menu(cid)   # admin-only
@@ -906,6 +994,9 @@ def handle(msg):
             lines.append(f"{name}: {'✅' if c == 200 else '❌'} {c}")
         up = int((time.time() - START) / 60)
         return send(cid, "فحص الصحة:\n" + "\n".join(lines) + f"\nمدة تشغيل النسخة الحالية: {up} دقيقة")
+    if text.startswith("/stats"):
+        if uid != OWNER: return menu(cid)   # owner-only
+        return send(cid, _stats_report())
     if text.startswith("/start") or text.startswith("/menu"):
         if text.startswith("/start"): send(cid, "أهلاً بك في مكتب الأستاذ 🎓\nمساعد للأبحاث والرسائل العلمية والترجمة والتلخيص والتوثيق وغيرها. اختار من القائمة تحت، ولو محتاج شرح لأي خدمة مع أمثلة اضغط «ℹ️ مساعدة».")
         menu(cid)
