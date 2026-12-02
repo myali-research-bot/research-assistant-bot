@@ -5,3 +5,4 @@ pdfplumber
 Pillow
 lxml
 pymupdf
+imageio-ffmpeg
