@@ -1,4 +1,4 @@
-import sys, re, os, time, json, threading, traceback, requests, tempfile
+import sys, re, os, time, json, random, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, pipeline, store, tq
 import commerce_ui as CU
@@ -16,6 +16,7 @@ def tg(m, **k):
     except Exception: return {}
 def send(cid, text): EDIT.pop(cid, None); tg("sendMessage", chat_id=cid, text=text[:4000])
 class _DeliveryFailed(Exception): pass
+_HOUT = {}   # cid -> files delivered for the job in progress (Telegram file ids only; nothing is stored by us)
 def sendfile(cid, path, cap=""):
     """Send a document and CONFIRM Telegram accepted it. Retries transient errors; returns True/False; a permanent refusal tells the user honestly."""
     try: size = os.path.getsize(path)
@@ -31,7 +32,12 @@ def sendfile(cid, path, cap=""):
                 r = requests.post(f"{API}/sendDocument", data={"chat_id": cid, "caption": (cap or "")[:1000]}, files={"document": f}, timeout=180)
             try: j = r.json()
             except Exception: j = {}
-            if j.get("ok"): return True
+            if j.get("ok"):
+                try:
+                    d = (j.get("result") or {}).get("document") or {}
+                    if d.get("file_id"): _HOUT.setdefault(cid, []).append({"fid": d["file_id"], "name": d.get("file_name") or os.path.basename(path), "cap": (cap or "")[:200]})
+                except Exception: pass
+                return True
             last = str(j.get("description") or r.status_code)[:120]
             code = j.get("error_code") or r.status_code
             if code == 429: time.sleep(min(int((j.get("parameters") or {}).get("retry_after", 5)), 30) + 1); continue
@@ -519,86 +525,152 @@ def _stats_touch(cid=None, feature=None, new_user=False):
 
 _WD_AR = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
 
-def _stats_report():
+_MON_AR = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
+_RLM = "\u200f"
+STAT_FEATURES.setdefault("other", "أخرى")
+_STAT_SECS = [("users", "👥 المستخدمين"), ("svc", "🏆 الخدمات الأكثر استخدامًا"), ("week", "📅 آخر ٧ أيام"),
+              ("prob", "⚠️ المشاكل والأخطاء"), ("rate", "⭐ التقييمات والبلاغات")]
+
+def _ar(x):
+    """Arabic-Indic digits so numbers never flip inside right-to-left lines."""
+    return str(x).translate(str.maketrans("0123456789%", "٠١٢٣٤٥٦٧٨٩٪"))
+
+def _rtl(lines):
+    """Every line starts with a right-to-left mark; nothing mixes slash pairs with counts."""
+    return "\n".join((_RLM + l) if l else "" for l in lines)
+
+def _feat_name(k):
+    return STAT_FEATURES.get(k) or ("أخرى" if k in (None, "", "other") else str(k))
+
+def _clean_name(x):
+    nm = " ".join(str(x or "").split())
+    if len(nm) > 3 and all(len(w) == 1 for w in nm.split()): nm = nm.replace(" ", "")   # "a h m e d" -> "ahmed"
+    return nm
+
+def _stats_collect():
     with _STATS_LOCK:
         s = _stats()
         feats = dict(s["features"])
         days = {d: {"new": set(x["new"]), "active": set(x["active"]), "uses": x["uses"]} for d, x in s["days"].items()}
-    total = len(store.get("users.json") or {}) if store.ON else 0
+    users = (store.get("users.json") if store.ON else None) or {}
+    return feats, days, users if isinstance(users, dict) else {}
+
+def _stats_part(sec):
+    feats, days, users = _stats_collect()
     base = time.time() + 7200   # Egypt local
     today = _stats_day()
-    wk_new, wk_act = set(), set()
-    for i in range(7):
-        d = time.strftime("%Y-%m-%d", time.gmtime(base - i * 86400))
-        x = days.get(d)
-        if x: wk_new |= x["new"]; wk_act |= x["active"]
-    xt = days.get(today, {"new": set(), "active": set(), "uses": 0})
-    uses_all = sum(feats.values())
-    lines = ["📊 إحصائيات مكتب الأستاذ", "",
-             f"👥 إجمالي المستخدمين: {total}",
-             f"🆕 جدد — اليوم: {len(xt['new'])} · هذا الأسبوع: {len(wk_new)}",
-             f"⚡ نشطون — اليوم: {len(xt['active'])} · هذا الأسبوع: {len(wk_act)}", ""]
-    if uses_all:
-        lines.append(f"الخدمات الأكثر استخدامًا (إجمالي {uses_all} عملية):")
-        for i, (k, n) in enumerate(sorted(feats.items(), key=lambda kv: (-kv[1], kv[0])), 1):
-            lines.append(f"{i}. {STAT_FEATURES.get(k, k)}: {n} ({int(round(100.0 * n / uses_all))}%)")
-    else:
-        lines.append("الخدمات الأكثر استخدامًا: لم تُسجَّل عمليات بعد.")
-    lines.append("")
-    lines.append("آخر 7 أيام (نشط · عمليات):")
-    for i in range(6, -1, -1):
-        tm = time.gmtime(base - i * 86400)
-        d = time.strftime("%Y-%m-%d", tm)
-        x = days.get(d, {"active": set(), "uses": 0})
-        lines.append(f"{_WD_AR[tm.tm_wday]} {d[8:10]}/{d[5:7]}: {len(x['active'])} · {x['uses']}")
-    try:
-        d = _ratings()
-        tot = {str(i): sum(m.get(str(i), 0) for m in d["stars"].values()) for i in range(1, 6)}
-        n_all = sum(tot.values())
-        if n_all:
-            avg = sum(i * tot[str(i)] for i in range(1, 6)) / n_all
-            lines += ["", f"⭐ التقييمات: متوسط {avg:.1f} من 5 (إجمالي {n_all} تقييم)",
-                      "حسب النجوم: " + " · ".join(f"{i}⭐:{tot[str(i)]}" for i in range(5, 0, -1)), "حسب الخدمة:"]
-            def _avg(m):
-                n = sum(m.get(str(i), 0) for i in range(1, 6))
-                return (sum(i * m.get(str(i), 0) for i in range(1, 6)) / n, n) if n else (0, 0)
-            for k in sorted(d["stars"], key=lambda k: -sum(d["stars"][k].values())):
-                a, n = _avg(d["stars"][k])
-                lines.append(f"  • {STAT_FEATURES.get(k, k)}: {a:.1f}⭐ ({n} تقييم)")
-            probs = [e for e in d["entries"] if isinstance(e, dict) and e.get("type") == "problem" and e.get("text")]
-            inqs = [e for e in d["entries"] if isinstance(e, dict) and e.get("type") == "inquiry" and e.get("text")]
+    L = []
+    if sec == "users":
+        wk_new, wk_act = set(), set()
+        for i in range(7):
+            x = days.get(time.strftime("%Y-%m-%d", time.gmtime(base - i * 86400)))
+            if x: wk_new |= x["new"]; wk_act |= x["active"]
+        xt = days.get(today, {"new": set(), "active": set()})
+        L += ["👥 المستخدمين", "", f"إجمالي المستخدمين: {_ar(len(users))}", "",
+              f"جدد اليوم: {_ar(len(xt['new']))}", f"جدد هذا الأسبوع: {_ar(len(wk_new))}", "",
+              f"نشطون اليوم: {_ar(len(xt['active']))}", f"نشطون هذا الأسبوع: {_ar(len(wk_act))}", ""]
+        if users:
+            L.append("الأسماء:")
+            rows = sorted(users.items(), key=lambda kv: -(kv[1].get("ts") or 0) if isinstance(kv[1], dict) else 0)
+            for n, (cid, u) in enumerate(rows[:40], 1):
+                u = u if isinstance(u, dict) else {}
+                nm = _clean_name(u.get("name")) or "بدون اسم"
+                un = ("@" + u["username"]) if u.get("username") else "بدون معرّف"
+                L.append(f"{_ar(n)}. {nm} ({un})")
+            if len(rows) > 40: L.append(f"... و{_ar(len(rows) - 40)} آخرين")
+    elif sec == "svc":
+        tot = sum(feats.values())
+        L += ["🏆 الخدمات الأكثر استخدامًا", ""]
+        if tot:
+            L += [f"إجمالي العمليات: {_ar(tot)}", ""]
+            for i, (k, n) in enumerate(sorted(feats.items(), key=lambda kv: (-kv[1], kv[0])), 1):
+                L.append(f"{_ar(i)}. {_feat_name(k)}: {_ar(n)} ({_ar(int(round(100.0 * n / tot)))}٪)")
+        else:
+            L.append("لم تُسجَّل عمليات بعد.")
+    elif sec == "week":
+        L += ["📅 آخر ٧ أيام", "", "كل يوم: عدد النشطين ثم عدد العمليات", ""]
+        for i in range(6, -1, -1):
+            tm = time.gmtime(base - i * 86400)
+            x = days.get(time.strftime("%Y-%m-%d", tm), {"active": set(), "uses": 0})
+            L.append(f"{_WD_AR[tm.tm_wday]} {_ar(tm.tm_mday)} {_MON_AR[tm.tm_mon - 1]}: {_ar(len(x['active']))} نشطون، {_ar(x['uses'])} عمليات")
+    elif sec in ("prob", "rate"):
+        try: d = _ratings()
+        except Exception: d = {"stars": {}, "entries": []}
+        entries = [e for e in d["entries"] if isinstance(e, dict)]
+        if sec == "prob":
+            L += ["⚠️ المشاكل والأخطاء", ""]
+            probs = [e for e in entries if e.get("type") == "problem" and e.get("text")]
             if probs:
                 cnt = {}
                 for e in probs:
-                    w = " ".join(str(e["text"]).split())[:40].lower()
+                    w = " ".join(str(e["text"]).split())[:40]
                     cnt[w] = cnt.get(w, 0) + 1
-                top = sorted(cnt.items(), key=lambda kv: -kv[1])[:3]
-                lines.append("😞 أكتر حاجة ضايقت الناس: " + " · ".join(f"{w} ({n})" for w, n in top))
-                lines.append("المشاكل المسجلة (تقييم 1-3⭐):")
-                for e in probs[-3:]:
-                    lines.append(f"  • [{STAT_FEATURES.get(e.get('kind'), e.get('kind'))}] {str(e['text'])[:70]}")
-            if inqs:
-                lines.append("اقتراحات واستفسارات (تقييم 4⭐):")
-                for e in inqs[-3:]:
-                    lines.append(f"  • [{STAT_FEATURES.get(e.get('kind'), e.get('kind'))}] {str(e['text'])[:70]}")
-        reps = store.get("reports.json")
-        if isinstance(reps, dict) and reps:
-            def _day_of(ts):
-                return time.strftime("%Y-%m-%d", time.gmtime((ts or 0) + 7200)) if ts else ""
-            n_today = sum(1 for r in reps.values() if isinstance(r, dict) and _day_of(r.get("ts")) == today)
-            users = store.get("users.json") or {}
-            lines += ["", f"🐞 البلاغات: النهارده {n_today} · الإجمالي {len(reps)}"]
-            def _rid(x):
-                try: return int(x)
-                except Exception: return 0
-            for rid in sorted(reps, key=_rid)[-3:]:
-                r = reps[rid]
-                if not isinstance(r, dict): continue
-                u = users.get(str(r.get("cid"))) or {}
-                who = (u.get("name") or "").strip() or str(r.get("cid"))
-                lines.append(f"  • {who}: {str(r.get('text'))[:70]}")
-    except Exception: traceback.print_exc()
-    return "\n".join(lines)
+                L.append("أكثر ما ضايق الناس:")
+                for w, n in sorted(cnt.items(), key=lambda kv: -kv[1])[:3]: L.append(f"• {w} ({_ar(n)})")
+                L += ["", "آخر المشاكل المسجلة (تقييم من ١ إلى ٣ نجوم):"]
+                for e in probs[-5:]: L.append(f"• {_feat_name(e.get('kind'))}: {str(e['text'])[:70]}")
+            else:
+                L.append("لا توجد مشاكل مسجلة.")
+        else:
+            L += ["⭐ التقييمات والبلاغات", ""]
+            tot = {str(i): sum(m.get(str(i), 0) for m in d["stars"].values()) for i in range(1, 6)}
+            n_all = sum(tot.values())
+            if n_all:
+                avg = sum(i * tot[str(i)] for i in range(1, 6)) / n_all
+                L += [f"المتوسط: {_ar('%.1f' % avg)} من ٥", f"إجمالي التقييمات: {_ar(n_all)}", ""]
+                _SN = {5: "خمس نجوم", 4: "أربع نجوم", 3: "ثلاث نجوم", 2: "نجمتان", 1: "نجمة واحدة"}
+                for i in range(5, 0, -1): L.append(f"{_SN[i]}: {_ar(tot[str(i)])}")
+                L += ["", "حسب الخدمة:"]
+                for k in sorted(d["stars"], key=lambda k: -sum(d["stars"][k].values())):
+                    m = d["stars"][k]; n = sum(m.get(str(i), 0) for i in range(1, 6))
+                    if n: L.append(f"• {_feat_name(k)}: {_ar('%.1f' % (sum(i * m.get(str(i), 0) for i in range(1, 6)) / n))} ({_ar(n)} تقييم)")
+                inqs = [e for e in entries if e.get("type") == "inquiry" and e.get("text")]
+                if inqs:
+                    L += ["", "اقتراحات واستفسارات:"]
+                    for e in inqs[-3:]: L.append(f"• {_feat_name(e.get('kind'))}: {str(e['text'])[:70]}")
+            else:
+                L.append("لا توجد تقييمات بعد.")
+            reps = store.get("reports.json") if store.ON else None
+            L.append("")
+            if isinstance(reps, dict) and reps:
+                def _day_of(ts): return time.strftime("%Y-%m-%d", time.gmtime((ts or 0) + 7200)) if ts else ""
+                n_today = sum(1 for r in reps.values() if isinstance(r, dict) and _day_of(r.get("ts")) == today)
+                def _rid(x):
+                    try: return int(x)
+                    except Exception: return 0
+                L += [f"🐞 البلاغات: اليوم {_ar(n_today)}، الإجمالي {_ar(len(reps))}", "", "آخر البلاغات:"]
+                for rid in sorted(reps, key=_rid)[-3:]:
+                    r = reps[rid]
+                    if not isinstance(r, dict): continue
+                    u = users.get(str(r.get("cid"))) or {}
+                    L.append(f"• {_clean_name(u.get('name')) or 'مستخدم'}: {str(r.get('text'))[:70]}")
+            else:
+                L.append("🐞 لا توجد بلاغات.")
+    return _rtl(L)
+
+def _stats_home_text():
+    feats, days, users = _stats_collect()
+    base = time.time() + 7200
+    xt = days.get(_stats_day(), {"new": set(), "active": set(), "uses": 0})
+    wk = set()
+    for i in range(7):
+        x = days.get(time.strftime("%Y-%m-%d", time.gmtime(base - i * 86400)))
+        if x: wk |= x["active"]
+    return _rtl(["📊 إحصائيات مكتب الأستاذ", "", f"إجمالي المستخدمين: {_ar(len(users))}", f"نشطون اليوم: {_ar(len(xt['active']))}",
+                 f"نشطون هذا الأسبوع: {_ar(len(wk))}", f"إجمالي العمليات: {_ar(sum(feats.values()))}", "", "اختر القسم الذي تريد عرضه:"])
+
+def _stats_rows():
+    return [[(t, "st:" + k)] for k, t in _STAT_SECS] + [[("🐞 البلاغات", "rp:list")]]
+
+def stats_screen(cid, sec=""):
+    """Owner stats: a short summary with one button per section; each section is its own screen with back."""
+    if cid != OWNER: return menu(cid)
+    if sec in dict(_STAT_SECS):
+        return ask(cid, _stats_part(sec), [[("↩️ رجوع للإحصائيات", "st:home")]], push=False)
+    return ask(cid, _stats_home_text(), _stats_rows(), push=False)
+
+def _stats_report():
+    return _stats_home_text()
 
 
 def _oldest_head_heavy():
@@ -740,6 +812,7 @@ def status_text(a, t0, est):
     else: eta = "المتبقي: هتتحسب بدقة بعد أول أجزاء البحث"
     return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | {eta}"
 def run_job(cid, job, jid=None, cache0=None, resumed=0):
+    hist_begin(cid)
     jid = jid or f"{int(time.time())}-{cid}"
     try:
         pages = int(job["pages"]); est = 100 + pages * 18   # rough total seconds, refined as stages finish
@@ -792,6 +865,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         except Exception: traceback.print_exc()
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).\n" + integrity_note(res.get("integrity") or {}))
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
+        hist_commit(cid, job.get("type", "research"), res.get("title", ""))
         _record_job(cid, job, res["title"], res["pages"])
         CU.OUTCOME[cid] = True
         rate_ask(cid, "job")
@@ -808,6 +882,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
 
 def run_feature(cid, title, fn, kind=""):
     """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
+    hist_begin(cid)
     a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=10)
     t0 = time.time(); r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, 60)); mid = (r.get("result") or {}).get("message_id")
     def beat():
@@ -832,6 +907,7 @@ def run_feature(cid, title, fn, kind=""):
         if res.get("text"): send(cid, res["text"][:3900])
         if res.get("notes"): send(cid, "ملاحظات: " + str(res["notes"])[:900])
         res_out = res
+        hist_commit(cid, kind or "other", title, res.get("text") or "")
     except Exception as ex:
         traceback.print_exc(); a["stop"] = True
         if not isinstance(ex, _DeliveryFailed):   # a failed delivery was already explained by sendfile
@@ -881,9 +957,10 @@ def do_translate(cid, msg, text):
         if not out: raise llm.LLMError("empty translation")
         if len(out) > 3500:
             path = os.path.join(tempfile.mkdtemp(), "translation.docx"); text_docx(out, path)
-            sendfile(cid, path, "الترجمة")
+            hist_begin(cid); sendfile(cid, path, "الترجمة"); hist_commit(cid, "translate", "الترجمة")
         else:
             for chunk in _split_msg(out): send(cid, chunk)
+            hist_commit(cid, "translate", "الترجمة", out)
         rate_ask(cid, "translate")
     except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
     except Exception: traceback.print_exc(); send(cid, "حصل خطأ، جرّب تاني.")
@@ -1164,28 +1241,74 @@ def do_grammar(cid, msg, text):
     wd = tempfile.mkdtemp()
     run_feature(cid, "تدقيق لغوي", lambda prog: modD.run_grammar(t.strip(), "auto", wd, prog), "grammar")
 JOBS_PATH = os.path.join(tempfile.gettempdir(), "office_master_jobs.json")
+HIST_N = 10   # last jobs kept per user (Mohamed 51284232)
+HIST_TEXT_MAX = 3500
+_HLOCK = threading.Lock()
+_AR_MON = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
+_JOBSTORE_SYNCED = [False]
 def _jobstore():
     import modD_cite_history_grammar as modD
-    if not os.path.exists(JOBS_PATH) and store.ON:
+    if not _JOBSTORE_SYNCED[0] and store.ON:
         try:
-            t, _s = store._get("jobs.json")
-            if t: open(JOBS_PATH, "w", encoding="utf-8").write(t)
+            d = store.get("jobs.json")
+            if isinstance(d, dict) and isinstance(d.get("jobs"), list):
+                with open(JOBS_PATH, "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False)
+                _JOBSTORE_SYNCED[0] = True
         except Exception: pass
     return modD.JobStore(JOBS_PATH, str(OWNER))
 def _record_job(cid, job, title, pages):
+    """Research work log (jobs.json, kept for the stats seed). Stored as real JSON, not as a quoted string."""
     try:
         jid = _jobstore().add({"cid": str(cid), "kind": job.get("type", "research"), "title": title, "topic": job.get("topic", ""),
-                               "pages": pages, "ts": time.strftime("%Y-%m-%d %H:%M"), "id": f"{int(time.time())}-{os.getpid():x}"})
+                               "pages": pages, "ts": time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + 7200)), "id": f"{int(time.time())}-{os.getpid():x}"})
         if store.ON:
-            store.put("jobs.json", open(JOBS_PATH, encoding="utf-8").read())
+            store.put("jobs.json", json.load(open(JOBS_PATH, encoding="utf-8")))
         return jid
     except Exception: traceback.print_exc()
-def do_history(cid):
+
+def _hist_kind_label(kind):
+    if kind in ("research", "master", "phd"): return {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "🎓 رسالة دكتوراه"}[kind]
+    return STAT_FEATURES.get({"job": "job"}.get(kind, kind)) or "عمل"
+def _hist_date(ts):
+    tm = time.gmtime(ts + 7200)
+    return _ar(f"{tm.tm_mday} ") + _AR_MON[tm.tm_mon - 1] + _ar(f" {tm.tm_hour:02d}:{tm.tm_min:02d}")
+def hist_begin(cid): _HOUT.pop(cid, None)
+def hist_commit(cid, kind, title="", text=""):
+    """Remember a finished job for this user: type, date, the Telegram file ids that were delivered, and a short text result. Last HIST_N only."""
     try:
-        import modD_cite_history_grammar as modD
-        txt = modD.history_text(_jobstore(), 15, cid=cid)
-    except Exception: traceback.print_exc(); txt = ""
-    send(cid, txt or "لسه مفيش أعمال مسجلة.")
+        files = _HOUT.pop(cid, [])
+        text = (text or "").strip()[:HIST_TEXT_MAX]
+        if not files and not text: return False
+        if not store.ON: return False
+        with _HLOCK:
+            d = store.get(f"hist/{cid}.json")
+            items = d.get("items") if isinstance(d, dict) and isinstance(d.get("items"), list) else []
+            now = time.time()
+            items.append({"id": f"{int(now)}{random.randrange(100, 999)}", "kind": kind, "title": (title or "")[:80], "ts": now, "files": files[:6], "text": text})
+            items = items[-HIST_N:]
+            return bool(store.put(f"hist/{cid}.json", {"items": items}))
+    except Exception: traceback.print_exc(); return False
+def _hist_items(cid):
+    d = store.get(f"hist/{cid}.json") if store.ON else None
+    its = d.get("items") if isinstance(d, dict) else None
+    return [x for x in its if isinstance(x, dict) and x.get("id")] if isinstance(its, list) else []
+def do_history(cid):
+    items = _hist_items(cid)
+    if not items:
+        return ask(cid, "🗂 سجل أعمالي\n\nلسه مفيش أعمال محفوظة. أي عمل تخلّصه هيظهر هنا، وتقدر ترجع تاخد نتيجته تاني.", [[("🏠 القائمة", "m:menu")]], push=False)
+    rows = [[(f"{_hist_kind_label(x.get('kind'))} · {_hist_date(x.get('ts') or 0)}", "hs:" + str(x["id"]))] for x in reversed(items)]
+    ask(cid, f"🗂 سجل أعمالي (آخر {len(items)} من أصل {HIST_N} كحد أقصى)\n\nاضغط على أي عمل وهبعتلك نتيجته تاني.", rows, push=False)
+def hist_resend(cid, hid):
+    it = next((x for x in _hist_items(cid) if str(x["id"]) == str(hid)), None)
+    if not it: return send(cid, "العمل ده مش موجود في سجلك (ممكن يكون اتشال لأن السجل بيحتفظ بآخر ١٠ بس).")
+    send(cid, f"📂 {_hist_kind_label(it.get('kind'))} · {_hist_date(it.get('ts') or 0)}" + (f"\n«{it['title']}»" if it.get("title") else ""))
+    bad = 0
+    for f in it.get("files") or []:
+        r = tg("sendDocument", chat_id=cid, document=f["fid"], caption=f.get("cap", ""))
+        if not r.get("ok"): bad += 1
+    if it.get("text"): send(cid, it["text"])
+    if bad: send(cid, "⚠️ بعض الملفات مش متاحة دلوقتي من تيليجرام. اطلب العمل تاني من القائمة.")
+    ask(cid, "تحب تعمل حاجة تانية؟", [[("🗂 سجل أعمالي", "o:history")], [("🏠 القائمة", "m:menu")]], push=False)
 def step(cid):
     """Ask the next missing piece with buttons, or start the job."""
     st = state[cid]; job = st["job"]
@@ -1270,6 +1393,8 @@ def on_callback(cq):
     k, _, v = data.partition(":")
     if k == "cm": return CU.on_cb(cid, v)
     if k == "sec": return section_screen(cid, v)
+    if k == "hs": return hist_resend(cid, v)
+    if k == "st": return stats_screen(cid, "" if v == "home" else v)
     if k == "cmo": return CU.on_owner_cb(cid, v)
     if k == "rp":
         if cid != OWNER: return menu(cid)
@@ -1336,8 +1461,7 @@ def on_callback(cq):
             state[cid] = {"await": "report", "job": {}}
             return ask(cid, "🐞 اكتب المشكلة اللي واجهتك: إيه اللي كنت بتعمله وإيه اللي حصل غلط. هيوصل للمشرف وهبعتلك هنا أول ما تتصلح.", [])
         if v == "stats":
-            if cid != OWNER: return menu(cid)
-            return ask(cid, _stats_report(), [[("🐞 البلاغات", "rp:list")]], push=False)
+            return stats_screen(cid)
         if v == "help": return help_menu(cid)
         if v in HELP_TEXT:
             send(cid, HELP_TEXT[v]); return ask(cid, "تحب تشوف حاجة تانية؟", HELP_ROWS)
@@ -1465,7 +1589,7 @@ def handle(msg):
         return send(cid, "فحص الصحة:\n" + "\n".join(lines) + f"\nمدة تشغيل النسخة الحالية: {up} دقيقة")
     if text.startswith("/stats"):
         if uid != OWNER: return menu(cid)   # owner-only
-        return ask(cid, _stats_report(), [[("🐞 البلاغات", "rp:list")]], push=False)
+        return stats_screen(cid)
     if CU.handle_msg(msg, uid, text): return
     if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")) and run_command(cid, text): return
     if text.startswith("/start") or text.startswith("/menu"):
