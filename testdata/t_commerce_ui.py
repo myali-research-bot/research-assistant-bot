@@ -182,5 +182,29 @@ C.TGTRY.clear(); clear(); CU.on_login_no(OWN,NAME); CU.on_login_pin({"chat":{"id
 chk("logout then wrong PIN then free text: no session, no job menu", CU.acct_of(OWN) is None and not menu_shown(OWN))
 pin=C.owner_reset_pin(no); a=C.get_account(no); a["lock_until"]=0; a["fails"]=0; C._save_account(a); C.TGTRY.clear()
 clear(); CU.on_login_no(OWN,NAME); CU.on_login_pin({"chat":{"id":OWN},"message_id":9,"text":pin},OWN,NAME); chk("login again with name + PIN works", CU.acct_of(OWN)==no)
+# ---- instant owner notification at request time (item 2) and statement (item 3)
+S1=888; F.put(f"roles/{S1}.json",{"role":"m"}); CU.SESS[S1]=no
+a=C.get_account(no); C._detach_others(S1,no); a=C.get_account(no); a["tg"]=S1; a["status"]="active"; C._save_account(a); CU.SESS[S1]=no
+CU.active_for=lambda cid: True
+clear(); cb(S1,"cm:recharge"); cb(S1,"cm:rc:B"); PN=bot.state[S1]["await"].split(":",2)[2]
+ownerm=[k for m,k in OUT if m in("sendMessage","editMessageText") and str(k.get("chat_id"))==str(OWN)]
+chk("owner is told at once about the top-up request, before any screenshot", any("طلب دفع جديد" in k.get("text","") and "منتظر صورة" in k["text"] for k in ownerm))
+chk("that first notice carries approve and reject buttons", f"cmo:ok:{PN}" in btns(OWN) and f"cmo:no:{PN}" in btns(OWN))
+bal0=C.balance(no); clear(); cb(OWN,f"cmo:ok:{PN}"); chk("owner approves from the first notice: credited once", C.balance(no)>bal0 and F.get(f"pay/{PN}.json")["status"]=="approved")
+chk("the user's screenshot wait is cleared on approval", (bot.state.get(S1) or {}).get("await")!=f"cm:shot:{PN}")
+b1=C.balance(no); cb(OWN,f"cmo:ok:{PN}"); chk("second click on the same notice does not credit again", C.balance(no)==b1)
+cb(S1,"cm:rc:B"); PQ=bot.state[S1]["await"].split(":",2)[2]; clear(); cb(OWN,f"cmo:no:{PQ}"); chk("owner rejects from the first notice: user told, nothing credited", F.get(f"pay/{PQ}.json")["status"]=="rejected" and C.balance(no)==b1 and any("مااتأكدش" in t for t in texts(S1)))
+clear(); CU.on_shot({"chat":{"id":S1},"message_id":5,"photo":[{"file_id":"zz"}]},S1,PN); chk("late screenshot after approval is refused politely, owner not re-asked", any("خلص" in t for t in texts(S1)) and not any(m=="copyMessage" for m,k in OUT))
+clear(); cb(S1,"cm:stmt"); t=last(S1)
+chk("statement: shows balance, totals and operations in Arabic digits", "الرصيد المتاح" in t and "إجمالي الشحن" in t and "إجمالي المصروف" in t and "شحن" in t, t)
+chk("statement: no Latin digits and no raw timestamps", not re.search(r"[0-9]", t), t)
+chk("statement: lines start with RLM", all(l.startswith("\u200f") for l in t.split("\n") if l))
+chk("statement has recharge button for merchants", "cm:recharge" in btns(S1))
+print(t)
+# a student (no merchant account) gets a statement too, empty at first
+F.put(f"roles/{S1}.json",{"role":"s"}); clear(); cb(S1,"cm:stmt"); t=last(S1); chk("student statement works (no operations yet)", "الرصيد المتاح" in t and "مفيش عمليات" in t, t)
+clear(); cb(S1,"cm:home"); chk("student home has a statement button", "cm:stmt" in btns(S1))
+F.put(f"roles/{S1}.json",{"role":"m"}); clear(); cb(S1,"cm:home"); chk("merchant home has a statement button", "cm:stmt" in btns(S1))
+clear(); cb(S1,"cm:bal"); chk("balance screen has a statement button", "cm:stmt" in btns(S1))
 CU.active_for=orig_active
 print("ALL",n,"PASS")
