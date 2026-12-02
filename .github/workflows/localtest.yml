@@ -57,10 +57,12 @@ jobs:
           TG_LOCAL: "1"
           TG_PATHMAP: /var/lib/telegram-bot-api=/tmp/tgdata
           TG_MAX_MB: "200"
+          NO_SELF_UPDATE: "1"
         run: |
           (while true; do sudo chmod -R a+rX /tmp/tgdata 2>/dev/null; sleep 1; done) &
           CH=$!
-          timeout 3300 python -u bot.py || true
+          end=$((SECONDS+3300))
+          while [ $SECONDS -lt $end ]; do timeout $((end-SECONDS)) python -u bot.py || true; sleep 2; done
           kill $CH 2>/dev/null || true
       - name: Server log tail
         if: always()
