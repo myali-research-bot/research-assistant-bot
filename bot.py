@@ -82,7 +82,7 @@ def logo_for(uni):
                 except Exception: return None
             return None
 OTHER = {"trans": ("🌐 ترجمة", "ترجمة"), "rewrite": ("✍️ إعادة صياغة", "إعادة صياغة"), "format": ("🧾 تنسيق ملف", "تنسيق"), "transcribe": ("🎙 تفريغ صوت أو صورة", "تفريغ"), "sim": ("🔍 فحص التشابه", "فحص التشابه")}
-TL_LANGS = {"en": "English", "ar": "عربي", "fr": "Français", "de": "Deutsch", "es": "Español", "tr": "Türkçe"}
+TL_LANGS = {"en": "English", "ar": "عربي", "fr": "Français", "de": "Deutsch", "es": "Español", "tr": "Türkçe", "it": "Italiano"}
 RW_MODES = [("paraphrase", "🔄 صياغة مختلفة"), ("formal", "🎓 رسمي أكاديمي"), ("simplify", "💡 تبسيط"), ("shorten", "✂️ اختصار"), ("expand", "➕ توسيع")]
 RW_LABELS = dict(RW_MODES)
 PREFS = {}
@@ -727,6 +727,8 @@ def _pump_queue(cid):
     _start_item(cid, item)
 def start_or_queue(cid, fn_name, spec, label):
     """Run the request now if the chat is idle; otherwise enqueue it (persisted) with a position notice and a cancel button."""
+    if fn_name == "translate" and _is_file_translate(spec.get("msg")) and "_units" not in spec and not (spec.get("text") or "").strip():
+        if not _prep_translate(cid, spec): return True
     if CU.gate(cid, fn_name, spec, label): return True   # owner-test mode: price screen / payment first
     _stats_touch(cid, feature=fn_name)
     with QLOCK:
@@ -947,8 +949,41 @@ def _transcript_of(msg, text):
             return (j.get("text") or j.get("topic") or "").strip()
         except Exception: return ""
     return (text or "").strip()
+FT_MAX_BYTES = 15 * 1048576
+def _is_file_translate(msg):
+    d = (msg or {}).get("document")
+    return bool(d) and not str(d.get("mime_type", "")).startswith("audio/") and not (d.get("file_name") or "").lower().endswith(AUDIO_EXT)
+def _prep_translate(cid, spec):
+    """Download the file once and count its real pages/slides/sheets so the price is true. False = request refused (a message was sent)."""
+    msg = spec.get("msg") or {}; d = msg.get("document") or {}
+    if (d.get("file_size") or 0) > FT_MAX_BYTES:
+        send(cid, "الملف كبير (أكتر من 15 ميجا). ابعته مضغوط أصغر أو على أجزاء."); return False
+    try: path, _m = get_file(msg)
+    except Exception: path = None
+    if not path: send(cid, "مقدرتش أنزّل الملف. ابعته تاني."); return False
+    import filetr
+    kind, n = filetr.count_units(path)
+    if kind == "other": send(cid, "نوع الملف ده مش مدعوم للترجمة. المدعوم: Word, PowerPoint, Excel, PDF, نصوص، وصور."); return False
+    spec["_units"] = n; spec["_kind"] = kind; spec["_unit"] = {"pptx": "شرائح", "xlsx": "شيتات"}.get(kind, "صفحات")
+    return True
+def _ft_convert(direction, path, wd, prog=lambda m: None):
+    return _convert_hard(direction, path, wd, prog)
+def do_translate_file(cid, msg, lang):
+    import filetr
+    path, mime = get_file(msg)
+    if not path: return send(cid, "مقدرتش أنزّل الملف. ابعته تاني.")
+    def ask_(prompt, jm=False): return llm.ask(prompt, json_mode=jm, temperature=0.2)
+    def ocr_(p): return llm.ask("استخرج كل النص الموجود في الصورة كما هو بدون أي تعليق.", media=("image/jpeg" if not p.lower().endswith(".png") else "image/png", open(p, "rb").read()))
+    wd = tempfile.mkdtemp()
+    def job(prog):
+        r = filetr.translate_file(path, lang, ask_, wd, prog, convert=_ft_convert, ocr=ocr_)
+        if not r.get("files"):   # nothing delivered: never counts as a finished (charged) job
+            send(cid, (r.get("text") or "مقدرتش أترجم الملف ده.") + "\nمحدش اتخصم منك."); raise _DeliveryFailed()
+        return r
+    run_feature(cid, f"ترجمة الملف إلى {lang}", job, "translate")
 def do_translate(cid, msg, text):
     lang = pref_get(cid, "trans_lang", "English")
+    if _is_file_translate(msg) and not (text or "").strip(): return do_translate_file(cid, msg, lang)
     src = _transcript_of(msg, text)
     if not src: return send(cid, "ابعتلي النص اللي عايز تترجمه (أو صوت أو صورة).")
     active[cid] = {"last": "بترجم"}
@@ -1489,7 +1524,7 @@ def on_callback(cq):
         return menu(cid)
     if k == "tl":
         if v == "change":
-            rows = [[("🇬🇧 English", "tl:en"), ("🇪🇬 عربي", "tl:ar")], [("🇫🇷 Français", "tl:fr"), ("🇩🇪 Deutsch", "tl:de")], [("🇪🇸 Español", "tl:es"), ("🇹🇷 Türkçe", "tl:tr")]]
+            rows = [[("🇬🇧 English", "tl:en"), ("🇪🇬 عربي", "tl:ar")], [("🇫🇷 Français", "tl:fr"), ("🇩🇪 Deutsch", "tl:de")], [("🇪🇸 Español", "tl:es"), ("🇹🇷 Türkçe", "tl:tr")], [("🇮🇹 Italiano", "tl:it")]]
             return ask(cid, "ترجم إلى أي لغة؟", rows)
         pref_set(cid, "trans_lang", TL_LANGS.get(v, v))
         state[cid] = {"await": "other:trans", "job": {}}
@@ -1561,7 +1596,7 @@ def on_callback(cq):
         if v == "trans":
             lang = pref_get(cid, "trans_lang")
             if not lang:
-                rows = [[("🇬🇧 English", "tl:en"), ("🇪🇬 عربي", "tl:ar")], [("🇫🇷 Français", "tl:fr"), ("🇩🇪 Deutsch", "tl:de")], [("🇪🇸 Español", "tl:es"), ("🇹🇷 Türkçe", "tl:tr")]]
+                rows = [[("🇬🇧 English", "tl:en"), ("🇪🇬 عربي", "tl:ar")], [("🇫🇷 Français", "tl:fr"), ("🇩🇪 Deutsch", "tl:de")], [("🇪🇸 Español", "tl:es"), ("🇹🇷 Türkçe", "tl:tr")], [("🇮🇹 Italiano", "tl:it")]]
                 return ask(cid, "ترجم إلى أي لغة؟ (هتتحفظ ومش هسألك تاني)", rows)
             state[cid] = {"await": "other:trans", "job": {}}
             return ask(cid, f"🌐 الترجمة إلى {lang}. ابعت النص أو الصوت أو الصورة.", [[("🔁 تغيير اللغة", "tl:change")]])
