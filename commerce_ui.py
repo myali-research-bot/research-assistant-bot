@@ -20,6 +20,39 @@ def init(bot):
     B = bot
 
 
+import promo as PR
+def _pr():
+    PR.init(store, C); return PR
+def wallet_of(chat):
+    """The wallet a chat pays/receives with right now: its merchant account when logged in, its student wallet when student, else None."""
+    r = get_role(chat)
+    if r == "m": return acct_of(chat)
+    if r == "s": return f"s{chat}"
+    return None
+def promo_paid(cid):
+    try:
+        for chat, txt in _pr().on_paid(cid, wallet_of): say(chat, txt)
+    except Exception: traceback.print_exc()
+def redeem_code(cid, text):
+    w = wallet_of(cid)
+    if get_role(cid) is None: return first_screen(cid)
+    if not w: return merchant_entry(cid)
+    ok, msg = _pr().redeem(w, text); say(cid, msg)
+    if ok: B.state.pop(cid, None)
+def invite(cid):
+    if get_role(cid) is None: return first_screen(cid)
+    me = getattr(B, "BOT_USER", None)
+    if not me:
+        try: me = ((B.tg("getMe") or {}).get("result") or {}).get("username")
+        except Exception: me = None
+        B.BOT_USER = me
+    c = _pr().cfg()
+    link = f"https://t.me/{me}?start=ref_{cid}" if me else None
+    if not link: return say(cid, "الرابط مش جاهز دلوقتي، جرّب بعد شوية.")
+    txt = f"🎁 ادعُ صديق\nابعت له الرابط ده:\n{link}\n\nلما صديقك يدخل بالرابط ويدفع أول مرة (واتأكد الدفع)، " + (f"هو ياخد {c['invitee']} رصيد وانت تاخد {c['referrer']} رصيد." if c['invitee'] else f"انت تاخد {c['referrer']} رصيد.")
+    say(cid, txt)
+
+
 def active_for(cid):
     try:
         if not store.ON: return False
@@ -220,7 +253,7 @@ def owner_decide(cq_cid, act, P):
             C.append(f"s{cid}", "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
             rec["status"] = "approved"; store.put(f"pay/{P}.json", rec)
             say(cid, "✅ التحويل اتأكد. بدأت شغلك.")
-            _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", f"s{cid}", rec["egp"], f"j{P}"])
+            _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", f"s{cid}", rec["egp"], f"j{P}"]); promo_paid(cid)
         elif kind == "merch":
             try: no, pin = C.create_account(rec.get("name") or "", tg_id=cid)
             except C.Refused as ex:
@@ -232,11 +265,11 @@ def owner_decide(cq_cid, act, P):
             C.topup(no, rec["pack"], P, note="activated")
             rec["status"] = "approved"; rec["acct"] = no; store.put(f"pay/{P}.json", rec); SESS[cid] = no; set_role(cid, "m")
             say(cid, f"✅ تم تفعيل حسابك كتاجر.\nاسم الحساب: {rec.get('name')}\nالرقم السري: {pin}\nاحفظهم دلوقتي، الرقم السري مش هيتعرض تاني. رصيدك: {C.balance(no)} نقطة.")
-            B.menu(cid)
+            B.menu(cid); promo_paid(cid)
         elif kind == "recharge":
             C.topup(rec["acct"], rec["pack"], P)
             rec["status"] = "approved"; store.put(f"pay/{P}.json", rec)
-            say(cid, f"✅ تم الشحن. رصيدك دلوقتي: {C.balance(rec['acct'])} نقطة.")
+            say(cid, f"✅ تم الشحن. رصيدك دلوقتي: {C.balance(rec['acct'])} نقطة."); promo_paid(cid)
         say(B.OWNER, "اتوافق عليه ✅")
     except Exception as ex:
         traceback.print_exc(); alert(f"فشل تنفيذ موافقة الدفع #{P[-9:]} ({type(ex).__name__}). مفيش خصم ولا شغل بدأ، جرّب الموافقة تاني بعد شوية.")
@@ -387,8 +420,8 @@ def home(cid):
     role = get_role(cid)
     if role is None: return first_screen(cid)
     sw = [("🔄 تغيير النوع (طالب/تاجر)", "cm:switch")]
-    if role != "m": rows = [[("📄 كشف حساب", "cm:stmt"), ("💲 الأسعار", "cm:prices")], sw]
-    elif acct_of(cid): rows = [[("💰 رصيدي وعملياتي", "cm:bal"), ("➕ شحن رصيد", "cm:recharge")], [("📄 كشف حساب", "cm:stmt"), ("🚪 تسجيل خروج", "cm:logout")], [("💲 الأسعار", "cm:prices")], sw]
+    if role != "m": rows = [[("📄 كشف حساب", "cm:stmt"), ("💲 الأسعار", "cm:prices")], [("🎟 عندي كود", "cm:code"), ("🎁 ادعُ صديق", "cm:invite")], sw]
+    elif acct_of(cid): rows = [[("💰 رصيدي وعملياتي", "cm:bal"), ("➕ شحن رصيد", "cm:recharge")], [("📄 كشف حساب", "cm:stmt"), ("🚪 تسجيل خروج", "cm:logout")], [("💲 الأسعار", "cm:prices"), ("🎟 عندي كود", "cm:code")], [("🎁 ادعُ صديق", "cm:invite")], sw]
     else: rows = [[("🔑 دخول بحسابي", "cm:login"), ("🆕 طلب حساب", "cm:req")], sw]
     B.ask(cid, "حسابي والدفع:", rows)
 
@@ -412,6 +445,10 @@ def on_cb(cid, v):
     if k == "bal": return show_balance(cid)
     if k == "stmt": return statement(cid)
     if k == "prices": return prices(cid)
+    if k == "invite": return invite(cid)
+    if k == "code":
+        if get_role(cid) is None: return first_screen(cid)
+        B.state[cid] = {"await": "cm:code"}; return say(cid, "اكتب الكود (حروف إنجليزي وأرقام).")
     if k == "req": return packs_screen(cid, "rq")
     if k == "rq":
         B.state[cid] = {"await": f"cm:name:{rest}"}; return say(cid, "اختار اسم لحسابك (حروف وأرقام، عربي أو إنجليزي، من 3 لـ 24 حرف). هتدخل بيه كل مرة.")
@@ -438,6 +475,7 @@ def handle_msg(msg, uid, text):
         if uid == B.OWNER and text.startswith("/") and owner_command(cid, text): return True
         st = B.state.get(cid); aw = (st or {}).get("await") or ""
         if not aw.startswith("cm:") or text.startswith(("/start", "/menu")): return False
+        if aw == "cm:code": redeem_code(cid, text); return True
         if aw == "cm:no": on_login_no(cid, text); return True
         if aw.startswith("cm:pin:"): on_login_pin(msg, cid, aw.split(":", 2)[2]); return True
         if aw.startswith("cm:shot:"): on_shot(msg, cid, aw.split(":", 2)[2]); return True
@@ -464,6 +502,12 @@ def owner_command(cid, text):
     p = text.split()
     cmd = p[0].lower().split("@")[0]
     try:
+        if cmd == "/newcode":
+            try: v = int(p[2]); mx = int(p[3]) if len(p) > 3 else None; dy = int(p[4]) if len(p) > 4 else None
+            except Exception: return say(cid, "الصيغة: /newcode الكود القيمة [عدد_الاستخدامات] [أيام_الصلاحية]") or True
+            say(cid, _pr().create_code(p[1], v, mx, dy)[1]); return True
+        if cmd == "/delcode" and len(p) >= 2: say(cid, _pr().disable_code(p[1])[1]); return True
+        if cmd == "/codes": say(cid, _pr().list_codes() + "\n\nدعوة صديق: " + json.dumps(_pr().cfg(), ensure_ascii=False)); return True
         if cmd == "/acct":
             rows = C.reconcile()
             if not rows: return say(cid, "مفيش حسابات تجار لسه.") or True
