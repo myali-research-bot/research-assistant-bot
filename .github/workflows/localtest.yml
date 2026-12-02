@@ -33,10 +33,10 @@ jobs:
         run: |
           mkdir -p /tmp/tgdata
           t0=$SECONDS
-          docker run -d --name tgapi --network host --user "$(id -u):$(id -g)" -v /tmp/tgdata:/var/lib/telegram-bot-api -e TELEGRAM_API_ID=37990868 -e TELEGRAM_API_HASH="$H" -e TELEGRAM_LOCAL=1 -e TELEGRAM_VERBOSITY=2 aiogram/telegram-bot-api:latest
-          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:8081/ && break; sleep 1; done
+          docker run -d --name tgapi --network host -v /tmp/tgdata:/var/lib/telegram-bot-api -e TELEGRAM_API_ID=37990868 -e TELEGRAM_API_HASH="$H" -e TELEGRAM_LOCAL=1 -e TELEGRAM_VERBOSITY=2 aiogram/telegram-bot-api:latest
+          for i in $(seq 1 90); do curl -s -o /dev/null http://localhost:8081/ && break; sleep 1; done
           echo "docker pull+start seconds: $((SECONDS-t0))"
-          docker ps --format '{{.Names}} {{.Status}}'
+          docker ps -a --format '{{.Names}} {{.Status}}'
           docker logs tgapi 2>&1 | tail -5
       - name: Log the test bot out of the public server and check it on the local one
         env:
@@ -56,7 +56,10 @@ jobs:
           TG_PATHMAP: /var/lib/telegram-bot-api=/tmp/tgdata
           TG_MAX_MB: "200"
         run: |
+          (while true; do sudo chmod -R a+rX /tmp/tgdata 2>/dev/null; sleep 1; done) &
+          CH=$!
           timeout 3300 python -u bot.py || true
+          kill $CH 2>/dev/null || true
       - name: Server log tail
         if: always()
         run: docker logs tgapi 2>&1 | tail -40; ls -la /tmp/tgdata | head
