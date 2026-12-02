@@ -1,4 +1,4 @@
-import re, os, time, json, threading, traceback, requests, tempfile
+import sys, re, os, time, json, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, pipeline, store
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
@@ -914,17 +914,59 @@ def _extract_text(path):
             return "\n".join(p.text for p in Document(path).paragraphs)
     except Exception: traceback.print_exc()
     return ""
+CONVERT_HARD_SECONDS = 720   # hard wall-clock limit for one conversion (module soft deadline is 540 s)
+_CHILD = ("import sys, json, os\n"
+          "sys.path.insert(0, sys.argv[1])\n"
+          "import modB_convert as m\n"
+          "fn = m.pdf_to_word if sys.argv[2] == 'p2w' else m.word_to_pdf\n"
+          "def prog(x):\n"
+          "    print('P\\t' + str(x).replace('\\n', ' '), flush=True)\n"
+          "r = fn(sys.argv[3], sys.argv[4], prog)\n"
+          "print('R\\t' + json.dumps(r, ensure_ascii=False), flush=True)\n")
+def _convert_hard(direction, path, wd, prog, limit=None):
+    """Run one conversion in its own process with a hard time limit. A hang, crash or kill always comes back as an honest result dict, never silence."""
+    import subprocess, signal
+    limit = limit or CONVERT_HARD_SECONDS
+    here = os.path.dirname(os.path.abspath(__file__))
+    pr = subprocess.Popen([sys.executable, "-c", _CHILD, here, direction, path, wd], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, encoding="utf-8", errors="replace", start_new_session=True)
+    box = {}
+    def reader():
+        try:
+            for line in pr.stdout:
+                if line.startswith("P\t"):
+                    try: prog(line[2:].strip())
+                    except Exception: pass
+                elif line.startswith("R\t"):
+                    try: box["r"] = json.loads(line[2:])
+                    except Exception: pass
+        except Exception: pass
+    th = threading.Thread(target=reader, daemon=True); th.start()
+    try: pr.wait(timeout=limit); timed_out = False
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try: os.killpg(pr.pid, signal.SIGKILL)
+        except Exception:
+            try: pr.kill()
+            except Exception: pass
+        try: pr.wait(timeout=10)
+        except Exception: pass
+    th.join(timeout=10)
+    if "r" in box: return box["r"]
+    if timed_out:
+        return {"files": [], "text": "⏳ التحويل أخد وقت أطول من المسموح فوقفته عشان مايعطّلش باقي الشغل. الملف على الأغلب كبير أو ممسوح ضوئيًا (صور). جرّب ملف أصغر أو أقل في عدد الصفحات، أو ابعته على أجزاء.",
+                "notes": f"توقف التحويل بعد {int(limit // 60)} دقيقة."}
+    return {"files": [], "text": "⚠️ التحويل وقف قبل ما يكمل ومعرفتش أطلّع الملف. جرّب تاني، ولو اتكرر ابعت بلاغ من القائمة.", "notes": f"انتهت عملية التحويل بالكود {pr.returncode}."}
 def do_convert(cid, msg, direction):
     path, mime = get_file(msg)
     if not path: return send(cid, "ابعتلي الملف كمستند (مش صورة).")
-    import modB_convert
     wd = tempfile.mkdtemp()
     if direction == "p2w":
         if not path.lower().endswith(".pdf"): return send(cid, "ده مش ملف بي دي إف. ابعت ملف بي دي إف أو غيّر الاتجاه من القائمة.")
-        run_feature(cid, "تحويل من بي دي إف إلى وورد", lambda prog: modB_convert.pdf_to_word(path, wd, prog), "convert")
+        run_feature(cid, "تحويل من بي دي إف إلى وورد", lambda prog: _convert_hard("p2w", path, wd, prog), "convert")
     else:
         if not path.lower().endswith((".docx", ".doc")): return send(cid, "ده مش ملف وورد. ابعت ملف وورد (docx) أو غيّر الاتجاه من القائمة.")
-        run_feature(cid, "تحويل من وورد إلى بي دي إف", lambda prog: modB_convert.word_to_pdf(path, wd, prog), "convert")
+        run_feature(cid, "تحويل من وورد إلى بي دي إف", lambda prog: _convert_hard("w2p", path, wd, prog), "convert")
 def do_summarize(cid, msg, text, length):
     import modB_convert
     t, path = _text_source(msg, text)
@@ -1640,6 +1682,9 @@ def main():
         HTTPServer(("0.0.0.0", port), H).serve_forever(); return
     threading.Thread(target=lambda: HTTPServer(("0.0.0.0", port), H).serve_forever(), daemon=True).start()
     tg("deleteWebhook"); off = 0; LAST_RW = [0]
+    try:   # build marker so a deploy can be verified from the store instead of guessed
+        if store.ON: store.put("build.json", {"head": (HEAD0 or "")[:12], "ts": int(time.time())})
+    except Exception: traceback.print_exc()
     try:   # boot notice, throttled to once per 30 min via the store
         _noted = back_notice()
         _bt, _ = store._get("boot.txt") if store.ON else (None, None)
