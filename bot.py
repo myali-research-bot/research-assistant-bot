@@ -10,8 +10,32 @@ def tg(m, **k):
     try: return requests.post(f"{API}/{m}", data=k, timeout=60).json()
     except Exception: return {}
 def send(cid, text): EDIT.pop(cid, None); tg("sendMessage", chat_id=cid, text=text[:4000])
+class _DeliveryFailed(Exception): pass
 def sendfile(cid, path, cap=""):
-    with open(path, "rb") as f: requests.post(f"{API}/sendDocument", data={"chat_id": cid, "caption": cap}, files={"document": f}, timeout=180)
+    """Send a document and CONFIRM Telegram accepted it. Retries transient errors; returns True/False; a permanent refusal tells the user honestly."""
+    try: size = os.path.getsize(path)
+    except Exception: size = -1
+    if size < 0:
+        send(cid, "⚠️ الملف اتجهز بس مش لاقيه عندي دلوقتي. ابعت الطلب تاني من القائمة وآسف على التأخير."); return False
+    if size > 49 * 1024 * 1024:
+        send(cid, "⚠️ الملف الناتج أكبر من الحد المسموح لتيليجرام (50 ميجا). جرّب ملف أصغر أو قسّمه."); return False
+    last = ""
+    for attempt in range(3):
+        try:
+            with open(path, "rb") as f:
+                r = requests.post(f"{API}/sendDocument", data={"chat_id": cid, "caption": (cap or "")[:1000]}, files={"document": f}, timeout=180)
+            try: j = r.json()
+            except Exception: j = {}
+            if j.get("ok"): return True
+            last = str(j.get("description") or r.status_code)[:120]
+            code = j.get("error_code") or r.status_code
+            if code == 429: time.sleep(min(int((j.get("parameters") or {}).get("retry_after", 5)), 30) + 1); continue
+            if 400 <= int(code) < 500: break          # permanent refusal: retrying will not help
+        except Exception as e: last = type(e).__name__
+        time.sleep(2 * (attempt + 1))
+    print("sendfile failed", path, last, flush=True)
+    send(cid, "⚠️ الملف اتجهز بس ماقدرتش أبعتهولك (مشكلة في الإرسال). ابعت الطلب تاني من القائمة وهيتجهز من الأول.")
+    return False
 def download(fid):
     p = tg("getFile", file_id=fid)["result"]["file_path"]
     return requests.get(f"{FILE}/{p}", timeout=60).content
@@ -739,14 +763,18 @@ def run_feature(cid, title, fn, kind=""):
     try:
         res = fn(prog)
         a["stop"] = True
+        sent_ok = True
+        for f in res.get("files") or []:
+            if not sendfile(cid, f["path"], f.get("caption", "")): sent_ok = False
+        if not sent_ok: raise _DeliveryFailed()
         if mid: tg("editMessageText", chat_id=cid, message_id=mid, text="✅ تم\n" + "▓" * 10 + " 100%")
-        for f in res.get("files") or []: sendfile(cid, f["path"], f.get("caption", ""))
         if res.get("text"): send(cid, res["text"][:3900])
         if res.get("notes"): send(cid, "ملاحظات: " + str(res["notes"])[:900])
         res_out = res
     except Exception as ex:
         traceback.print_exc(); a["stop"] = True
-        send(cid, "⏳ " + ("التجهيز اتأخر شوية لظرف خارجي، جرّب تاني بعد دقائق وهيكمّل عادي." if isinstance(ex, llm.LLMError) else "الملف مش مقروء: اتأكد إنه PDF أو Word أو نص واضح، وجرّب تاني."))
+        if not isinstance(ex, _DeliveryFailed):   # a failed delivery was already explained by sendfile
+            send(cid, "⏳ " + ("التجهيز اتأخر شوية لظرف خارجي، جرّب تاني بعد دقائق وهيكمّل عادي." if isinstance(ex, llm.LLMError) else "الملف مش مقروء: اتأكد إنه PDF أو Word أو نص واضح، وجرّب تاني."))
         res_out = None
     finally:
         active.pop(cid, None)
@@ -1402,7 +1430,15 @@ def report_watch():
         repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
         if not repo or not os.environ.get("GH_TOKEN", "").strip() or not store.ON: return
         recs = store.get("reports.json")
-        if not isinstance(recs, dict) or not any(not v.get("told") for v in recs.values()): return
+        if not isinstance(recs, dict): return
+        _pending = False
+        for _n, _rec in recs.items():
+            if _rec.get("msg") and not _rec.get("msg_sent"):
+                try: send(_rec["cid"], _rec["msg"])
+                except Exception: continue
+                _rec["msg_sent"] = True; _pending = True
+        if _pending: store.put("reports.json", recs)
+        if not any(not v.get("told") for v in recs.values()): return
         r = requests.get(f"https://api.github.com/repos/{repo}/issues?state=open&labels=user-report&per_page=100", headers=_gh_h(), timeout=30)
         if r.status_code != 200: return
         open_nums = {str(i["number"]) for i in r.json()}
