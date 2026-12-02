@@ -2,12 +2,16 @@ import sys, re, os, time, json, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, pipeline, store
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
-API = f"https://api.telegram.org/bot{TOKEN}"; FILE = f"https://api.telegram.org/file/bot{TOKEN}"
+BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
+LOCAL_API = bool(os.environ.get("TG_LOCAL", "").strip())            # self-hosted Bot API server: no 20 MB download limit
+TG_MAX_MB = int(os.environ.get("TG_MAX_MB", "").strip() or (200 if LOCAL_API else 20))
+_PATHMAP = [p.split("=", 1) for p in os.environ.get("TG_PATHMAP", "").split(",") if "=" in p]   # "/server/dir=/host/dir"
+API = f"{BASE}/bot{TOKEN}"; FILE = f"{BASE}/file/bot{TOKEN}"
 state = {}
 EDIT = {}
 START = time.time()
 def tg(m, **k):
-    try: return requests.post(f"{API}/{m}", data=k, timeout=60).json()
+    try: return requests.post(f"{API}/{m}", data=k, timeout=(900 if (LOCAL_API and m == "getFile") else 60)).json()
     except Exception: return {}
 def send(cid, text): EDIT.pop(cid, None); tg("sendMessage", chat_id=cid, text=text[:4000])
 class _DeliveryFailed(Exception): pass
@@ -17,8 +21,8 @@ def sendfile(cid, path, cap=""):
     except Exception: size = -1
     if size < 0:
         send(cid, "⚠️ الملف اتجهز بس مش لاقيه عندي دلوقتي. ابعت الطلب تاني من القائمة وآسف على التأخير."); return False
-    if size > 49 * 1024 * 1024:
-        send(cid, "⚠️ الملف الناتج أكبر من الحد المسموح لتيليجرام (50 ميجا). جرّب ملف أصغر أو قسّمه."); return False
+    if size > (1900 if LOCAL_API else 49) * 1024 * 1024:
+        send(cid, "⚠️ الملف الناتج أكبر من الحد المسموح لتيليجرام" + ("" if LOCAL_API else " (50 ميجا)") + ". جرّب ملف أصغر أو قسّمه."); return False
     last = ""
     for attempt in range(3):
         try:
@@ -41,6 +45,15 @@ def download(fid):
     if not (r or {}).get("ok") or not (r.get("result") or {}).get("file_path"):
         raise RuntimeError("getFile failed: " + str((r or {}).get("description"))[:120])
     p = r["result"]["file_path"]
+    if p.startswith("/"):                                   # self-hosted server returns an absolute path on disk
+        for a, b in _PATHMAP:
+            if p.startswith(a): p = b + p[len(a):]; break
+        for _try in range(8):                               # the server may still be writing, or fixing permissions on, the file
+            try:
+                with open(p, "rb") as f: return f.read()
+            except (PermissionError, FileNotFoundError):
+                if _try == 7: raise
+                time.sleep(1)
     return requests.get(f"{FILE}/{p}", timeout=60).content
 TYPES = {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "🎓 رسالة دكتوراه"}
 FIELDS = {"sci": "علوم", "med": "طب وصيدلة", "eng": "هندسة", "law": "قانون", "biz": "تجارة وإدارة", "art": "آداب وإنسانيات", "edu": "تربية", "cs": "حاسبات ومعلومات", "agri": "زراعة", "rel": "شريعة ودراسات إسلامية"}
@@ -860,6 +873,7 @@ def do_format(cid, msg):
         return send(cid, "ابعتلي ملف Word (صيغة docx) عشان أنسقه.")
     out = os.path.join(tempfile.mkdtemp(), "formatted.docx")
     run_feature(cid, "تنسيق ملف", lambda prog: _format_fn(path, out, prog), "format")
+TR_MAX_PARTS = 30   # 4 hours per file: beyond this the free tier cannot finish reliably
 TR_CHUNK_SECONDS = 480   # 8-minute parts: small, reliable, and each one is sent as soon as it is done
 _TR_PROMPT = ("فرّغ هذا التسجيل الصوتي حرفيًا كما قيل، بنفس لغة المتكلم (عربي أو إنجليزي أو خليط) وبدون أي تعليق أو شرح أو تلخيص. "
               "ضع علامات الترقيم والفقرات. لو في جزء غير مفهوم اكتب [غير واضح]. أعد النص فقط.")
@@ -880,7 +894,7 @@ def _audio_chunks(raw, mime, wd):
     src = os.path.join(wd, "in" + ext); open(src, "wb").write(raw)
     out = os.path.join(wd, "p_%03d.mp3")
     r = subprocess.run([ff, "-nostdin", "-y", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", "-f", "segment",
-                        "-segment_time", str(TR_CHUNK_SECONDS), "-reset_timestamps", "1", out], capture_output=True, timeout=600)
+                        "-segment_time", str(TR_CHUNK_SECONDS), "-reset_timestamps", "1", out], capture_output=True, timeout=1500)
     parts = sorted(f for f in os.listdir(wd) if f.startswith("p_") and f.endswith(".mp3"))
     if r.returncode != 0 or not parts: return None
     tot = 0
@@ -902,8 +916,11 @@ def _transcribe_audio(cid, raw, mime, prog=None):
     else:
         files, tot = ch
         parts = [(f, None, "audio/mpeg") for f in files]
+        if len(parts) > TR_MAX_PARTS:
+            send(cid, f"⏳ التسجيل طويل جدًا (حوالي {max(1, round(tot / 60))} دقيقة). هفرّغ أول {TR_MAX_PARTS * TR_CHUNK_SECONDS // 3600} ساعات منه بس عشان الخدمة المجانية، وبعدها ابعتلي الباقي في ملف لوحده وأكمّل.")
+            parts = parts[:TR_MAX_PARTS]
         if len(parts) > 1:
-            send(cid, f"🎙 التسجيل حوالي {max(1, round(tot / 60))} دقيقة، هفرّغه على {len(parts)} أجزاء وهبعتلك كل جزء أول ما يخلص. التفريغ الكامل ممكن ياخد حوالي {len(parts) * 2 + 1} دقيقة، ماتقلقش الشغل شغال.")
+            send(cid, f"🎙 التسجيل حوالي {max(1, round(tot / 60))} دقيقة، هفرّغه على {len(parts)} أجزاء وهبعتلك كل جزء أول ما يخلص. التفريغ الكامل ممكن ياخد حوالي {len(parts) * 2 + 1} دقيقة، وجارٍ استخراج النص الآن.")
     done, failed = 0, []
     for i, (f, b, mt) in enumerate(parts, 1):
         if f: b = open(f, "rb").read()
@@ -1152,7 +1169,7 @@ def step(cid):
     if start_or_queue(cid, "job", {"job": dict(job)}, label): return
     send(cid, f"تمام، بدأت. التقدير الأولي حوالي {(60 + int(job['pages']) * 4) // 60 + 1} دقيقة وبيتحسب بدقة أكتر مع التقدم، وهتشوف شريط التقدم هنا.")
 AUDIO_EXT = (".m4a", ".mp3", ".wav", ".ogg", ".oga", ".opus", ".aac", ".flac", ".amr", ".wma", ".mp4")
-TG_MAX_BYTES = 20 * 1024 * 1024   # Telegram bots cannot download anything bigger
+TG_MAX_BYTES = TG_MAX_MB * 1024 * 1024   # 20 MB on the public Bot API; larger only with the self-hosted server
 def _tg_size(msg):
     for k in ("voice", "audio", "document", "video_note", "video"):
         d = msg.get(k)
@@ -1170,7 +1187,7 @@ def busy(cid):
     now = time.time()
     if now - active[cid].get("busy_ts", 0) < 300: return
     active[cid]["busy_ts"] = now
-    send(cid, "الشغل شغال دلوقتي، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
+    send(cid, "جارٍ تنفيذ طلبك الآن، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
 def on_callback(cq):
     cid = cq["message"]["chat"]["id"]; data = cq.get("data", "")
     _stats_touch(cid)
@@ -1332,7 +1349,7 @@ def on_callback(cq):
         state[cid] = {"await": "other:" + v, "job": {}}
         if v == "sim": return ask(cid, "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.", [])
         if v == "format": return ask(cid, "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.", [])
-        if v == "transcribe": return ask(cid, "🎙 تفريغ: ابعتلي رسالة صوتية أو ملف صوتي (حتى 20 ميجا) أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق. التسجيلات الطويلة بتتفرّغ على أجزاء وكل جزء بيوصلك أول ما يخلص.", [])
+        if v == "transcribe": return ask(cid, f"🎙 تفريغ: ابعتلي رسالة صوتية أو ملف صوتي (حتى {TG_MAX_MB} ميجا) أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق. التسجيلات الطويلة بتتفرّغ على أجزاء وكل جزء بيوصلك أول ما يخلص.", [])
         if v == "convert":
             return ask(cid, "تحويل أي اتجاه؟", [[("📄 من بي دي إف إلى وورد", "cv:p2w")], [("📑 من وورد إلى بي دي إف", "cv:w2p")]])
         if v == "sum":
@@ -1381,7 +1398,7 @@ def handle(msg):
         return
     _sz = _tg_size(msg)
     if _sz > TG_MAX_BYTES:
-        return send(cid, f"الملف حجمه {_sz / 1048576:.0f} ميجا، وتيليجرام ما بيسمحش للبوت يستقبل ملف أكبر من 20 ميجا. ضغّط الملف أو قسّمه لأجزاء أصغر وابعته تاني (التسجيل الصوتي الطويل ابعته على أجزاء، كل جزء حوالي 20 دقيقة أو أقل).")
+        return send(cid, f"الملف حجمه {_sz / 1048576:.0f} ميجا، وتيليجرام ما بيسمحش للبوت يستقبل ملف أكبر من {TG_MAX_MB} ميجا. ضغّط الملف أو قسّمه لأجزاء أصغر وابعته تاني (التسجيل الصوتي الطويل ابعته على أجزاء، كل جزء حوالي 20 دقيقة أو أقل).")
     st = state.get(cid)
     try:
         aw = st.get("await") if st else None
@@ -1480,7 +1497,7 @@ def _err_text(ex):
     """User-facing wording for an unexpected failure: name the cause when we know it, never a bare 'error'."""
     t = str(ex)
     if "getFile failed" in t:
-        return "ماقدرتش أنزّل الملف من تيليجرام (ممكن يكون أكبر من 20 ميجا أو الاتصال ضعيف). ابعته تاني، أو ابعت ملف أصغر أو مقسّم لأجزاء."
+        return f"ماقدرتش أنزّل الملف من تيليجرام (ممكن يكون أكبر من {TG_MAX_MB} ميجا أو الاتصال ضعيف). ابعته تاني، أو ابعت ملف أصغر أو مقسّم لأجزاء."
     return _GEN_ERR
 import hashlib
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()[:32]
@@ -1791,7 +1808,7 @@ def main():
             if not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
                 try: handover_check()
                 except Exception: traceback.print_exc()
-            if rem and rem != HEAD0 and not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
+            if rem and rem != HEAD0 and not os.environ.get("NO_SELF_UPDATE") and not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
                 try:   # heads-up only for a deliberate release (NOTICE file = "on" on main), never for every dev commit
                     if store.ON and _remote_file("NOTICE").strip() == "on" and _remote_file("RESTART_RUN").strip() == os.environ.get("RUN_VER", "").strip():
                         cids = _notice_targets(); _notice_cids(set_=cids)
