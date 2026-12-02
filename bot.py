@@ -229,9 +229,26 @@ def register_user(msg):
     try:
         if not store.ON: return
         cid = msg["chat"]["id"]; fr = msg.get("from") or {}
-        users, _s = store._get("users.json"); users = users if isinstance(users, dict) else {}
-        if str(cid) in users: return
+        users = store.get("users.json") or {}
+        if not store.get("users_fix2.txt"):   # one-time repair: recover users from the work-history file
+            try:
+                j = store.get("jobs.json") or {}
+                for r in j.get("jobs") or []:
+                    if isinstance(r, dict) and r.get("cid") and str(r["cid"]) not in users:
+                        try: rts = time.mktime(time.strptime(str(r.get("ts", "")), "%Y-%m-%d %H:%M"))
+                        except Exception: rts = time.time()
+                        users[str(r["cid"])] = {"name": "", "username": "", "ts": rts}
+                store.put("users.json", users)
+                store.put("users_fix2.txt", "1")
+            except Exception: traceback.print_exc()
         nm = ((fr.get("first_name") or "") + (" " + fr["last_name"] if fr.get("last_name") else "")).strip()
+        ent = users.get(str(cid))
+        if ent is not None:
+            if (nm and not ent.get("name")) or (fr.get("username") and not ent.get("username")):
+                if nm: ent["name"] = nm
+                if fr.get("username"): ent["username"] = fr["username"]
+                store.put("users.json", users)
+            return
         users[str(cid)] = {"name": nm, "username": fr.get("username") or "", "ts": time.time()}
         store.put("users.json", users)
         _stats_touch(cid, new_user=True)
@@ -246,7 +263,7 @@ def usage_ok(cid):
     if cid == OWNER or not store.ON: return True
     try:
         day = time.strftime("%Y-%m-%d")
-        u, _s = store._get("usage.json"); u = u if isinstance(u, dict) else {}
+        u = store.get("usage.json") or {}
         if u.get("day") != day: u = {"day": day, "users": {}, "total": 0}
         if int(u.get("total", 0)) >= GLIM_DAY: return "global"
         if int((u.get("users") or {}).get(str(cid), 0)) >= ULIM_USER_DAY: return "user"
@@ -281,59 +298,97 @@ def _stats_day():
 def _stats():
     global _STATS
     if _STATS is None:
-        _STATS = {"features": {}, "day": _stats_day(), "new_today": 0, "active_today": set()}
+        _STATS = {"v": 2, "features": {}, "days": {}}
         if store.ON:
             try:
-                s, _sh = store._get("stats.json")
-                if isinstance(s, dict):
+                s = store.get("stats.json")
+                if isinstance(s, dict) and s.get("v") == 2:
                     _STATS["features"] = {k: int(v) for k, v in (s.get("features") or {}).items()}
-                    if s.get("day") == _STATS["day"]:
-                        _STATS["new_today"] = int(s.get("new_today", 0))
-                        _STATS["active_today"] = set(str(c) for c in (s.get("active_today") or []))
+                    for d, x in (s.get("days") or {}).items():
+                        if isinstance(x, dict):
+                            _STATS["days"][d] = {"new": set(str(c) for c in (x.get("new") or [])),
+                                                 "active": set(str(c) for c in (x.get("active") or [])),
+                                                 "uses": int(x.get("uses", 0))}
+                else:
+                    _stats_migrate()
             except Exception: traceback.print_exc()
-    if _STATS["day"] != _stats_day():
-        _STATS["day"] = _stats_day(); _STATS["new_today"] = 0; _STATS["active_today"] = set()
+    _STATS["days"].setdefault(_stats_day(), {"new": set(), "active": set(), "uses": 0})
+    while len(_STATS["days"]) > 10:
+        _STATS["days"].pop(min(_STATS["days"]))
     return _STATS
+
+def _stats_migrate():
+    """One-time seed from the real work-history file (jobs.json): research builds and their users/days."""
+    try:
+        j = store.get("jobs.json") or {}
+        recs = [r for r in (j.get("jobs") or []) if isinstance(r, dict)]
+        n = sum(1 for r in recs if r.get("kind") in ("research", "master", "phd"))
+        if n: _STATS["features"]["job"] = n
+        for r in recs:
+            d = str(r.get("ts", ""))[:10]
+            if not d or not r.get("cid"): continue
+            x = _STATS["days"].setdefault(d, {"new": set(), "active": set(), "uses": 0})
+            x["active"].add(str(r["cid"])); x["new"].add(str(r["cid"])); x["uses"] += 1
+    except Exception: traceback.print_exc()
 
 def _stats_flush():
     time.sleep(5); _STATS_FLUSH[0] = None
     if not store.ON: return
     with _STATS_LOCK:
         s = _STATS
-        data = {"features": dict(s["features"]), "day": s["day"], "new_today": s["new_today"],
-                "active_today": sorted(s["active_today"])} if s else None
+        data = {"v": 2, "features": dict(s["features"]),
+                "days": {d: {"new": sorted(x["new"]), "active": sorted(x["active"]), "uses": x["uses"]}
+                         for d, x in s["days"].items()}} if s else None
     if data: store.put("stats.json", data)
 
 def _stats_touch(cid=None, feature=None, new_user=False):
     """Counters only: feature uses, active users, new users. No content, never raises."""
     try:
         with _STATS_LOCK:
-            s = _stats()
-            if feature: s["features"][feature] = s["features"].get(feature, 0) + 1
-            if new_user: s["new_today"] += 1
-            if cid is not None: s["active_today"].add(str(cid))
+            s = _stats(); x = s["days"][_stats_day()]
+            if feature:
+                s["features"][feature] = s["features"].get(feature, 0) + 1
+                x["uses"] += 1
+            if new_user and cid is not None: x["new"].add(str(cid))
+            if cid is not None: x["active"].add(str(cid))
         if store.ON and _STATS_FLUSH[0] is None:
             _STATS_FLUSH[0] = threading.Thread(target=_stats_flush, daemon=True); _STATS_FLUSH[0].start()
     except Exception: traceback.print_exc()
 
+_WD_AR = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
+
 def _stats_report():
     with _STATS_LOCK:
-        s = _stats(); feats = dict(s["features"]); act = len(s["active_today"]); newt = s["new_today"]
-    total = 0
-    if store.ON:
-        try:
-            users, _s2 = store._get("users.json")
-            if isinstance(users, dict): total = len(users)
-        except Exception: pass
+        s = _stats()
+        feats = dict(s["features"])
+        days = {d: {"new": set(x["new"]), "active": set(x["active"]), "uses": x["uses"]} for d, x in s["days"].items()}
+    total = len(store.get("users.json") or {}) if store.ON else 0
+    base = time.time() + 7200   # Egypt local
+    today = _stats_day()
+    wk_new, wk_act = set(), set()
+    for i in range(7):
+        d = time.strftime("%Y-%m-%d", time.gmtime(base - i * 86400))
+        x = days.get(d)
+        if x: wk_new |= x["new"]; wk_act |= x["active"]
+    xt = days.get(today, {"new": set(), "active": set(), "uses": 0})
+    uses_all = sum(feats.values())
     lines = ["📊 إحصائيات مكتب الأستاذ", "",
              f"👥 إجمالي المستخدمين: {total}",
-             f"🆕 مستخدمون جدد اليوم: {newt}",
-             f"⚡ مستخدمون نشطون اليوم: {act}", "",
-             "عدد مرات استخدام كل خدمة (الأكثر أولاً):"]
-    order = sorted(feats.items(), key=lambda kv: (-kv[1], kv[0]))
-    if not order: lines.append("لا يوجد استخدام مسجل بعد.")
-    for i, (k, n) in enumerate(order, 1):
-        lines.append(f"{i}. {STAT_FEATURES.get(k, k)}: {n}")
+             f"🆕 جدد — اليوم: {len(xt['new'])} · هذا الأسبوع: {len(wk_new)}",
+             f"⚡ نشطون — اليوم: {len(xt['active'])} · هذا الأسبوع: {len(wk_act)}", ""]
+    if uses_all:
+        lines.append(f"الخدمات الأكثر استخدامًا (إجمالي {uses_all} عملية):")
+        for i, (k, n) in enumerate(sorted(feats.items(), key=lambda kv: (-kv[1], kv[0])), 1):
+            lines.append(f"{i}. {STAT_FEATURES.get(k, k)}: {n} ({int(round(100.0 * n / uses_all))}%)")
+    else:
+        lines.append("الخدمات الأكثر استخدامًا: لم تُسجَّل عمليات بعد.")
+    lines.append("")
+    lines.append("آخر 7 أيام (نشط · عمليات):")
+    for i in range(6, -1, -1):
+        tm = time.gmtime(base - i * 86400)
+        d = time.strftime("%Y-%m-%d", tm)
+        x = days.get(d, {"active": set(), "uses": 0})
+        lines.append(f"{_WD_AR[tm.tm_wday]} {d[8:10]}/{d[5:7]}: {len(x['active'])} · {x['uses']}")
     return "\n".join(lines)
 
 
@@ -1121,7 +1176,7 @@ def _notice_cids(set_=None, clear=False):
             store.delete("handover_cids.json"); return None
         if set_ is not None:
             store.put("handover_cids.json", [int(c) for c in set_]); return None
-        cids, _s = store._get("handover_cids.json")
+        cids = store.get("handover_cids.json")
         return [int(c) for c in cids] if isinstance(cids, list) and cids else [OWNER]
     except Exception: return [OWNER]
 
@@ -1150,7 +1205,7 @@ def report_open(cid, text):
         if r.status_code not in (200, 201): return None
         num = r.json()["number"]
         if store.ON:
-            recs, _s = store._get("reports.json"); recs = recs if isinstance(recs, dict) else {}
+            recs = store.get("reports.json") or {}
             recs[str(num)] = {"cid": cid, "text": text[:120], "told": False}
             store.put("reports.json", recs)
         return num
@@ -1163,7 +1218,7 @@ def report_watch():
     try:
         repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
         if not repo or not os.environ.get("GH_TOKEN", "").strip() or not store.ON: return
-        recs, _s = store._get("reports.json")
+        recs = store.get("reports.json")
         if not isinstance(recs, dict) or not any(not v.get("told") for v in recs.values()): return
         r = requests.get(f"https://api.github.com/repos/{repo}/issues?state=open&labels=user-report&per_page=100", headers=_gh_h(), timeout=30)
         if r.status_code != 200: return
