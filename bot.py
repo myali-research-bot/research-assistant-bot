@@ -1808,7 +1808,7 @@ def main():
             if not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
                 try: handover_check()
                 except Exception: traceback.print_exc()
-            if rem and rem != HEAD0 and not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
+            if rem and rem != HEAD0 and not os.environ.get("NO_SELF_UPDATE") and not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
                 try:   # heads-up only for a deliberate release (NOTICE file = "on" on main), never for every dev commit
                     if store.ON and _remote_file("NOTICE").strip() == "on" and _remote_file("RESTART_RUN").strip() == os.environ.get("RUN_VER", "").strip():
                         cids = _notice_targets(); _notice_cids(set_=cids)
