@@ -1434,9 +1434,12 @@ def report_watch():
         _pending = False
         for _n, _rec in recs.items():
             if _rec.get("msg") and not _rec.get("msg_sent"):
-                try: send(_rec["cid"], _rec["msg"])
+                try: _r = tg("sendMessage", chat_id=_rec["cid"], text=_rec["msg"][:4000])
                 except Exception: continue
-                _rec["msg_sent"] = True; _pending = True
+                _res = (_r or {}).get("result") or {}
+                _rec["msg_resp"] = {"ok": bool((_r or {}).get("ok")), "message_id": _res.get("message_id"), "chat_id": (_res.get("chat") or {}).get("id"), "date": _res.get("date"), "err": None if (_r or {}).get("ok") else str((_r or {}).get("description"))[:120]}
+                if (_r or {}).get("ok"): _rec["msg_sent"] = True
+                _pending = True
         if _pending: store.put("reports.json", recs)
         if not any(not v.get("told") for v in recs.values()): return
         r = requests.get(f"https://api.github.com/repos/{repo}/issues?state=open&labels=user-report&per_page=100", headers=_gh_h(), timeout=30)
