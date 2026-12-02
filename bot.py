@@ -812,6 +812,7 @@ def status_text(a, t0, est):
         d, t = parts; left = int((time.time() - a["tw0"]) / d * (t - d) + 20 + a.get("pages", 10) * 1.5)
         eta = f"المتبقي تقريباً {left // 60} د {left % 60:02d} ث (محسوب من سرعة التنفيذ الفعلية)"
     elif a.get("t88"): eta = "المتبقي: ضبط الصفحات، دقيقة تقريباً"
+    elif a.get("generic"): eta = "المتبقي: بيتحسب أول ما أخلّص أول جزء" if not parts else "المتبقي: لحظات"
     else: eta = "المتبقي: هتتحسب بدقة بعد أول أجزاء البحث"
     return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | {eta}"
 def run_job(cid, job, jid=None, cache0=None, resumed=0):
@@ -886,7 +887,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
 def run_feature(cid, title, fn, kind=""):
     """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
     hist_begin(cid)
-    a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=10)
+    a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=0, generic=True)
     t0 = time.time(); r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, 60)); mid = (r.get("result") or {}).get("message_id")
     def beat():
         while not a["stop"]:
@@ -1830,6 +1831,13 @@ def owner_ban(cid, text):
 def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
     if guard(cid, uid): return
+    _t0 = (msg.get("text") or "").strip()
+    if _t0.startswith("/start ref_"):
+        try:
+            import promo; promo.init(CU.store, CU.C)
+            _u = CU.store.get("users.json") if CU.store.ON else None
+            promo.capture_ref(cid, _t0.split(" ", 1)[1], isinstance(_u, dict) and str(cid) not in _u)   # only a brand-new user can be invited
+        except Exception: traceback.print_exc()
     register_user(msg)
     _stats_touch(cid)
     text = (msg.get("text") or msg.get("caption") or "").strip()
