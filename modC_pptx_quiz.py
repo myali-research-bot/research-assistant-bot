@@ -12,7 +12,7 @@ import llm
 
 DEADLINE_S = 600
 FONT_AR_DOCX = "Simplified Arabic"
-FONT_PPTX = "Arial"
+FONT_PPTX = "Times New Roman"
 
 # ----------------------------------------------------------------- helpers
 _AR = re.compile(r"[\u0600-\u06FF\u0750-\u077F]")
@@ -509,7 +509,7 @@ def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
             pPr.set("indent", str(-int(Inches(0.45))))
             clr = etree.SubElement(pPr, qn("a:buClr"))
             etree.SubElement(clr, qn("a:srgbClr")).set("val", "C9A227")
-            etree.SubElement(pPr, qn("a:buFont")).set("typeface", "Arial")
+            etree.SubElement(pPr, qn("a:buFont")).set("typeface", "Times New Roman")
             etree.SubElement(pPr, qn("a:buChar")).set("char", "■")
             r = p.add_run()
             r.text = it
