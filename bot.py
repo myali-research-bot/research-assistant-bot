@@ -291,36 +291,42 @@ def _stats():
                             _STATS["days"][d] = {"new": set(str(c) for c in (x.get("new") or [])),
                                                  "active": set(str(c) for c in (x.get("active") or [])),
                                                  "uses": int(x.get("uses", 0))}
-                else:
-                    _stats_migrate()
+                _stats_migrate()
             except Exception: traceback.print_exc()
     _STATS["days"].setdefault(_stats_day(), {"new": set(), "active": set(), "uses": 0})
     while len(_STATS["days"]) > 10:
         _STATS["days"].pop(min(_STATS["days"]))
     return _STATS
 
+def _stats_data():
+    s = _STATS
+    return {"v": 2, "features": dict(s["features"]),
+            "days": {d: {"new": sorted(x["new"]), "active": sorted(x["active"]), "uses": x["uses"]}
+                     for d, x in s["days"].items()}}
+
 def _stats_migrate():
-    """One-time seed from the real work-history file (jobs.json): research builds and their users/days."""
+    """One-time seed of real research history from jobs.json; retried on later boots until the store read succeeds."""
     try:
-        j = store.get("jobs.json") or {}
+        if not store.ON or store.get("stats_seed_v2.txt"): return
+        j = store.get("jobs.json")
+        if not isinstance(j, dict): return   # read failed (e.g. API throttle at boot); retry on a later boot
         recs = [r for r in (j.get("jobs") or []) if isinstance(r, dict)]
         n = sum(1 for r in recs if r.get("kind") in ("research", "master", "phd"))
-        if n: _STATS["features"]["job"] = n
+        if n: _STATS["features"]["job"] = _STATS["features"].get("job", 0) + n
         for r in recs:
             d = str(r.get("ts", ""))[:10]
             if not d or not r.get("cid"): continue
             x = _STATS["days"].setdefault(d, {"new": set(), "active": set(), "uses": 0})
-            x["active"].add(str(r["cid"])); x["new"].add(str(r["cid"])); x["uses"] += 1
+            x["active"].add(str(r["cid"])); x["uses"] += 1
+        store.put("stats_seed_v2.txt", "1")
+        store.put("stats.json", _stats_data())
     except Exception: traceback.print_exc()
 
 def _stats_flush():
     time.sleep(5); _STATS_FLUSH[0] = None
     if not store.ON: return
     with _STATS_LOCK:
-        s = _STATS
-        data = {"v": 2, "features": dict(s["features"]),
-                "days": {d: {"new": sorted(x["new"]), "active": sorted(x["active"]), "uses": x["uses"]}
-                         for d, x in s["days"].items()}} if s else None
+        data = _stats_data() if _STATS else None
     if data: store.put("stats.json", data)
 
 def _stats_touch(cid=None, feature=None, new_user=False):
