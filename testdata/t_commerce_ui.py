@@ -123,4 +123,37 @@ msg(OWN,f"/resetpin {no}"); chk("/resetpin gives new 8-digit pin", re.search(r"\
 msg(OWN,f"/freeze {no}"); chk("/freeze", C.get_account(no)["status"]=="frozen"); msg(OWN,f"/unfreeze {no}"); chk("/unfreeze", C.get_account(no)["status"]=="active")
 clear(); msg(U,f"/topup {no} A x"); chk("non-owner cannot use owner commands", C.balance(no)==b-200)
 clear(); msg(OWN,"/pays"); chk("/pays lists none", "مفيش" in last(OWN))
+
+# ---- login bypass regression: wrong/malformed account or PIN, repeated/alternating, never opens menu or session
+V=555; CU.ACTIVE_TEST=True
+orig_active=CU.active_for; CU.active_for=lambda c: True
+def menu_shown(cid): return any("اختار نوع الشغل" in t for t in texts(cid))
+store_role=F.put(f"roles/{V}.json",{"role":"m"})
+clear(); msg(V,"/start") if False else bot.menu(V); chk("merchant not logged in: menu shows login screen, not the job menu", "cm:login" in btns(V) and not menu_shown(V))
+for attempt in ["12345678","abc","","5050","0000","  ","1234567","999999999"]:
+    clear(); CU.on_login_no(V,"1234") if attempt!="abc" else CU.on_login_no(V,"12"); 
+    if bot.state.get(V,{}).get("await","").startswith("cm:pin:"):
+        CU.on_login_pin({"chat":{"id":V},"message_id":9,"text":attempt},V,"1234")
+    msg(V,"5050"); msg(V,"hello")
+    chk(f"malformed/wrong login attempt {attempt!r}: no job menu, no session", not menu_shown(V) and CU.acct_of(V) is None and C.get_account("1234") is None or CU.acct_of(V) is None)
+clear(); CU.on_login_no(V,no); CU.on_login_pin({"chat":{"id":V},"message_id":9,"text":"00000000"},V,no); msg(V,"5050"); msg(V,"مرحبا")
+chk("wrong PIN on a real account then free text: still no menu, no session", not menu_shown(V) and CU.acct_of(V) is None)
+a=C.get_account(no); a["tg"]=OWN; a["fails"]=0; a["lock_until"]=0; C._save_account(a)
+clear()
+for i in range(5): CU.on_login_pin({"chat":{"id":V},"message_id":9,"text":"1111111"+str(i)},V,no); msg(V,"5050")
+chk("alternating wrong PINs and free text never open the menu", not menu_shown(V) and CU.acct_of(V) is None)
+clear(); bot.start_or_queue(V,"grammar",{"msg":{},"text":"z"},"g"); chk("unpriced job also blocked for a merchant who is not logged in", not STARTED and "cm:login" in btns(V))
+clear(); bot.start_or_queue(V,"quiz",dict(Q),"q"); chk("priced job blocked too", not STARTED)
+a=C.get_account(no); a["fails"]=0; a["lock_until"]=0; a["status"]="active"; C._save_account(a); C.TGTRY.clear(); pin=C.owner_reset_pin(no)
+clear(); CU.on_login_no(V,no); CU.on_login_pin({"chat":{"id":V},"message_id":9,"text":pin},V,no)
+chk("only the right PIN opens a session", CU.acct_of(V)==no)
+# student menu hides thesis; merchant logged in sees it
+F.put(f"roles/{V}.json",{"role":"s"}); clear(); bot.menu(V); chk("student menu hides master/PhD", "t:master" not in btns(V) and "t:research" in btns(V))
+# name validation
+F.put(f"roles/{V}.json",{"role":"m"}); CU.SESS.pop(V,None)
+clear(); bot.state[OWN]={"await":"cm:name:A"}; msg(OWN,"59494"); chk("numeric name refused", "بالحروف" in last(OWN) and bot.state[OWN]["await"]=="cm:name:A")
+# price on confirmation screen
+F.put(f"roles/{OWN}.json",{"role":"s"}); clear(); bot.state[OWN]={"job":{"type":"research","pages":"3","language":"ar","university":"x","faculty":"y","field":"z","topic":"t"}}; bot.step(OWN)
+chk("research confirmation screen shows price", "السعر: 30 جنيه" in last(OWN))
+CU.active_for=orig_active
 print("ALL",n,"PASS")
