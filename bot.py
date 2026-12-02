@@ -261,13 +261,17 @@ def help_menu(cid):
 def menu(cid):
     _state_save(cid); _MENU_SAVED.add(cid)
     state.pop(cid, None)
-    if CU.active_for(cid) and CU.get_role(cid) is None: return CU.first_screen(cid)   # owner-test mode: first screen student / merchant
+    _role = CU.get_role(cid) if CU.active_for(cid) else "-"
+    if _role is None: return CU.first_screen(cid)   # owner-test mode: first screen student / merchant
+    if _role == "m" and not CU.acct_of(cid): return CU.merchant_entry(cid)   # merchants log in first
     HIST.pop(cid, None); CURRENT.pop(cid, None)
-    ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["master"], "t:master")], [(TYPES["phd"], "t:phd")],
+    _rows = [[(TYPES["research"], "t:research")], [(TYPES["master"], "t:master")], [(TYPES["phd"], "t:phd")],
         [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
         [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
         [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل سيرة ذاتية", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")],
-        [("🐞 الإبلاغ عن مشكلة", "m:report")]] + ([[("⏪ استكمال آخر خطوة", "m:resume")]] if _state_load(cid) else []) + ([[("📊 إحصائيات البوت", "m:stats")]] if cid == OWNER else []) + ([[("💳 حسابي والدفع", "cm:home")]] if CU.active_for(cid) else []), nav=False)
+        [("🐞 الإبلاغ عن مشكلة", "m:report")]] + ([[("⏪ استكمال آخر خطوة", "m:resume")]] if _state_load(cid) else []) + ([[("📊 إحصائيات البوت", "m:stats")]] if cid == OWNER else []) + ([[("💳 حسابي والدفع", "cm:home")]] if CU.active_for(cid) else [])
+    if _role == "s": _rows = [r for r in _rows if not any(d in ("t:master", "t:phd") for _t, d in r)]   # thesis is not a student choice
+    ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", _rows, nav=False)
 active = {}
 QUEUE = {}
 QLOCK = threading.Lock()
@@ -1176,7 +1180,7 @@ def step(cid):
         st["await"] = "topic"; return ask(cid, "اكتب موضوع البحث بالتحديد (نص، أو ابعت صوت أو صورة).", [])
     if not st.get("confirmed"):
         lang = "عربي" if job["language"] == "ar" else "English"
-        return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}",
+        return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}" + CU.price_line(cid, "job", {"job": job}),
                    [[("✅ ابدأ", "go:1"), ("❌ إلغاء", "m:menu")]])
     state.pop(cid, None)
     label = f"{TYPES[job['type']]}: «{job['topic']}» ({job['pages']} ص)"
