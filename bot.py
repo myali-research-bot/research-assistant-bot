@@ -934,7 +934,9 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         if not txt:
             failed.append(i); continue
         head = f"📝 الجزء {i} من {len(parts)}\n\n" if len(parts) > 1 else ""
-        note = "\n\n⚠️ فيه مقاطع في الجزء ده صوتها مش واضح أو التفريغ فيها مش مضمون، راجعها مع التسجيل الأصلي." if sc > 0 else ""
+        if sc > 0 and "translit" in fl: note = "\n\n⚠️ الجزء ده فيه كلمات إنجليزي ممكن تكون مكتوبة بحروف عربي أو مش مضبوطة، راجعها مع التسجيل الأصلي."
+        elif sc > 0: note = "\n\n⚠️ فيه مقاطع في الجزء ده صوتها مش واضح أو التفريغ فيها مش مضمون، راجعها مع التسجيل الأصلي."
+        else: note = ""
         for chunk in _split_msg(head + txt + note): send(cid, chunk)
         ctx = txt[-400:]
         done += 1
