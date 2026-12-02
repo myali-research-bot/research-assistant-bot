@@ -1047,6 +1047,7 @@ def build_cover_letter(data, job, out_dir, lang="ar", progress=None):
             p.paragraph_format.line_spacing = 1.15
         base = re.sub(r"[^\w\-]+", "_", _s(data.get("name")) or "Letter")[:40]
         path = os.path.join(out_dir, f"CoverLetter_{base}_{lang}.docx")
+        doc.core_properties.keywords = "officemaster-formatted-v1"
         doc.save(path)
         pdf = _to_pdf(path, out_dir)
         if not pdf: notes.append("PDF conversion unavailable; Word file only")
