@@ -25,6 +25,7 @@ jobs:
         run: |
           echo "token has colon: $(echo "$T" | grep -c ':')"
           echo "hash is 32 hex: $(echo "$H" | grep -Ec '^[0-9a-f]{32}$')"
+          echo "token equals hash: $([ "$T" = "$H" ] && echo 1 || echo 0) token length: ${#T} hash length: ${#H}"
           echo "token is 32 hex: $(echo "$T" | grep -Ec '^[0-9a-f]{32}$')"
           code=$(curl -s -o /tmp/me.json -w '%{http_code}' "https://api.telegram.org/bot${T}/getMe"); echo "cloud getMe http=$code ok=$(jq -r .ok /tmp/me.json 2>/dev/null) username=$(jq -r .result.username /tmp/me.json 2>/dev/null)"
       - name: Start the local Bot API server
