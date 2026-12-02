@@ -18,15 +18,16 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg poppler-utils >/dev/null
       - run: pip install -q -r requirements.txt
-      - name: Check the test bot is the dedicated one (stops otherwise)
+      - name: Check the test bot on the public server (stops if it is another bot)
         env:
           T: ${{ secrets.TEST_TG_TOKEN3 }}
         run: |
           echo "token has colon: $(echo "$T" | grep -c ':')"
           code=$(curl -s -o /tmp/me.json -w '%{http_code}' "https://api.telegram.org/bot${T}/getMe")
-          u=$(jq -r .result.username /tmp/me.json 2>/dev/null)
-          echo "cloud getMe http=$code username=$u"
-          if [ "$u" != "tagropa_2026_bot" ]; then echo "STOP: not the dedicated test bot"; exit 1; fi
+          u=$(jq -r '.result.username // empty' /tmp/me.json 2>/dev/null)
+          echo "cloud getMe http=$code username=${u:-none}"
+          if [ -n "$u" ] && [ "$u" != "tagropa_2026_bot" ]; then echo "STOP: not the dedicated test bot"; exit 1; fi
+          echo "$u" > /tmp/cloud_user
       - name: Start the local Bot API server
         env:
           H: ${{ secrets.TG_API_HASH }}
@@ -38,13 +39,14 @@ jobs:
           echo "docker pull+start seconds: $((SECONDS-t0))"
           docker ps -a --format '{{.Names}} {{.Status}}'
           docker logs tgapi 2>&1 | tail -5
-      - name: Log the test bot out of the public server and check it on the local one
+      - name: Move the test bot to the local server and verify it there
         env:
           T: ${{ secrets.TEST_TG_TOKEN3 }}
         run: |
-          curl -s "https://api.telegram.org/bot${T}/logOut" | jq -c '{ok,description}'
-          sleep 3
-          for i in 1 2 3 4 5 6; do r=$(curl -s "http://localhost:8081/bot${T}/getMe"); echo "$r" | jq -c '{ok,username:.result.username,desc:.description}'; echo "$r" | grep -q '"ok":true' && break; sleep 10; done
+          if [ "$(cat /tmp/cloud_user)" = "tagropa_2026_bot" ]; then curl -s "https://api.telegram.org/bot${T}/logOut" | jq -c '{ok,description}'; sleep 3; else echo "already logged out of the public server"; fi
+          ok=0
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do r=$(curl -s "http://localhost:8081/bot${T}/getMe"); u=$(echo "$r" | jq -r '.result.username // empty'); echo "local getMe username=${u:-none} desc=$(echo "$r" | jq -r '.description // empty')"; [ "$u" = "tagropa_2026_bot" ] && ok=1 && break; sleep 15; done
+          [ $ok = 1 ] || { echo "STOP: local server does not serve the test bot"; exit 1; }
       - name: Run the bot against the local server (test bot only)
         env:
           TELEGRAM_TOKEN: ${{ secrets.TEST_TG_TOKEN3 }}
