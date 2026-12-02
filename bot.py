@@ -354,7 +354,8 @@ def rate_ask(cid, kind):
         [[(f"{i}⭐", f"rate:{i}") for i in (1, 2, 3)], [(f"{i}⭐", f"rate:{i}") for i in (4, 5)], [("🏠 القائمة الرئيسية", "m:menu")]])
 
 _STATE_KEYS = ("await", "job", "rw_mode", "confirmed")
-_SKIP_AWAIT = ("cv", "cv:confirm", "report", "rate_text")   # sessions that cannot be re-rendered faithfully
+_SKIP_AWAIT = ("cv", "cv:confirm", "report", "rate_text")
+_SKIP_PREFIX = ("cve:", "rsnote:")   # sessions that cannot be re-rendered faithfully
 
 def _state_save(cid):
     """Persist the chat's in-progress work (durable store, like jobs) so it survives restarts and can be resumed."""
@@ -365,7 +366,7 @@ def _state_save(cid):
         keep = {}
         if st:
             aw = st.get("await") or ""
-            if aw not in _SKIP_AWAIT and not aw.startswith("cve:"):
+            if aw not in _SKIP_AWAIT and not aw.startswith(_SKIP_PREFIX):
                 for k in _STATE_KEYS:
                     if k in st: keep[k] = st[k]
         if keep:
@@ -1054,6 +1055,15 @@ def on_callback(cq):
     tg("answerCallbackQuery", callback_query_id=cq["id"])
     EDIT[cid] = cq["message"]["message_id"]
     k, _, v = data.partition(":")
+    if k == "rp":
+        if cid != OWNER: return menu(cid)
+        if v == "list": state.pop(cid, None); return rep_screen(cid)
+        act, _, n = v.partition(":")
+        if act == "s":
+            state[cid] = {"await": "rsnote:" + n, "job": {}}
+            return ask(cid, f"✏️ اكتب ملاحظة قصيرة عن حل البلاغ #{n} (هتتبعت للمستخدم)، أو اكتب - لو من غير ملاحظة.", [[("↩️ إلغاء", "rp:list")]], push=False)
+        if act == "o": return rep_set(cid, n, False)
+        return
     if k == "qcx":
         with QLOCK:
             q = QUEUE.get(cid) or []
@@ -1111,7 +1121,7 @@ def on_callback(cq):
             return ask(cid, "🐞 اكتب المشكلة اللي واجهتك: إيه اللي كنت بتعمله وإيه اللي حصل غلط. هيوصل للمشرف وهبعتلك هنا أول ما تتصلح.", [])
         if v == "stats":
             if cid != OWNER: return menu(cid)
-            return send(cid, _stats_report())
+            return ask(cid, _stats_report(), [[("🐞 البلاغات", "rp:list")]], push=False)
         if v == "help": return help_menu(cid)
         if v in HELP_TEXT:
             send(cid, HELP_TEXT[v]); return ask(cid, "تحب تشوف حاجة تانية؟", HELP_ROWS)
@@ -1239,7 +1249,7 @@ def handle(msg):
         return send(cid, "فحص الصحة:\n" + "\n".join(lines) + f"\nمدة تشغيل النسخة الحالية: {up} دقيقة")
     if text.startswith("/stats"):
         if uid != OWNER: return menu(cid)   # owner-only
-        return send(cid, _stats_report())
+        return ask(cid, _stats_report(), [[("🐞 البلاغات", "rp:list")]], push=False)
     if text.startswith("/start") or text.startswith("/menu"):
         if text.startswith("/start"): send(cid, "أهلاً بك في مكتب الأستاذ 🎓\nمساعد للأبحاث والرسائل العلمية والترجمة والتلخيص والتوثيق وغيرها. اختار من القائمة تحت، ولو محتاج شرح لأي خدمة مع أمثلة اضغط «ℹ️ مساعدة».")
         menu(cid)
@@ -1251,6 +1261,10 @@ def handle(msg):
     try:
         aw = st.get("await") if st else None
         media = media_of(msg)
+        if aw and aw.startswith("rsnote:") and uid == OWNER:
+            n = aw.split(":", 1)[1]
+            if not text: return send(cid, "اكتب الملاحظة نص، أو - لو من غير ملاحظة.")
+            state.pop(cid, None); return rep_set(cid, n, True, "" if text.strip() == "-" else text.strip())
         if aw == "report":
             state.pop(cid, None)
             if not text: return send(cid, "اكتب المشكلة نص من فضلك (مثال: ضغطت زر كذا وطلعلي خطأ).")
@@ -1420,12 +1434,79 @@ def report_open(cid, text):
         num = r.json()["number"]
         if store.ON:
             recs = store.get("reports.json") or {}
-            recs[str(num)] = {"cid": cid, "text": text[:120], "told": False, "ts": int(time.time())}
+            recs[str(num)] = {"cid": cid, "text": text[:120], "told": False, "ts": int(time.time()), "status": "open"}
             store.put("reports.json", recs)
         return num
     except Exception:
         traceback.print_exc(); return None
 
+
+def _rep_status(rec):
+    s = rec.get("status")
+    return s if s in ("open", "solved") else ("solved" if rec.get("told") else "open")
+def _rep_day(ts):
+    return time.strftime("%Y-%m-%d", time.gmtime(ts + 7200)) if ts else "-"
+def _gh_issue_state(num, st):
+    """Best effort: keep the GitHub issue in step with the owner's button. Returns True when GitHub accepted it."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not repo or not os.environ.get("GH_TOKEN", "").strip(): return False
+    try: return requests.patch(f"https://api.github.com/repos/{repo}/issues/{num}", headers=_gh_h(), json={"state": st}, timeout=30).status_code == 200
+    except Exception: return False
+def rep_screen(cid):
+    """Owner view: every report with its true status (open / solved with date and fix note) and a button to flip it."""
+    if cid != OWNER: return menu(cid)
+    recs = store.get("reports.json") if store.ON else None
+    if not isinstance(recs, dict) or not recs:
+        return ask(cid, "🐞 البلاغات: مفيش بلاغات مسجلة.", [])
+    def _n(x):
+        try: return int(x)
+        except Exception: return 0
+    nums = sorted(recs, key=_n, reverse=True)[:8]
+    lines = [f"🐞 البلاغات ({len(recs)} إجمالي، آخر {len(nums)}):", ""]
+    rows = []
+    for n in nums:
+        r = recs[n]
+        if not isinstance(r, dict): continue
+        if _rep_status(r) == "solved":
+            lines.append(f"#{n} ✅ اتحل · بلّغ {_rep_day(r.get('ts'))} · اتحل {_rep_day(r.get('solved_ts'))}")
+            if r.get("fix"): lines.append("   الحل: " + str(r["fix"])[:100])
+            rows.append([(f"🔁 إعادة فتح #{n}", f"rp:o:{n}")])
+        else:
+            lines.append(f"#{n} 🔴 مفتوح · بلّغ {_rep_day(r.get('ts'))}")
+            rows.append([(f"✅ تم الحل #{n}", f"rp:s:{n}")])
+        lines.append("   " + str(r.get("text") or "")[:70]); lines.append("")
+    rows.append([("🔄 تحديث", "rp:list")])
+    return ask(cid, "\n".join(lines).strip(), rows, push=False)
+def rep_set(cid, n, solved, note=""):
+    """Flip one report. Owner only. Tells the reporter on solve and reports honestly whether it was delivered."""
+    if cid != OWNER: return
+    recs = store.get("reports.json") if store.ON else None
+    if not isinstance(recs, dict) or n not in recs:
+        send(cid, "مش لاقي البلاغ ده أو مقدرتش أقرأ السجل. جرّب تاني."); return
+    r = recs[n]
+    if solved:
+        r["status"] = "solved"; r["solved_ts"] = int(time.time()); r["fix"] = note[:200]; r["manual"] = False; r["told"] = False
+    else:
+        r["status"] = "open"; r["manual"] = True; r["told"] = False; r.pop("solved_ts", None)
+        if r.get("fix"): r["prev_fix"] = r.pop("fix")
+    try:
+        store.put("reports.json", recs)
+        back = store.get("reports.json")
+        ok = isinstance(back, dict) and _rep_status(back.get(n, {})) == ("solved" if solved else "open")
+    except Exception: ok = False
+    if not ok:
+        send(cid, "⚠️ مقدرتش أحفظ الحالة دلوقتي، ماحصلش تغيير. جرّب تاني بعد شوية."); return
+    gh = _gh_issue_state(n, "closed" if solved else "open")
+    msg = ""
+    if solved:
+        txt = "✅ المشكلة اللي بلغت عنها اتصلحت: " + (r.get("text") or "")[:80] + ("\n" + note if note else "") + "\nجرّب تاني، ولو لسه فيه حاجة ابعت بلاغ جديد من القائمة."
+        try: resp = tg("sendMessage", chat_id=r["cid"], text=txt[:4000])
+        except Exception: resp = {}
+        if (resp or {}).get("ok"):
+            r["told"] = True; r["notified_id"] = ((resp.get("result") or {}).get("message_id")); store.put("reports.json", recs); msg = "وتم إبلاغ المستخدم."
+        else: msg = "⚠️ لكن رسالة المستخدم ماوصلتش، هحاول تاني من «إعادة فتح» أو ابعتله بنفسك."
+    send(cid, f"تم: البلاغ #{n} " + ("اتحل. " if solved else "رجع مفتوح. ") + msg + ("" if gh else " (GitHub ماتحدّثش، الحالة هنا هي المعتمدة)"))
+    rep_screen(cid)
 
 def report_watch():
     """Tell a reporter once their report's issue got closed. Called from the main loop. Never raises."""
@@ -1450,10 +1531,11 @@ def report_watch():
         open_nums = {str(i["number"]) for i in r.json()}
         changed = False
         for num, rec in recs.items():
+            if rec.get("status") == "open" and rec.get("manual"): continue   # owner reopened it: only the owner's button closes it again
             if not rec.get("told") and num not in open_nums:
                 try: send(rec["cid"], "✅ المشكلة اللي بلغت عنها اتصلحت: " + (rec.get("text") or "")[:80] + "\nجرّب تاني، ولو لسه فيه حاجة ابعت بلاغ جديد من القائمة.")
                 except Exception: pass
-                rec["told"] = True; changed = True
+                rec["told"] = True; rec["status"] = "solved"; rec["solved_ts"] = int(time.time()); changed = True
         if changed: store.put("reports.json", recs)
     except Exception: traceback.print_exc()
 
