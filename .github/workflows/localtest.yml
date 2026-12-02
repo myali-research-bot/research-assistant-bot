@@ -18,16 +18,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg poppler-utils >/dev/null
       - run: pip install -q -r requirements.txt
-      - name: Check secrets format and the test bot (prints only yes/no)
+      - name: Check the test bot is the dedicated one (stops otherwise)
         env:
-          T: ${{ secrets.TEST_TG_TOKEN }}
-          H: ${{ secrets.TG_API_HASH }}
+          T: ${{ secrets.TEST_TG_TOKEN3 }}
         run: |
           echo "token has colon: $(echo "$T" | grep -c ':')"
-          echo "hash is 32 hex: $(echo "$H" | grep -Ec '^[0-9a-f]{32}$')"
-          echo "token equals hash: $([ "$T" = "$H" ] && echo 1 || echo 0) token length: ${#T} hash length: ${#H}"
-          echo "token is 32 hex: $(echo "$T" | grep -Ec '^[0-9a-f]{32}$')"
-          code=$(curl -s -o /tmp/me.json -w '%{http_code}' "https://api.telegram.org/bot${T}/getMe"); echo "cloud getMe http=$code ok=$(jq -r .ok /tmp/me.json 2>/dev/null) username=$(jq -r .result.username /tmp/me.json 2>/dev/null)"
+          code=$(curl -s -o /tmp/me.json -w '%{http_code}' "https://api.telegram.org/bot${T}/getMe")
+          u=$(jq -r .result.username /tmp/me.json 2>/dev/null)
+          echo "cloud getMe http=$code username=$u"
+          if [ "$u" != "tagropa_2026_bot" ]; then echo "STOP: not the dedicated test bot"; exit 1; fi
       - name: Start the local Bot API server
         env:
           H: ${{ secrets.TG_API_HASH }}
@@ -41,14 +40,14 @@ jobs:
           docker logs tgapi 2>&1 | tail -5
       - name: Log the test bot out of the public server and check it on the local one
         env:
-          T: ${{ secrets.TEST_TG_TOKEN }}
+          T: ${{ secrets.TEST_TG_TOKEN3 }}
         run: |
           curl -s "https://api.telegram.org/bot${T}/logOut" | jq -c '{ok,description}'
           sleep 3
           for i in 1 2 3 4 5 6; do r=$(curl -s "http://localhost:8081/bot${T}/getMe"); echo "$r" | jq -c '{ok,username:.result.username,desc:.description}'; echo "$r" | grep -q '"ok":true' && break; sleep 10; done
       - name: Run the bot against the local server (test bot only)
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TEST_TG_TOKEN }}
+          TELEGRAM_TOKEN: ${{ secrets.TEST_TG_TOKEN3 }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OWNER_ID: "5550669288"
