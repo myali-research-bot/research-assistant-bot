@@ -48,7 +48,12 @@ def download(fid):
     if p.startswith("/"):                                   # self-hosted server returns an absolute path on disk
         for a, b in _PATHMAP:
             if p.startswith(a): p = b + p[len(a):]; break
-        with open(p, "rb") as f: return f.read()
+        for _try in range(8):                               # the server may still be writing, or fixing permissions on, the file
+            try:
+                with open(p, "rb") as f: return f.read()
+            except (PermissionError, FileNotFoundError):
+                if _try == 7: raise
+                time.sleep(1)
     return requests.get(f"{FILE}/{p}", timeout=60).content
 TYPES = {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "🎓 رسالة دكتوراه"}
 FIELDS = {"sci": "علوم", "med": "طب وصيدلة", "eng": "هندسة", "law": "قانون", "biz": "تجارة وإدارة", "art": "آداب وإنسانيات", "edu": "تربية", "cs": "حاسبات ومعلومات", "agri": "زراعة", "rel": "شريعة ودراسات إسلامية"}
