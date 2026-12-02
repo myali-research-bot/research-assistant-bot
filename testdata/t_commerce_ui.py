@@ -2,6 +2,7 @@ import os, sys, json, time, re
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"
 sys.path.insert(0,'/tmp/fix')
 import bot, commerce as C, commerce_ui as CU
+bot.RL_MAX = 10**9   # these suites press hundreds of buttons as one user; the limiter has its own suite (t_guard)
 class Fake:
     ON=True
     def __init__(s): s.f={}; s.fail_create=0
