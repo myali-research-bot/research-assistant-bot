@@ -1,41 +1,25 @@
-import os, sys, base64, subprocess, re, json, time
+import os, sys, base64, subprocess, re, time, tempfile
 sys.path.insert(0, ".")
-import llm
+import llm, tq
 raw = base64.b64decode(open("testdata/mix.ogg.b64").read())
-os.makedirs("/tmp/m", exist_ok=True)
-open("/tmp/m/in.ogg", "wb").write(raw)
-def mp3(br):
-    out = f"/tmp/m/p{br}.mp3"
-    subprocess.run(["ffmpeg", "-nostdin", "-y", "-i", "/tmp/m/in.ogg", "-vn", "-ac", "1", "-ar", "16000", "-b:a", f"{br}k", out], capture_output=True)
-    return open(out, "rb").read()
-AUD = {"ogg-original": ("audio/ogg", raw), "mp3-16k-32kbps(bot today)": ("audio/mpeg", mp3(32)), "mp3-16k-64kbps": ("audio/mpeg", mp3(64))}
-OLD = ("فرّغ هذا التسجيل الصوتي حرفيًا كما قيل، بنفس لغة المتكلم (عربي أو إنجليزي أو خليط) وبدون أي تعليق أو شرح أو تلخيص. "
-       "ضع علامات الترقيم والفقرات. لو في جزء غير مفهوم اكتب [غير واضح]. أعد النص فقط.")
-NEW = open("prompt_new.txt", encoding="utf-8").read().strip()
+wd = tempfile.mkdtemp()
 def stats(t):
-    w = t.split()
-    lat = len(re.findall(r"[A-Za-z]{2,}", t)); ar = len(re.findall(r"[\u0600-\u06FF]+", t))
-    glued = sum(1 for x in w if len(x) > 18)
-    return f"chars={len(t)} arabic_words={ar} latin_words={lat} very_long_tokens={glued} paragraphs={len([p for p in t.split(chr(10)) if p.strip()])}"
-def run(model, prompt, aud):
-    mt, b = AUD[aud]
-    parts = [{"text": prompt}, {"inline_data": {"mime_type": mt, "data": base64.b64encode(b).decode()}}]
-    for attempt in range(3):
-        try:
-            r = llm._call(model, parts, None, False, 0.1, 150)
-        except Exception as e:
-            return f"EXC {e}"
-        if r.status_code == 200:
-            try: return "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"]).strip()
-            except Exception as e: return f"PARSE {e} {r.text[:200]}"
-        if r.status_code in (429, 500, 503): time.sleep(20); continue
-        return f"HTTP {r.status_code} {r.text[:200]}"
-    return "HTTP retries exhausted"
-CASES = [("OLD", OLD, "mp3-16k-32kbps(bot today)", "gemini-flash-lite-latest")]
-for m in llm.MODELS:
-    for a in AUD:
-        CASES.append(("NEW", NEW, a, m))
-for tag, pr, a, m in CASES:
-    t = run(m, pr, a)
-    print(f"\n===== {tag} | model={m} | audio={a}\n{stats(t)}\n{t}\n", flush=True)
-    time.sleep(5)
+    ar = len(re.findall("[\u0600-\u06FF]+", t)); la = len(re.findall("[A-Za-z]{2,}", t)); pg = len([p for p in t.split(chr(10)) if p.strip()])
+    return "chars=%d arabic_words=%d latin_words=%d paragraphs=%d" % (len(t), ar, la, pg)
+print("=== A) single short note (original ogg, strongest model first)", flush=True)
+r = tq.make_parts(raw, "audio/ogg", wd); parts, tot = r
+print("parts:", len(parts), "total_s:", round(tot, 1), "sent_as:", parts[0]["mime"], len(parts[0]["bytes"] or b""), "bytes", flush=True)
+txt, fl, sc, m = tq.transcribe_part(llm, parts[0], "")
+print(f"model={m} score={sc} flags={fl} {stats(txt or '')}\n{txt}\n", flush=True)
+print("=== B) long recording: the same sample repeated 24x (~20 min) to exercise silence cuts + context + per-part checks", flush=True)
+open(wd + "/in.ogg", "wb").write(raw)
+subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-stream_loop", "23", "-i", wd + "/in.ogg", "-c:a", "libopus", wd + "/long.ogg"])
+lraw = open(wd + "/long.ogg", "rb").read()
+r = tq.make_parts(lraw, "audio/ogg", tempfile.mkdtemp())
+parts, tot = r
+print("parts:", len(parts), "total_min:", round(tot / 60, 1), [(round(p["start"]), round(p["end"])) for p in parts], flush=True)
+ctx = ""
+for i, p in enumerate(parts, 1):
+    t, fl, sc, m = tq.transcribe_part(llm, p, ctx)
+    print(f"--- part {i}: model={m} score={sc} flags={fl} {stats(t or '')}\n{(t or '')[:900]}\n", flush=True)
+    ctx = (t or "")[-400:]
