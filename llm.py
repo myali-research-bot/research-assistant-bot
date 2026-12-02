@@ -100,6 +100,24 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
                 PFAIL[(p["name"], model)] = time.time() + 900   # 400/401/403/404: bad key or model id, stop hammering
     return None
 
+AUDIO_MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
+def audio_try(model, prompt, media, timeout=150, temperature=0.1):
+    """One audio transcription call on ONE chosen model (no silent model switching). Returns text; raises LLMError on any failure."""
+    parts = [{"text": prompt}, {"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}}]
+    last = ""
+    for attempt in range(2):
+        try: r = _call(model, parts, None, False, temperature, timeout)
+        except requests.exceptions.RequestException: raise LLMError(f"{model} timeout")
+        if r.status_code == 200:
+            try: return "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"]).strip()
+            except Exception as e: raise LLMError(f"{model} parse {e}")
+        last = f"{model} {r.status_code}"
+        if r.status_code in (429, 500, 503) and attempt == 0:
+            if "per day" in r.text.lower() or "PerDay" in r.text: break
+            time.sleep(12); continue
+        break
+    raise LLMError(last)
+
 def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60):
     parts = [{"text": prompt}]
     if media: parts.append({"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}})
