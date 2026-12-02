@@ -1436,7 +1436,9 @@ def run_command(cid, text):
     on_callback({"id": None, "message": {"chat": {"id": cid}, "message_id": 0}, "data": d})
     return True
 def on_callback(cq):
-    cid = cq["message"]["chat"]["id"]; data = cq.get("data", "")
+    if not isinstance(cq, dict) or not isinstance((cq.get("message") or {}).get("chat"), dict): return   # not a button press on one of our messages
+    cid = cq["message"]["chat"]["id"]; data = cq.get("data")
+    if not isinstance(data, str): data = ""
     if guard(cid, (cq.get("from") or {}).get("id")):
         if cq.get("id"): tg("answerCallbackQuery", callback_query_id=cq["id"])
         return
