@@ -199,5 +199,24 @@ def names(i):
         except C.Refused: pass
     return not bad or bad
 t("names that differ only by case/spaces/one typo are refused as similar", names)
+# ---- restart persistence: wipe every in-memory cache, keep only the store
+def _restart():
+    C._cfg["v"]=None; C._cfg["ts"]=0; C.TGTRY.clear(); C.ENT.clear()
+    for n in ("_CACHE","CACHE","_cache"):
+        v=getattr(C,n,None)
+        if isinstance(v,dict): v.clear()
+def persist(i):
+    nm=NM(i,"Per"); no,pin=C.create_account(nm,tg_id=7000+i); C.topup(no,"B","PR%d"%i)
+    h=C.hold(no,"job%d"%i,30)
+    bad="00000001" if pin!="00000001" else "00000002"
+    for k in range(3): C.login(nm,bad,5000+k)
+    before=(C.balance(no),len(C.entries(no)))
+    _restart()
+    after=(C.balance(no),len(C.entries(no)))
+    if before!=after: return ("ledger changed",before,after)
+    if C.login(nm,pin,6000,now=time.time()+1)[0]!="locked": return "lockout lost after restart"
+    r=C.login(nm,pin,6001,now=time.time()+100000)
+    return r[0]=="ok" or r
+t("balance, ledger, PIN lockout survive a restart; right PIN works after the lock", persist)
 print(f"TOTAL {TOTAL[0]}/{TOTAL[1]}", "FAILED: "+"; ".join(FAILS) if FAILS else "ALL PASS")
 sys.exit(1 if FAILS else 0)
