@@ -218,10 +218,8 @@ def _queue_save(cid):
         else: store.delete(f"queue/{cid}.json")
     except Exception: traceback.print_exc()
 HEAVY_FNS = {"job"}          # research/master/phd builds: the expensive jobs
-HEAVY_MAX = 1                # one heavy build at a time, first come first served across users
+HEAVY_MAX = 1                # one heavy build at a time, first come first served across users (others queue)
 HEAVY_ACT = [0]
-ULIM_USER_DAY = 3            # research jobs per user per day
-GLIM_DAY = 40                # research jobs across all users per day
 
 
 def register_user(msg):
@@ -256,22 +254,6 @@ def register_user(msg):
             un = (" @" + users[str(cid)]["username"]) if users[str(cid)]["username"] else ""
             send(OWNER, f"👤 مستخدم جديد بدأ البوت: {nm or 'بدون اسم'}{un}\nإجمالي المستخدمين: {len(users)}")
     except Exception: traceback.print_exc()
-
-
-def usage_ok(cid):
-    """Daily caps on research jobs (owner exempt): per user and global. True, or 'user'/'global' when capped."""
-    if cid == OWNER or not store.ON: return True
-    try:
-        day = time.strftime("%Y-%m-%d")
-        u = store.get("usage.json") or {}
-        if u.get("day") != day: u = {"day": day, "users": {}, "total": 0}
-        if int(u.get("total", 0)) >= GLIM_DAY: return "global"
-        if int((u.get("users") or {}).get(str(cid), 0)) >= ULIM_USER_DAY: return "user"
-        u.setdefault("users", {})[str(cid)] = int(u["users"].get(str(cid), 0)) + 1
-        u["total"] = int(u.get("total", 0)) + 1
-        store.put("usage.json", u)
-        return True
-    except Exception: return True
 
 
 STAT_FEATURES = {
@@ -439,14 +421,6 @@ def _pump_queue(cid):
     _start_item(cid, item)
 def start_or_queue(cid, fn_name, spec, label):
     """Run the request now if the chat is idle; otherwise enqueue it (persisted) with a position notice and a cancel button."""
-    if fn_name in HEAVY_FNS:
-        cap = usage_ok(cid)
-        if cap == "user":
-            send(cid, f"وصلت للحد الأقصى من الأبحاث النهارده ({ULIM_USER_DAY}). هتقدر تطلب بحث جديد بكرة إن شاء الله، وباقي الخدمات (ترجمة، تلخيص، تفريغ...) شغالة عادي.")
-            return True
-        if cap == "global":
-            send(cid, "الخدمة وصلت لطاقتها النهارده. جرّب تاني بكرة إن شاء الله، وباقي الخدمات شغالة عادي.")
-            return True
     _stats_touch(cid, feature=fn_name)
     with QLOCK:
         heavy_free = fn_name not in HEAVY_FNS or (HEAVY_ACT[0] < HEAVY_MAX and _oldest_head_heavy() is None)
