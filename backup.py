@@ -5,9 +5,9 @@ import os, io, json, time, zlib, hmac, hashlib, secrets, traceback
 import store
 
 MAGIC = b"OMB1"
-PREFIXES = ("ledger/", "accounts/", "accounts_revoked/", "names/", "pay/", "roles/", "hist/", "config/")
+PREFIXES = ("ledger/", "accounts/", "accounts_revoked/", "names/", "pay/", "roles/", "hist/", "config/", "codes_used/", "refs/")
 SINGLES = ("users.json", "reports.json", "ratings.json", "stats.json", "jobs.json")
-IMMUTABLE = ("ledger/", "names/")          # created once, never rewritten (same rule as the live code)
+IMMUTABLE = ("ledger/", "names/", "codes_used/")          # created once, never rewritten (same rule as the live code)
 
 def _keymaterial():
     k = os.environ.get("BACKUP_KEY", "").strip()
