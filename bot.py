@@ -2,12 +2,16 @@ import sys, re, os, time, json, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, pipeline, store
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
-API = f"https://api.telegram.org/bot{TOKEN}"; FILE = f"https://api.telegram.org/file/bot{TOKEN}"
+BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
+LOCAL_API = bool(os.environ.get("TG_LOCAL", "").strip())            # self-hosted Bot API server: no 20 MB download limit
+TG_MAX_MB = int(os.environ.get("TG_MAX_MB", "").strip() or (200 if LOCAL_API else 20))
+_PATHMAP = [p.split("=", 1) for p in os.environ.get("TG_PATHMAP", "").split(",") if "=" in p]   # "/server/dir=/host/dir"
+API = f"{BASE}/bot{TOKEN}"; FILE = f"{BASE}/file/bot{TOKEN}"
 state = {}
 EDIT = {}
 START = time.time()
 def tg(m, **k):
-    try: return requests.post(f"{API}/{m}", data=k, timeout=60).json()
+    try: return requests.post(f"{API}/{m}", data=k, timeout=(900 if (LOCAL_API and m == "getFile") else 60)).json()
     except Exception: return {}
 def send(cid, text): EDIT.pop(cid, None); tg("sendMessage", chat_id=cid, text=text[:4000])
 class _DeliveryFailed(Exception): pass
@@ -17,8 +21,8 @@ def sendfile(cid, path, cap=""):
     except Exception: size = -1
     if size < 0:
         send(cid, "⚠️ الملف اتجهز بس مش لاقيه عندي دلوقتي. ابعت الطلب تاني من القائمة وآسف على التأخير."); return False
-    if size > 49 * 1024 * 1024:
-        send(cid, "⚠️ الملف الناتج أكبر من الحد المسموح لتيليجرام (50 ميجا). جرّب ملف أصغر أو قسّمه."); return False
+    if size > (1900 if LOCAL_API else 49) * 1024 * 1024:
+        send(cid, "⚠️ الملف الناتج أكبر من الحد المسموح لتيليجرام" + ("" if LOCAL_API else " (50 ميجا)") + ". جرّب ملف أصغر أو قسّمه."); return False
     last = ""
     for attempt in range(3):
         try:
@@ -41,6 +45,10 @@ def download(fid):
     if not (r or {}).get("ok") or not (r.get("result") or {}).get("file_path"):
         raise RuntimeError("getFile failed: " + str((r or {}).get("description"))[:120])
     p = r["result"]["file_path"]
+    if p.startswith("/"):                                   # self-hosted server returns an absolute path on disk
+        for a, b in _PATHMAP:
+            if p.startswith(a): p = b + p[len(a):]; break
+        with open(p, "rb") as f: return f.read()
     return requests.get(f"{FILE}/{p}", timeout=60).content
 TYPES = {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "🎓 رسالة دكتوراه"}
 FIELDS = {"sci": "علوم", "med": "طب وصيدلة", "eng": "هندسة", "law": "قانون", "biz": "تجارة وإدارة", "art": "آداب وإنسانيات", "edu": "تربية", "cs": "حاسبات ومعلومات", "agri": "زراعة", "rel": "شريعة ودراسات إسلامية"}
@@ -1152,7 +1160,7 @@ def step(cid):
     if start_or_queue(cid, "job", {"job": dict(job)}, label): return
     send(cid, f"تمام، بدأت. التقدير الأولي حوالي {(60 + int(job['pages']) * 4) // 60 + 1} دقيقة وبيتحسب بدقة أكتر مع التقدم، وهتشوف شريط التقدم هنا.")
 AUDIO_EXT = (".m4a", ".mp3", ".wav", ".ogg", ".oga", ".opus", ".aac", ".flac", ".amr", ".wma", ".mp4")
-TG_MAX_BYTES = 20 * 1024 * 1024   # Telegram bots cannot download anything bigger
+TG_MAX_BYTES = TG_MAX_MB * 1024 * 1024   # 20 MB on the public Bot API; larger only with the self-hosted server
 def _tg_size(msg):
     for k in ("voice", "audio", "document", "video_note", "video"):
         d = msg.get(k)
@@ -1332,7 +1340,7 @@ def on_callback(cq):
         state[cid] = {"await": "other:" + v, "job": {}}
         if v == "sim": return ask(cid, "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.", [])
         if v == "format": return ask(cid, "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.", [])
-        if v == "transcribe": return ask(cid, "🎙 تفريغ: ابعتلي رسالة صوتية أو ملف صوتي (حتى 20 ميجا) أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق. التسجيلات الطويلة بتتفرّغ على أجزاء وكل جزء بيوصلك أول ما يخلص.", [])
+        if v == "transcribe": return ask(cid, f"🎙 تفريغ: ابعتلي رسالة صوتية أو ملف صوتي (حتى {TG_MAX_MB} ميجا) أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق. التسجيلات الطويلة بتتفرّغ على أجزاء وكل جزء بيوصلك أول ما يخلص.", [])
         if v == "convert":
             return ask(cid, "تحويل أي اتجاه؟", [[("📄 من بي دي إف إلى وورد", "cv:p2w")], [("📑 من وورد إلى بي دي إف", "cv:w2p")]])
         if v == "sum":
@@ -1381,7 +1389,7 @@ def handle(msg):
         return
     _sz = _tg_size(msg)
     if _sz > TG_MAX_BYTES:
-        return send(cid, f"الملف حجمه {_sz / 1048576:.0f} ميجا، وتيليجرام ما بيسمحش للبوت يستقبل ملف أكبر من 20 ميجا. ضغّط الملف أو قسّمه لأجزاء أصغر وابعته تاني (التسجيل الصوتي الطويل ابعته على أجزاء، كل جزء حوالي 20 دقيقة أو أقل).")
+        return send(cid, f"الملف حجمه {_sz / 1048576:.0f} ميجا، وتيليجرام ما بيسمحش للبوت يستقبل ملف أكبر من {TG_MAX_MB} ميجا. ضغّط الملف أو قسّمه لأجزاء أصغر وابعته تاني (التسجيل الصوتي الطويل ابعته على أجزاء، كل جزء حوالي 20 دقيقة أو أقل).")
     st = state.get(cid)
     try:
         aw = st.get("await") if st else None
@@ -1480,7 +1488,7 @@ def _err_text(ex):
     """User-facing wording for an unexpected failure: name the cause when we know it, never a bare 'error'."""
     t = str(ex)
     if "getFile failed" in t:
-        return "ماقدرتش أنزّل الملف من تيليجرام (ممكن يكون أكبر من 20 ميجا أو الاتصال ضعيف). ابعته تاني، أو ابعت ملف أصغر أو مقسّم لأجزاء."
+        return f"ماقدرتش أنزّل الملف من تيليجرام (ممكن يكون أكبر من {TG_MAX_MB} ميجا أو الاتصال ضعيف). ابعته تاني، أو ابعت ملف أصغر أو مقسّم لأجزاء."
     return _GEN_ERR
 import hashlib
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()[:32]
