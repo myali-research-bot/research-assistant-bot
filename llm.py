@@ -118,6 +118,20 @@ def audio_try(model, prompt, media, timeout=150, temperature=0.1):
         break
     raise LLMError(last)
 
+def text_try(model, prompt, timeout=120, temperature=0.0):
+    """One text-only call on ONE chosen model. Raises LLMError on any failure."""
+    r = None
+    for attempt in range(2):
+        try: r = _call(model, [{"text": prompt}], None, False, temperature, timeout)
+        except requests.exceptions.RequestException: raise LLMError(f"{model} timeout")
+        if r.status_code == 200:
+            try: return "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"]).strip()
+            except Exception as e: raise LLMError(f"{model} parse {e}")
+        if r.status_code in (429, 500, 503) and attempt == 0 and "per day" not in r.text.lower():
+            time.sleep(10); continue
+        break
+    raise LLMError(f"{model} {r.status_code if r is not None else 'none'}")
+
 def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60):
     parts = [{"text": prompt}]
     if media: parts.append({"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}})
