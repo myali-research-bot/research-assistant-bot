@@ -65,6 +65,7 @@ def units_of(fn, spec):
         try: return int((spec.get("job") or {}).get("pages") or 1)
         except Exception: return 1
     if fn in ("translate", "summarize", "rewrite"):
+        if spec.get("_units"): return max(1, int(spec["_units"]))
         t = spec.get("text") or ""
         return max(1, math.ceil(len(t) / 1800)) if t else 1
     return 1
@@ -130,7 +131,7 @@ def price_screen(cid):
         PENDING.pop(cid, None)
         return say(cid, "حجم الطلب ده أكبر من اللي بنبيعه في طلب واحد. قسّمه لأجزاء أصغر وابعت كل جزء لوحده.")
     mx = tier_text(svc, u)
-    size = f" (لحد {mx} صفحات)" if svc in ("research", "translate", "summarize", "rewrite") else ""
+    size = f" (لحد {mx} {spec.get('_unit') or 'صفحات'})" if svc in ("research", "translate", "summarize", "rewrite") else ""
     if role == "m":
         no = acct_of(cid)
         if not no: return merchant_entry(cid)
@@ -143,7 +144,9 @@ def price_screen(cid):
         txt = f"{NAMES[svc]}{size}\nالسعر: {egp} جنيه"
         if credit >= egp: txt += f"\nعندك رصيد {credit} جنيه من قبل، هيتخصم منه."
         rows = [[("✅ موافق" + (" وابدأ" if credit >= egp else " وأدفع"), "cm:go")]]
-    if fn in ("translate", "summarize", "rewrite") and not spec.get("text"):
+    if spec.get("_units"):
+        txt += f"\n(الملف: {spec['_units']} {spec.get('_unit') or 'صفحات'}، السعر محسوب على حجمه الفعلي)"
+    elif fn in ("translate", "summarize", "rewrite") and not spec.get("text"):
         txt += "\n(السعر على أول 5 صفحات، وبيتحدد على حجم الملف)"
     B.ask(cid, txt, rows + [[("❌ إلغاء", "cm:no")]], push=False)
 
