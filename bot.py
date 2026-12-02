@@ -1593,6 +1593,7 @@ def rep_screen(cid):
     def _n(x):
         try: return int(x)
         except Exception: return 0
+    recs = {k: v for k, v in recs.items() if str(k).isdigit()}   # keys like 'a1' are owner-queued bot messages, not user reports
     nums = sorted(recs, key=_n, reverse=True)[:8]
     lines = [f"🐞 البلاغات ({len(recs)} إجمالي، آخر {len(nums)}):", ""]
     rows = []
