@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - name: Install system packages
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libreoffice-writer poppler-utils fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri >/dev/null
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libreoffice-writer libreoffice-impress poppler-utils fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri >/dev/null
       - run: pip install -r requirements.txt
       - name: Run real-key integrity test
         env:
@@ -25,7 +25,8 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
           ONLY: ${{ inputs.only }}
-        run: python -u t_integ_real.py
+        run: |
+          if [ "${{ inputs.only }}" = "pptx" ]; then python -u t_pptx_real.py; else python -u t_integ_real.py; fi
       - name: Publish output to test-output-integ branch
         if: always()
         run: |
