@@ -94,6 +94,8 @@ def gate(cid, fn, spec, label):
     try:
         if not active_for(cid) or spec.get("_paid"): return False
         svc = service_of(fn, spec)
+        if get_role(cid) == "m" and not acct_of(cid):
+            PENDING[cid] = {"fn": fn, "spec": spec, "label": label}; merchant_entry(cid); return True
         if fn == "job" and (spec.get("job") or {}).get("type") in ("master", "phd") and get_role(cid) == "s":
             say(cid, "رسائل الماجستير والدكتوراه مش متاحة في حساب الطالب."); return True
         if not svc: return False
@@ -255,12 +257,13 @@ def on_login_pin(msg, cid, no):
         alert(f"حساب {no} اتقفل مؤقتًا بعد محاولات غلط ({r[1] // 60} دقيقة)."); return say(cid, f"الحساب مقفول مؤقتًا لمدة {max(1, r[1] // 60)} دقيقة بعد محاولات غلط.")
     if r[0] == "frozen":
         alert(f"حساب {no} متجمد ومحاولة دخول اتعملت."); return say(cid, "الحساب متجمد. كلّم المسؤول.")
-    if r[0] == "slow": return say(cid, "محاولات كتير. استنى شوية وجرّب تاني.")
+    if r[0] == "slow": return merchant_entry(cid) or say(cid, "محاولات كتير. استنى شوية وجرّب تاني.")
     a2 = C.get_account(no) if re.fullmatch(r"\d{4}", no or "") else None
     if a2 and (a2.get("status") == "frozen" or a2.get("lock_until", 0) > time.time()):
         alert(f"حساب {no} اتقفل بعد محاولات دخول غلط" + (" وبقى متجمد." if a2.get("status") == "frozen" else "."))
         return say(cid, "الحساب اتقفل مؤقتًا بعد محاولات غلط.")
-    say(cid, "الرقم أو الرقم السري مش مظبوط.")
+    B.state[cid] = {"await": "cm:no"}
+    B.ask(cid, "الرقم أو الرقم السري مش مظبوط. اكتب رقم الحساب (4 أرقام) تاني، أو اطلب حساب جديد.", [[("🆕 طلب حساب تاجر", "cm:req")]], push=False)
 
 
 def resume_pending(cid):
@@ -353,7 +356,8 @@ def handle_msg(msg, uid, text):
         if aw.startswith("cm:shot:"): on_shot(msg, cid, aw.split(":", 2)[2]); return True
         if aw.startswith("cm:name:"):
             pack = aw.split(":", 2)[2]; name = (text or "").strip()[:40]
-            if not name: say(cid, "اكتب اسمك نص."); return True
+            if not re.search(r"[A-Za-z\u0600-\u06FF]{2}", name) or re.fullmatch(r"[\d\s+\-_.]+", name) or len(name) < 2:
+                say(cid, "اكتب اسمك بالحروف (مثال: أحمد محمد)."); return True
             P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
             ask_shot(cid, {"id": P, "cid": cid, "kind": "merch", "pack": pack, "name": name, "egp": C.cfg()["packs"][pack]["egp"], "status": "await_shot", "ts": time.time()}); return True
     except Exception:
@@ -420,3 +424,18 @@ def finish(cid, paid, ok):
             say(cid, "الطلب ماخلصش، فمفيش حاجة اتخصمت" + (" ورصيدك محفوظ." if kind == "m" else ". لو دفعت، المبلغ محفوظ كرصيد ليك في طلبك الجاي، أو اطلب استرجاع."))
     except Exception as ex:
         traceback.print_exc(); alert(f"فشل تسجيل {'خصم' if ok else 'إلغاء حجز'} ({acct}, {pts}, {hid}) ({type(ex).__name__}). الحجز لسه مفتوح ومحتاج مراجعة /acct.")
+
+
+def price_line(cid, fn, spec):
+    """Extra line for a confirmation screen: the price (EGP for students, points for logged-in merchants). '' when free/not applicable."""
+    try:
+        if not active_for(cid): return ""
+        svc = service_of(fn, spec)
+        if not svc: return ""
+        u = units_of(fn, spec); egp = C.student_price(svc, u)
+        if egp is None: return "\nالحجم ده أكبر من اللي بنبيعه في طلب واحد، قسّمه."
+        if get_role(cid) == "m":
+            return f"\nالتكلفة: {C.points_for(svc, u, True)} نقطة (خصم التاجر 40%)"
+        return f"\nالسعر: {egp} جنيه"
+    except Exception:
+        return ""
