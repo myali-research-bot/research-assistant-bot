@@ -1,5 +1,5 @@
 """Transcription quality layer: silence-aware cutting, strongest-model-first, context between parts, honest quality checks, safe cleanup."""
-import os, re, subprocess, shutil, difflib
+import os, re, subprocess, shutil, difflib, time
 
 PROMPT = ("Transcribe this audio exactly as spoken, word for word, with no comments, explanation or summary. "
           "The speaker may mix Arabic and English in the same sentence. Write Arabic speech in Arabic script. "
@@ -14,6 +14,10 @@ MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-flash-latest", "g
 PART_SECONDS = 480          # target length of one part
 WINDOW = 90                 # search +- this many seconds around the target for a silence to cut in
 SINGLE_MAX_BYTES = 14 * 1048576
+RETRY_WAIT = 25            # seconds to wait before retrying the strongest model after a busy/failed answer
+STRONG_TRIES = 3
+# English words written in Arabic letters (the old bug): -tion endings and common lecture terms
+_TRANSLIT = re.compile(r"\S*(?:يشن|ايشن|اشن|ميجر|ستايز|سايز|سمول|إكس|اكس)\S*")
 
 _FOREIGN = [(0x0370, 0x03FF), (0x0400, 0x04FF), (0x0590, 0x05FF), (0x0900, 0x097F), (0x0E00, 0x0E7F), (0x1100, 0x11FF),
             (0x3040, 0x30FF), (0x3130, 0x318F), (0x4E00, 0x9FFF), (0xAC00, 0xD7AF)]
@@ -111,7 +115,9 @@ def check(txt, dur):
                 if grams[i] == grams[i - n]: run += 1; best = max(best, run)
                 else: run = 1
             if (n == 1 and best >= 7) or (n == 3 and best >= 8): fl["loop"] = best
-    score = fl.get("foreign", 0) * 3 + (2 * fl.get("unclear", 0)) + (5 if "loop" in fl else 0) + (3 if "rate" in fl else 0)
+    tl = len(_TRANSLIT.findall(t))
+    if tl >= 2: fl["translit"] = tl
+    score = (min(tl, 5) * 2 if tl >= 2 else 0) + fl.get("foreign", 0) * 3 + (2 * fl.get("unclear", 0)) + (5 if "loop" in fl else 0) + (3 if "rate" in fl else 0)
     return fl, score
 
 
@@ -164,10 +170,14 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
     prompt = PROMPT + (CTX.format(ctx=ctx[-400:]) if ctx else "")
     best = (None, {}, 99, None)
     tried = 0
-    for m in models:
+    for mi, m in enumerate(models):
         if tried >= 3: break
-        try: txt = llm.audio_try(m, prompt, (part["mime"], raw), timeout)
-        except Exception: continue
+        txt = None
+        for attempt in range(STRONG_TRIES if mi == 0 else 1):    # the strongest model is retried after a pause before any weaker one is used
+            try: txt = llm.audio_try(m, prompt, (part["mime"], raw), timeout); break
+            except Exception:
+                if mi == 0 and attempt < STRONG_TRIES - 1: time.sleep(RETRY_WAIT)
+        if txt is None: continue
         tried += 1
         txt = _strip_repeat(txt, ctx)
         fl, sc = check(txt, dur)          # judged BEFORE cleanup, so removed junk still counts as a warning sign
