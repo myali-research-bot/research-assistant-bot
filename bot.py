@@ -258,6 +258,14 @@ HELP_TEXT = {
 }
 def help_menu(cid):
     ask(cid, "ℹ️ المساعدة: اختار اللي محتاج تعرفه، أو اكتب طلبك عادي مثل «اكتب بحث 8 صفحات عن ...».", HELP_ROWS)
+SECTIONS = [
+    (1, "📄 أبحاث ورسائل", [(TYPES["research"], "t:research"), (TYPES["master"], "t:master"), (TYPES["phd"], "t:phd")]),
+    (2, "🌐 اللغة والنصوص", [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite"), ("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")]),
+    (3, "📁 الملفات والمراجع", [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format"), ("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")]),
+    (4, "🎓 العروض والدراسة", [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz"), ("📄 عمل سيرة ذاتية", "o:cv")]),
+    (5, "🛠 أدوات", [(OTHER["transcribe"][0], "o:transcribe"), ("🗂 سجل أعمالي", "o:history")]),
+    (6, "👤 حسابي والمساعدة", [("💳 حسابي والدفع", "cm:home"), ("ℹ️ مساعدة", "m:help"), ("🐞 الإبلاغ عن مشكلة", "m:report"), ("📊 إحصائيات البوت", "m:stats")]),
+]
 def menu(cid):
     _state_save(cid); _MENU_SAVED.add(cid)
     state.pop(cid, None)
@@ -265,13 +273,34 @@ def menu(cid):
     if _role is None: return CU.first_screen(cid)   # owner-test mode: first screen student / merchant
     if _role == "m" and not CU.acct_of(cid): return CU.merchant_entry(cid)   # merchants log in first
     HIST.pop(cid, None); CURRENT.pop(cid, None)
-    _rows = [[(TYPES["research"], "t:research")], [(TYPES["master"], "t:master")], [(TYPES["phd"], "t:phd")],
-        [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
-        [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
-        [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل سيرة ذاتية", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")],
-        [("🐞 الإبلاغ عن مشكلة", "m:report")]] + ([[("⏪ استكمال آخر خطوة", "m:resume")]] if _state_load(cid) else []) + ([[("📊 إحصائيات البوت", "m:stats")]] if cid == OWNER else []) + ([[("💳 حسابي والدفع", "cm:home")]] if CU.active_for(cid) else [])
-    if _role == "s": _rows = [r for r in _rows if not any(d in ("t:master", "t:phd") for _t, d in r)]   # thesis is not a student choice
-    ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", _rows, nav=False)
+    _rows = [[(SECTIONS[0][1], "sec:1"), (SECTIONS[1][1], "sec:2")], [(SECTIONS[2][1], "sec:3"), (SECTIONS[3][1], "sec:4")], [(SECTIONS[4][1], "sec:5"), (SECTIONS[5][1], "sec:6")]]
+    if _state_load(cid): _rows.append([("⏪ استكمال آخر خطوة", "m:resume")])
+    ask(cid, "مكتب الأستاذ — اختار القسم:", _rows, nav=False)
+def section_rows(cid, n):
+    """The buttons of one main-menu section (same callbacks as before the split). Student: no thesis; account section carries payment/help/report/stats."""
+    role = CU.get_role(cid) if CU.active_for(cid) else "-"
+    rows = []
+    for lab, d in SECTIONS[n - 1][2]:
+        if d == "cm:home" and not CU.active_for(cid): continue
+        if d == "m:stats" and cid != OWNER: continue
+        if role == "s" and d in ("t:master", "t:phd"): continue
+        rows.append((lab, d))
+    return _pair(rows)
+def _pair(items):
+    """Two buttons per row, except the long thesis/research buttons which go one per row."""
+    out, buf = [], []
+    for lab, d in items:
+        if d.startswith("t:"): out.append([(lab, d)]); continue
+        buf.append((lab, d))
+        if len(buf) == 2: out.append(buf); buf = []
+    if buf: out.append(buf)
+    return out
+def section_screen(cid, n):
+    try: n = int(n)
+    except Exception: return menu(cid)
+    if not 1 <= n <= len(SECTIONS): return menu(cid)
+    if CU.active_for(cid) and CU.get_role(cid) == "m" and not CU.acct_of(cid): return CU.merchant_entry(cid)
+    ask(cid, SECTIONS[n - 1][1] + " — اختار الخدمة:", section_rows(cid, n))
 active = {}
 QUEUE = {}
 QLOCK = threading.Lock()
@@ -1240,6 +1269,7 @@ def on_callback(cq):
     EDIT[cid] = cq["message"]["message_id"]
     k, _, v = data.partition(":")
     if k == "cm": return CU.on_cb(cid, v)
+    if k == "sec": return section_screen(cid, v)
     if k == "cmo": return CU.on_owner_cb(cid, v)
     if k == "rp":
         if cid != OWNER: return menu(cid)
