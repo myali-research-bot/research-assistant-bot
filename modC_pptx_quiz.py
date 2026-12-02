@@ -145,17 +145,45 @@ def _doc_parts(doc):
 
 # ================================================================ PPTX
 def _bullets_extractive(text, k):
+    flow = re.sub(r"\s*\n\s*", " ", text)
+    flow = re.sub(r"(?<![0-9A-Za-z\u0621-\u064A])[0-9]{1,3}(?![0-9A-Za-z\u0621-\u064A])", " ", flow)
+    flow = re.sub(r"\s+(مقدمة|تمهيد|خاتمة|الخلاصة)\s+", r". \1 ", flow)
+    raw = []
+    for s in re.split(r"(?<=[.!؟?…])\s+", flow):
+        s = re.sub(r"^[:0-9 ]*(مقدمة|تمهيد|خاتمة|الخلاصة)\s+", "", s.strip())
+        if s.strip():
+            raw.append(s.strip())
+    terminated, fragments = [], []
+    for s in raw:
+        if s[-1] in ".!?؟?…":
+            terminated.append(s)
+        else:
+            fragments.append(s)
+    pool = terminated if terminated else fragments
     out = []
-    for s in _sentences(text):
+    for s in pool:
+        while len(s) > 140:
+            cut = max(s.rfind("؛", 40, 140), s.rfind("،", 40, 140))
+            if cut < 0:
+                cut = s.rfind(" ", 60, 140)
+            if cut < 0:
+                break
+            out.append(s[:cut])
+            s = s[cut + 1:].strip()
+        out.append(s)
+    res = []
+    for s in out:
         s = _clean_bullet(s)
+        if s.endswith("؛"):
+            s = s[:-1] + "."
         if not s or _URLISH.search(s):
             continue
-        if len(s) > 120:
-            s = s[:118].rsplit(" ", 1)[0] + "…"
-        out.append(s)
-        if len(out) >= k:
+        if len(s) > 140 or len(s.split()) < 3:
+            continue
+        res.append(s)
+        if len(res) >= k:
             break
-    return out
+    return res
 
 
 def _gen_bullets(heading, text, k, ar, clock):
@@ -163,20 +191,23 @@ def _gen_bullets(heading, text, k, ar, clock):
     prompt = (
         "TASK: bullets\nK=%d\n"
         "لخّص النص التالي في %d نقاط قصيرة لشريحة عرض تقديمي، باللغة %s.\n"
-        "الشروط: كل نقطة جملة قصيرة (حتى 14 كلمة). استخدم المعلومات الموجودة في النص فقط ولا تضف أي معلومة أو رقم أو اسم غير موجود فيه. "
-        "بدون تنسيق ماركداون وبدون نجوم وبدون ترقيم. أعد JSON فقط بالشكل {\"bullets\": [\"...\", \"...\"]}.\n"
+        "الشروط: كل نقطة جملة كاملة قصيرة (حتى 14 كلمة) تنتهي بعلامة ترقيم صحيحة. استخدم المعلومات الموجودة في النص فقط ولا تضف أي معلومة أو رقم أو اسم غير موجود فيه. "
+        "بدون تنسيق ماركداون وبدون نجوم وبدون ترقيم. اكتب أيضاً عنواناً قصيراً للشريحة: عبارة اسمية من 2 إلى 4 كلمات تعبّر عن موضوع الجزء، وليست أول جملة منه. "
+        "أعد JSON فقط بالشكل {\"title\": \"عنوان قصير\", \"bullets\": [\"...\", \"...\"]}.\n"
         "عنوان القسم: %s\nTEXT:\n%s\nEND_TEXT" % (k, k, lang, heading, text[:12000]))
     data = _ask_json(prompt, clock)
     items = []
-    if isinstance(data, dict) and isinstance(data.get("bullets"), list):
-        for b in data["bullets"]:
-            b = _clean(b)
-            if len(b) < 8 or not _nums_ok(b, text):
-                continue
-            if len(b) > 130:
-                b = b[:128].rsplit(" ", 1)[0] + "…"
-            items.append(b)
-    return items[:k]
+    title = None
+    if isinstance(data, dict):
+        if isinstance(data.get("title"), str):
+            title = _clean(data["title"])[:60] or None
+        if isinstance(data.get("bullets"), list):
+            for b in data["bullets"]:
+                b = _clean(b)
+                if len(b) < 8 or len(b) > 140 or not _nums_ok(b, text):
+                    continue
+                items.append(b)
+    return title, items[:k]
 
 
 def _fit_size(paras, width_in, height_in, ar, max_pt=28, min_pt=20, space_pt=10):
@@ -247,13 +278,36 @@ def _drop_refs_section(t):
 
 
 _URLISH = re.compile(r"(doi\.org|https?://|www\.)", re.I)
-def _topic_title(tx):
-    for s in _sentences(tx):
-        s = _clean_bullet(s)
-        words = s.split()
-        if len(words) >= 3:
-            return " ".join(words[:7])[:60]
-    return None
+_STOP_AR = set("في من على إلى الى عن أن إن ان الذي التي هذه هذا تلك ذلك مع كما بين بعد قبل عند حيث كل أي إذا اذا قد هو هي هم كان كانت يكون تكون غير بينما مما وما لما حتى إذ اذ أو او لا لم لن ليس ليست منذ عبر ضد حول لدى عندما أثناء اثناء نحو حسب خلال دون منها منه إليها إليه عليها عليه فيها فيه لها له دراسة أظهرت اظهرت أشارت اشارت هدفت تهدف نتائج أيضا ايضا مقدمة خاتمة بالتالي بالإضافة بالاضافة علاوة وأيضا لذلك وذلك حيثما أما اما فقد وقد تشهد يشهد باتت بات تبرز يبرز".split())
+def _chunk_label(tx):
+    toks = re.findall(r"[\u0621-\u064A]+", tx)
+    best, bc, seen = None, 0, {}
+    for i in range(len(toks) - 1):
+        a, b = toks[i], toks[i + 1]
+        if len(a) < 4 or len(b) < 4 or a in _STOP_AR or b in _STOP_AR:
+            continue
+        bg = a + " " + b
+        seen[bg] = seen.get(bg, 0) + 1
+        if seen[bg] > bc:
+            best, bc = bg, seen[bg]
+    return best
+
+
+_COVER_LINE = re.compile(r"^(جامعة|جامعه|كلية|كليه|معهد|قسم|بحث|رسالة|مذكرة|مذكره|تقرير|مشروع|university|faculty|institute|college|school|research|thesis|report|paper)\b", re.I)
+_AUTHOR_LINE = re.compile(r"(إعداد|اعداد|إشراف|اشراف|الطالب|الطالبة|الباحث|الباحثة|supervisor|prepared|submitted)", re.I)
+def _strip_cover_meta(t):
+    out = []
+    for ln in t.split("\n"):
+        s = ln.strip()
+        if not s:
+            out.append(ln)
+            continue
+        if re.match(r"^\d{4}$", s):
+            continue
+        if len(s) < 60 and (_COVER_LINE.match(s) or _AUTHOR_LINE.search(s)):
+            continue
+        out.append(ln)
+    return "\n".join(out)
 
 
 def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
@@ -270,6 +324,13 @@ def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
     notes = []
     parts, ar = _doc_parts(doc)
     parts = [(h, _drop_refs_section(t)) for h, t in parts]
+    if parts:
+        _nt = re.sub(r"[^\u0621-\u064AA-Za-z0-9]", "", _clean(doc.get("title") or ""))
+        def _title_line(ln):
+            nl = re.sub(r"[^\u0621-\u064AA-Za-z0-9]", "", ln)
+            return nl and len(nl) > 4 and nl in _nt
+        t0 = "\n".join(ln for ln in _strip_cover_meta(parts[0][1]).split("\n") if not _title_line(ln))
+        parts[0] = (parts[0][0], t0)
     parts = [(h, t) for h, t in parts if len(t.strip()) > 80]
     L = _labels(ar)
     title = _clean(doc.get("title")) or ("عرض تقديمي" if ar else "Presentation")
@@ -330,22 +391,31 @@ def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
     fallback_cnt = 0
     seen_h = {}
     for i, (hd, tx, k, part) in enumerate(work):
-        bl = _gen_bullets(hd, tx, k, ar, clock)
+        gen_title, bl = _gen_bullets(hd, tx, k, ar, clock)
         if len(bl) < 3:
             bl2 = _bullets_extractive(tx, k)
             if len(bl2) > len(bl):
                 bl = bl2
                 fallback_cnt += 1
-        if not bl:
-            bl = [tx[:120]]
         bl = [c for c in (_clean_bullet(x) for x in bl) if len(c.split()) >= 3 and not _URLISH.search(c)]
         if not bl:
-            bl = [_clean_bullet(tx[:120])]
+            sents = [s for s in (_clean_bullet(x) for x in _sentences(tx)) if len(s.split()) >= 3 and not _URLISH.search(s)]
+            bl = sents[:k] or [_clean_bullet(tx[:140])]
         disp = hd
         if hd.strip() in ("النص", "Text"):
-            disp = _topic_title(tx) or hd
+            lbl = gen_title or _chunk_label(tx)
+            lead = re.sub(r"\s+", " ", tx.strip())[:60]
+            if re.match(r"^[:0-9 ]*(مقدمة|تمهيد)", lead):
+                lbl = lbl if gen_title else "المقدمة"
+            if re.match(r"^[:0-9 ]*(خاتمة|الخلاصة|الاستنتاج)", lead):
+                lbl = lbl if gen_title else "الخلاصة"
+            disp = lbl or hd
             if part and disp == hd:
                 disp = "%s (%d/%d)" % (hd, part[0] + 1, part[1])
+        _n = lambda x: re.sub(r"[^\u0621-\u064AA-Za-z0-9]", "", x)
+        bl = [c for c in bl if _n(c)[:25] != _n(disp)[:25] and _n(c)[:25] != _n(title)[:25]]
+        if not bl:
+            bl = [_chunk_label(tx) or disp]
         if disp in seen_h:
             seen_h[disp] += 1
             disp = "%s (%d)" % (disp, seen_h[disp])
