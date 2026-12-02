@@ -184,4 +184,55 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
         txt = cleanup(txt)
         if sc < best[2] or best[0] is None: best = (txt, fl, sc, m)
         if sc == 0: break
+    txt, fl, sc, m = best
+    if txt and ("translit" in fl or _low_latin(txt)):
+        new, repl = relatinize(llm, txt)
+        if new:
+            fl2, sc2 = check(new, dur)
+            fl2["relatinized"] = repl
+            best = (new, fl2, sc2, m)
     return best
+
+RELAT_PROMPT = ("The text below is a transcript of Egyptian Arabic speech from a university lecture. Some English words and terms were wrongly written in Arabic letters. "
+                "Rewrite the text and change ONLY those words: write each of them in Latin letters with its correct English spelling (a clear English word or term only). "
+                "Do not change, add, remove, translate or reorder any other word. Keep the punctuation, the line breaks and the paragraphs exactly. "
+                "If you are not sure which English word it was, leave that word exactly as it is. Return only the text.\n\n<<<\n{t}\n>>>")
+_LAT = re.compile(r"[A-Za-z]")
+_ARB = re.compile(r"[\u0600-\u06FF]")
+
+
+def _low_latin(t):
+    """Mostly-Arabic text with almost no Latin words: English terms may be hiding in Arabic letters (the check can not list them all)."""
+    w = t.split()
+    return len(w) >= 40 and sum(1 for x in w if _LAT.search(x)) / len(w) < 0.08
+
+
+def relat_guard(old, new):
+    """Accept the rewrite only if it changed nothing except turning short runs of Arabic-letter words into Latin words.
+    Returns (ok, violations_ratio, replaced_count)."""
+    a, b = old.split(), new.split()
+    if not a or not b: return False, 1.0, 0
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    viol = repl = 0
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal": continue
+        o, n = a[i1:i2], b[j1:j2]
+        if tag == "replace" and 1 <= len(o) <= 3 and 1 <= len(n) <= 4 and any(_LAT.search(x) for x in n) and sum(1 for x in n if _ARB.search(x)) <= 2:
+            repl += 1
+        else: viol += max(len(o), len(n))
+    ratio = viol / max(1, len(a))
+    return ratio <= 0.10 and _foreign_chars(new) == [] and repl > 0, round(ratio, 3), repl
+
+
+def relatinize(llm, txt, models=None, timeout=120):
+    """Second pass for a part that still has English in Arabic letters. Text only, strongest model, guarded. Returns (new_text, replaced) or (None, 0)."""
+    if not txt or len(txt) > 14000: return None, 0
+    for m in (models or MODELS)[:2]:
+        for attempt in range(2):
+            try: out = llm.text_try(m, RELAT_PROMPT.format(t=txt), timeout)
+            except Exception:
+                time.sleep(RETRY_WAIT); continue
+            ok, ratio, repl = relat_guard(txt, out or "")
+            if ok: return out.strip(), repl
+            break
+    return None, 0
