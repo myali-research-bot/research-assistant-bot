@@ -121,3 +121,27 @@ def create(path, data):
                 return False
             except Exception: time.sleep(2)
     return False
+
+def walk():
+    """Every file path in the store (all folders), for the backup. [] when the listing cannot be read."""
+    if not ON: return []
+    if LOCAL:
+        out = []
+        for d, _ds, fs in os.walk(LDIR):
+            for f in fs:
+                if f.endswith(".json") or f.endswith(".txt"): out.append(os.path.relpath(os.path.join(d, f), LDIR).replace(os.sep, "/"))
+        return sorted(out)
+    try:
+        base = f"https://api.github.com/repos/{REPO}"
+        br = requests.get(base, headers=H, timeout=30).json().get("default_branch") or "main"
+        r = requests.get(f"{base}/git/trees/{br}?recursive=1", headers=H, timeout=60).json()
+        if r.get("truncated"): return []   # incomplete listing: refuse rather than back up half
+        return sorted(t["path"] for t in r.get("tree", []) if t.get("type") == "blob")
+    except Exception: return []
+def get_text(path):
+    """Raw text of one file, or None."""
+    if LOCAL:
+        try: return open(_lp(path), encoding="utf-8").read()
+        except Exception: return None
+    try: t, _s = _get(path); return t
+    except Exception: return None
