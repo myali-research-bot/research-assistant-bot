@@ -1436,6 +1436,9 @@ def run_command(cid, text):
     return True
 def on_callback(cq):
     cid = cq["message"]["chat"]["id"]; data = cq.get("data", "")
+    if guard(cid, (cq.get("from") or {}).get("id")):
+        if cq.get("id"): tg("answerCallbackQuery", callback_query_id=cq["id"])
+        return
     _stats_touch(cid)
     if cq.get("id"): tg("answerCallbackQuery", callback_query_id=cq["id"])
     EDIT[cid] = cq["message"]["message_id"]
@@ -1760,8 +1763,73 @@ def do_tsum(cid, tid, mode):
         run_feature(cid, TSUM_MODES[mode][0], fn, "tsum")
     finally: _TSUM_RUN.pop(key, None)
 
+# ------------------------------------------------------------------ owner ban/unban + per-user rate limit
+RL_MAX = 20; RL_WINDOW = 60.0; RL_NOTICE_GAP = 30.0
+_RL = {}; _RL_NOTE = {}; _BAN = [None]; _BLOCK = threading.Lock()
+def _ban_load():
+    if _BAN[0] is None:
+        d = store.get("config/banned.json") if store.ON else None
+        _BAN[0] = d if isinstance(d, dict) and isinstance(d.get("ids"), dict) else {"ids": {}}
+    return _BAN[0]
+def is_banned(cid): return str(cid) in _ban_load()["ids"]
+def guard(cid, uid=None):
+    """None = go on. 'banned' / 'slow' = the request was answered here and must stop. The owner is never limited."""
+    if cid == OWNER or uid == OWNER: return None
+    if is_banned(cid):
+        if time.time() - _RL_NOTE.get(("b", cid), 0) > 600:
+            _RL_NOTE[("b", cid)] = time.time(); send(cid, "حسابك موقوف حاليًا. لو شايف إن ده غلط تواصل مع صاحب البوت.")
+        return "banned"
+    now = time.time()
+    with _BLOCK:
+        q = _RL.setdefault(cid, []); q[:] = [t for t in q if now - t < RL_WINDOW]; q.append(now); n = len(q)
+    if n > RL_MAX:
+        if now - _RL_NOTE.get(("r", cid), 0) > RL_NOTICE_GAP:
+            _RL_NOTE[("r", cid)] = now; send(cid, "⏳ بتبعت بسرعة كبيرة. استنى دقيقة وكمّل، ورسائلك الزيادة اتتجاهلت.")
+        return "slow"
+    return None
+def _find_user(arg):
+    """chat id, or @username / exact name from the users list. Returns (cid or None, error text or None)."""
+    arg = (arg or "").strip()
+    if not arg: return None, "اكتب رقم المستخدم أو @username. مثال: /ban 123456789"
+    if re.fullmatch(r"-?\d{3,15}", arg): return int(arg), None
+    d = store.get("users.json") if store.ON else None
+    d = d if isinstance(d, dict) else {}
+    key = arg.lstrip("@").lower()
+    hits = [k for k, v in d.items() if isinstance(v, dict) and (str(v.get("username", "")).lower() == key or str(v.get("name", "")).strip().lower() == arg.lower())]
+    if len(hits) == 1: return int(hits[0]), None
+    if not hits: return None, "ملقيتش المستخدم ده. استخدم رقم المستخدم."
+    return None, "فيه أكتر من مستخدم بنفس الاسم. استخدم الرقم بدل الاسم."
+def owner_ban(cid, text):
+    cmd, _, arg = text.partition(" ")
+    cmd = cmd.split("@")[0].lower()
+    if cmd == "/banned":
+        ids = _ban_load()["ids"]
+        return send(cid, "المحظورين:\n" + "\n".join(f"• {k}" + (f" ({v.get('note')})" if v.get("note") else "") for k, v in ids.items()) if ids else "مفيش مستخدمين موقوفين.")
+    arg = arg.strip(); first = arg.split(" ", 1)[0]
+    if re.fullmatch(r"-?\d{3,15}", first): who, note = first, arg[len(first):].strip()[:60]   # id, then an optional note
+    else: who, note = arg, ""                                                                 # @username or a full name
+    target, err = _find_user(who)
+    if err: return send(cid, err)
+    if target == OWNER: return send(cid, "مينفعش توقف حسابك أنت.")
+    with _BLOCK:
+        d = _ban_load()
+        if cmd == "/ban":
+            if str(target) in d["ids"]: return send(cid, f"المستخدم {target} موقوف بالفعل.")
+            d["ids"][str(target)] = {"ts": int(time.time()), "note": note}
+        else:
+            if str(target) not in d["ids"]: return send(cid, f"المستخدم {target} مش موقوف.")
+            d["ids"].pop(str(target))
+        ok = store.put("config/banned.json", d) if store.ON else False
+    if not ok:
+        _BAN[0] = None; return send(cid, "معرفتش أحفظ التغيير دلوقتي، جرّب تاني. مفيش حاجة اتغيّرت.")
+    if cmd == "/ban":
+        n = len(QUEUE.pop(target, []) or []); _queue_save(target) if n else None
+        send(cid, f"✅ المستخدم {target} اتوقف." + (f" واتلغى {n} طلب من طابوره." if n else "") + (" ملحوظة: الشغل اللي شغال دلوقتي هيخلص عادي." if target in active else ""))
+    else: send(cid, f"✅ المستخدم {target} اتفك الإيقاف عنه.")
+
 def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
+    if guard(cid, uid): return
     register_user(msg)
     _stats_touch(cid)
     text = (msg.get("text") or msg.get("caption") or "").strip()
@@ -1778,6 +1846,9 @@ def handle(msg):
     if text.startswith("/stats"):
         if uid != OWNER: return menu(cid)   # owner-only
         return stats_screen(cid)
+    if text.split(" ")[0].split("@")[0].lower() in ("/ban", "/unban", "/banned"):
+        if uid != OWNER: return menu(cid)   # owner-only
+        return owner_ban(cid, text)
     if text.startswith("/backup"):
         if uid != OWNER: return menu(cid)   # owner-only
         return backup_cb(cid, "now")
