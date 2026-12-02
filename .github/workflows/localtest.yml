@@ -1,0 +1,62 @@
+name: localtest
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: localapi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install system packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg poppler-utils >/dev/null
+      - run: pip install -q -r requirements.txt
+      - name: Check secrets format and the test bot (prints only yes/no)
+        env:
+          T: ${{ secrets.TEST_TG_TOKEN }}
+          H: ${{ secrets.TG_API_HASH }}
+        run: |
+          echo "token has colon: $(echo "$T" | grep -c ':')"
+          echo "hash is 32 hex: $(echo "$H" | grep -Ec '^[0-9a-f]{32}$')"
+          echo "token is 32 hex: $(echo "$T" | grep -Ec '^[0-9a-f]{32}$')"
+          code=$(curl -s -o /tmp/me.json -w '%{http_code}' "https://api.telegram.org/bot${T}/getMe"); echo "cloud getMe http=$code ok=$(jq -r .ok /tmp/me.json 2>/dev/null) username=$(jq -r .result.username /tmp/me.json 2>/dev/null)"
+      - name: Start the local Bot API server
+        env:
+          H: ${{ secrets.TG_API_HASH }}
+        run: |
+          mkdir -p /tmp/tgdata
+          t0=$SECONDS
+          docker run -d --name tgapi --network host --user "$(id -u):$(id -g)" -v /tmp/tgdata:/var/lib/telegram-bot-api -e TELEGRAM_API_ID=37990868 -e TELEGRAM_API_HASH="$H" -e TELEGRAM_LOCAL=1 -e TELEGRAM_VERBOSITY=2 aiogram/telegram-bot-api:latest
+          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:8081/ && break; sleep 1; done
+          echo "docker pull+start seconds: $((SECONDS-t0))"
+          docker ps --format '{{.Names}} {{.Status}}'
+          docker logs tgapi 2>&1 | tail -5
+      - name: Log the test bot out of the public server and check it on the local one
+        env:
+          T: ${{ secrets.TEST_TG_TOKEN }}
+        run: |
+          curl -s "https://api.telegram.org/bot${T}/logOut" | jq -c '{ok,description}'
+          sleep 3
+          for i in 1 2 3 4 5 6; do r=$(curl -s "http://localhost:8081/bot${T}/getMe"); echo "$r" | jq -c '{ok,username:.result.username,desc:.description}'; echo "$r" | grep -q '"ok":true' && break; sleep 10; done
+      - name: Run the bot against the local server (test bot only)
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TEST_TG_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OWNER_ID: "5550669288"
+          TG_BASE: http://localhost:8081
+          TG_LOCAL: "1"
+          TG_PATHMAP: /var/lib/telegram-bot-api=/tmp/tgdata
+          TG_MAX_MB: "200"
+        run: |
+          timeout 3300 python -u bot.py || true
+      - name: Server log tail
+        if: always()
+        run: docker logs tgapi 2>&1 | tail -40; ls -la /tmp/tgdata | head
