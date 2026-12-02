@@ -272,6 +272,42 @@ STAT_FEATURES = {
     "cv_build": "📄 عمل CV",
     "report": "🐞 الإبلاغ عن مشكلة",
 }
+
+RATEPEND = {}      # cid -> feature kind awaiting a star tap
+_RATINGS = [None]  # lazy cache of ratings.json: {"stars": {kind: {"1".."5": n}}, "entries": [{"kind","stars","type","text","ts"}]}
+
+def _ratings():
+    """Load ratings.json once. Counters and short user-typed texts only, never user documents."""
+    if _RATINGS[0] is None:
+        d = store.get("ratings.json")
+        if not isinstance(d, dict): d = {}
+        if not isinstance(d.get("stars"), dict): d["stars"] = {}
+        if not isinstance(d.get("entries"), list): d["entries"] = []
+        _RATINGS[0] = d
+    return _RATINGS[0]
+
+def _rate_save():
+    try:
+        if store.ON: store.put("ratings.json", _ratings())
+    except Exception: traceback.print_exc()
+
+def _rate_add(kind, stars):
+    m = _ratings()["stars"].setdefault(kind or "other", {})
+    k = str(stars); m[k] = m.get(k, 0) + 1
+    _rate_save()
+
+def _rate_text(kind, stars, typ, text):
+    d = _ratings()
+    d["entries"].append({"kind": kind or "other", "stars": int(stars), "type": typ, "text": (text or "")[:160], "ts": int(time.time())})
+    d["entries"] = d["entries"][-80:]
+    _rate_save()
+
+def rate_ask(cid, kind):
+    """Post-result 5-star prompt; the kind travels to the rate callbacks so /stats breaks ratings down per service."""
+    if QUEUE.get(cid): return
+    RATEPEND[cid] = kind
+    ask(cid, "تحب تعمل حاجة تانية؟ ولو عندك ثانية، قيّم النتيجة من 1 لـ 5 ⭐",
+        [[(f"{i}⭐", f"rate:{i}") for i in (1, 2, 3)], [(f"{i}⭐", f"rate:{i}") for i in (4, 5)], [("🏠 القائمة الرئيسية", "m:menu")]])
 _STATS_LOCK = threading.Lock(); _STATS = None; _STATS_FLUSH = [None]
 
 def _stats_day():
@@ -377,6 +413,53 @@ def _stats_report():
         d = time.strftime("%Y-%m-%d", tm)
         x = days.get(d, {"active": set(), "uses": 0})
         lines.append(f"{_WD_AR[tm.tm_wday]} {d[8:10]}/{d[5:7]}: {len(x['active'])} · {x['uses']}")
+    try:
+        d = _ratings()
+        tot = {str(i): sum(m.get(str(i), 0) for m in d["stars"].values()) for i in range(1, 6)}
+        n_all = sum(tot.values())
+        if n_all:
+            avg = sum(i * tot[str(i)] for i in range(1, 6)) / n_all
+            lines += ["", f"⭐ التقييمات: متوسط {avg:.1f} من 5 (إجمالي {n_all} تقييم)",
+                      "حسب النجوم: " + " · ".join(f"{i}⭐:{tot[str(i)]}" for i in range(5, 0, -1)), "حسب الخدمة:"]
+            def _avg(m):
+                n = sum(m.get(str(i), 0) for i in range(1, 6))
+                return (sum(i * m.get(str(i), 0) for i in range(1, 6)) / n, n) if n else (0, 0)
+            for k in sorted(d["stars"], key=lambda k: -sum(d["stars"][k].values())):
+                a, n = _avg(d["stars"][k])
+                lines.append(f"  • {STAT_FEATURES.get(k, k)}: {a:.1f}⭐ ({n} تقييم)")
+            probs = [e for e in d["entries"] if isinstance(e, dict) and e.get("type") == "problem" and e.get("text")]
+            inqs = [e for e in d["entries"] if isinstance(e, dict) and e.get("type") == "inquiry" and e.get("text")]
+            if probs:
+                cnt = {}
+                for e in probs:
+                    w = " ".join(str(e["text"]).split())[:40].lower()
+                    cnt[w] = cnt.get(w, 0) + 1
+                top = sorted(cnt.items(), key=lambda kv: -kv[1])[:3]
+                lines.append("😞 أكتر حاجة ضايقت الناس: " + " · ".join(f"{w} ({n})" for w, n in top))
+                lines.append("المشاكل المسجلة (تقييم 1-3⭐):")
+                for e in probs[-3:]:
+                    lines.append(f"  • [{STAT_FEATURES.get(e.get('kind'), e.get('kind'))}] {str(e['text'])[:70]}")
+            if inqs:
+                lines.append("اقتراحات واستفسارات (تقييم 4⭐):")
+                for e in inqs[-3:]:
+                    lines.append(f"  • [{STAT_FEATURES.get(e.get('kind'), e.get('kind'))}] {str(e['text'])[:70]}")
+        reps = store.get("reports.json")
+        if isinstance(reps, dict) and reps:
+            def _day_of(ts):
+                return time.strftime("%Y-%m-%d", time.gmtime((ts or 0) + 7200)) if ts else ""
+            n_today = sum(1 for r in reps.values() if isinstance(r, dict) and _day_of(r.get("ts")) == today)
+            users = store.get("users.json") or {}
+            lines += ["", f"🐞 البلاغات: النهارده {n_today} · الإجمالي {len(reps)}"]
+            def _rid(x):
+                try: return int(x)
+                except Exception: return 0
+            for rid in sorted(reps, key=_rid)[-3:]:
+                r = reps[rid]
+                if not isinstance(r, dict): continue
+                u = users.get(str(r.get("cid"))) or {}
+                who = (u.get("name") or "").strip() or str(r.get("cid"))
+                lines.append(f"  • {who}: {str(r.get('text'))[:70]}")
+    except Exception: traceback.print_exc()
     return "\n".join(lines)
 
 
@@ -565,7 +648,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).\n" + integrity_note(res.get("integrity") or {}))
         sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
         _record_job(cid, job, res["title"], res["pages"])
-        if not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
+        rate_ask(cid, "job")
     except llm.LLMError:
         send(cid, "⏸️ التجهيز وقف مؤقتاً لظرف خارجي عنّا. اللي اتكتب لحد دلوقتي محفوظ، ومش هيتمسح. جرّب تاني بعد 30 دقيقة من القائمة وهيكمّل من آخر نقطة وصلتلها بشكل أسرع.")
     except Exception:
@@ -576,7 +659,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         if jid: store.delete(f"jobs/{jid}.json")
         _pump_queue(cid)
 
-def run_feature(cid, title, fn):
+def run_feature(cid, title, fn, kind=""):
     """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
     a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=10)
     t0 = time.time(); r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, 60)); mid = (r.get("result") or {}).get("message_id")
@@ -605,7 +688,8 @@ def run_feature(cid, title, fn):
         res_out = None
     finally:
         active.pop(cid, None)
-    if not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
+    if res_out is not None: rate_ask(cid, kind)
+    elif not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
     _pump_queue(cid)
     return res_out
 def get_file(msg):
@@ -625,7 +709,7 @@ def do_similarity(cid, msg, text):
     elif text and len(text.split()) >= 30: src["text"] = text
     else: return send(cid, "ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل).")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "فحص التشابه", lambda prog: modA_similarity.check_similarity(src, wd, prog))
+    run_feature(cid, "فحص التشابه", lambda prog: modA_similarity.check_similarity(src, wd, prog), "similarity")
 def _transcript_of(msg, text):
     media = media_of(msg)
     if media:
@@ -648,6 +732,7 @@ def do_translate(cid, msg, text):
             sendfile(cid, path, "الترجمة")
         else:
             for chunk in _split_msg(out): send(cid, chunk)
+        rate_ask(cid, "translate")
     except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
     except Exception: traceback.print_exc(); send(cid, "حصل خطأ، جرّب تاني.")
     finally: active.pop(cid, None)
@@ -664,7 +749,7 @@ def do_rewrite(cid, msg, text, mode):
             res["files"] = [{"path": path, "caption": "النص بعد إعادة الصياغة"}]
             res["text"] = "النص طويل فجهزتهولك في ملف Word."
         return res
-    run_feature(cid, "إعادة صياغة (" + RW_LABELS.get(mode, mode) + ")", fn)
+    run_feature(cid, "إعادة صياغة (" + RW_LABELS.get(mode, mode) + ")", fn, "rewrite")
 def _format_fn(path, out, prog):
     prog("بنسق الملف…")
     if is_formatted_docx(path):
@@ -680,7 +765,7 @@ def do_format(cid, msg):
     if not path or not (path.lower().endswith(".docx") or "wordprocessingml" in (mime or "")):
         return send(cid, "ابعتلي ملف Word (صيغة docx) عشان أنسقه.")
     out = os.path.join(tempfile.mkdtemp(), "formatted.docx")
-    run_feature(cid, "تنسيق ملف", lambda prog: _format_fn(path, out, prog))
+    run_feature(cid, "تنسيق ملف", lambda prog: _format_fn(path, out, prog), "format")
 def do_transcribe(cid, msg):
     media = media_of(msg)
     if not media: return send(cid, "ابعتلي رسالة صوتية أو صورة فيها نص.")
@@ -690,6 +775,7 @@ def do_transcribe(cid, msg):
         t = (j.get("text") or "").strip()
         if not t: return send(cid, "مقدرتش أطلع نص واضح من الملف، جرّب تسجيل أو صورة أوضح.")
         for chunk in _split_msg(t): send(cid, chunk)
+        rate_ask(cid, "transcribe")
     except Exception: traceback.print_exc(); send(cid, "حصل خطأ أثناء التفريغ، جرّب تاني.")
     finally: active.pop(cid, None)
 def _text_source(msg, text):
@@ -744,10 +830,10 @@ def do_convert(cid, msg, direction):
     wd = tempfile.mkdtemp()
     if direction == "p2w":
         if not path.lower().endswith(".pdf"): return send(cid, "ده مش ملف PDF، ابعت PDF أو غيّر الاتجاه من القائمة.")
-        run_feature(cid, "تحويل PDF إلى Word", lambda prog: modB_convert.pdf_to_word(path, wd, prog))
+        run_feature(cid, "تحويل PDF إلى Word", lambda prog: modB_convert.pdf_to_word(path, wd, prog), "convert")
     else:
         if not path.lower().endswith((".docx", ".doc")): return send(cid, "ده مش ملف Word، ابعت docx أو غيّر الاتجاه من القائمة.")
-        run_feature(cid, "تحويل Word إلى PDF", lambda prog: modB_convert.word_to_pdf(path, wd, prog))
+        run_feature(cid, "تحويل Word إلى PDF", lambda prog: modB_convert.word_to_pdf(path, wd, prog), "convert")
 def do_summarize(cid, msg, text, length):
     import modB_convert
     t, path = _text_source(msg, text)
@@ -755,7 +841,7 @@ def do_summarize(cid, msg, text, length):
     src_d = {"path": path} if path else {"text": t}
     lang = "ar" if (t and _mostly_ar(t)) or path else "en"
     wd = tempfile.mkdtemp()
-    run_feature(cid, "تلخيص", lambda prog: modB_convert.summarize(src_d, length, lang, wd, prog))
+    run_feature(cid, "تلخيص", lambda prog: modB_convert.summarize(src_d, length, lang, wd, prog), "summarize")
 def _doc_dict(title, body):
     paras = [p.strip() for p in re.split(r"\n\s*\n", body or "") if p.strip()]
     return {"title": title or "عرض تقديمي", "intro": "", "sections": [("النص", "\n\n".join(paras))], "conclusion": "", "refs": [], "meta": {}}
@@ -785,14 +871,14 @@ def do_pptx(cid, msg, text):
     if not t or len(t) < 100: return send(cid, "النص قصير جداً لعمل عرض، ابعت نص أطول أو ملف فيه محتوى.")
     title = _deck_title(t)
     wd = tempfile.mkdtemp()
-    run_feature(cid, "عرض تقديمي", lambda prog: modC_pptx_quiz.make_pptx(_doc_dict(title, t), wd, prog))
+    run_feature(cid, "عرض تقديمي", lambda prog: modC_pptx_quiz.make_pptx(_doc_dict(title, t), wd, prog), "pptx")
 def do_quiz(cid, msg, text):
     import modC_pptx_quiz
     t, path = _text_source(msg, text)
     if not t and path: t = _extract_text(path)
     if not t or len(t) < 200: return send(cid, "النص قصير جداً لإنشاء أسئلة، ابعت نص أطول من 200 حرف.")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "أسئلة استذكار", lambda prog: modC_pptx_quiz.make_quiz(_doc_dict("أسئلة استذكار", t), 10, ["mcq", "tf"], wd, prog))
+    run_feature(cid, "أسئلة استذكار", lambda prog: modC_pptx_quiz.make_quiz(_doc_dict("أسئلة استذكار", t), 10, ["mcq", "tf"], wd, prog), "quiz")
 def do_cite(cid, msg, text, style):
     import modD_cite_history_grammar as modD
     t, path = _text_source(msg, text)
@@ -800,14 +886,14 @@ def do_cite(cid, msg, text, style):
     refs = [r.strip() for r in re.split(r"\n+", t or "") if len(r.strip()) > 10]
     if not refs: return send(cid, "ابعتلي المراجع، كل مرجع في سطر لوحده.")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "توثيق المراجع (" + style.upper() + ")", lambda prog: modD.run_cite(refs, style, wd, prog))
+    run_feature(cid, "توثيق المراجع (" + style.upper() + ")", lambda prog: modD.run_cite(refs, style, wd, prog), "cite")
 def do_grammar(cid, msg, text):
     import modD_cite_history_grammar as modD
     t, path = _text_source(msg, text)
     if not t and path: t = _extract_text(path)
     if not t or len(t.strip()) < 20: return send(cid, "ابعتلي نص أطول شوية عشان أدققه.")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "تدقيق لغوي", lambda prog: modD.run_grammar(t.strip(), "auto", wd, prog))
+    run_feature(cid, "تدقيق لغوي", lambda prog: modD.run_grammar(t.strip(), "auto", wd, prog), "grammar")
 JOBS_PATH = os.path.join(tempfile.gettempdir(), "office_master_jobs.json")
 def _jobstore():
     import modD_cite_history_grammar as modD
@@ -897,6 +983,19 @@ def on_callback(cq):
         if not q: return send(cid, "📋 الطابور فاضي دلوقتي.")
         rows = [[(f"❌ إلغاء رقم {i + 1}", f"qcx:{it['qid']}")] for i, it in enumerate(q)]
         return ask(cid, "📋 الطابور الحالي:\n" + "\n".join(f"{i + 1}. {it['label']}" for i, it in enumerate(q)), rows)
+    if k == "rate":
+        kind = RATEPEND.pop(cid, "")
+        try: stars = int(v)
+        except Exception: return menu(cid)
+        if stars < 1 or stars > 5: return menu(cid)
+        _rate_add(kind, stars)
+        if stars <= 3:
+            state[cid] = {"await": "rate_text", "job": {}, "rate_kind": kind, "rate_stars": stars, "rate_type": "problem"}
+            return send(cid, "آسفين إن النتيجة ماجاتش على قد المطلوب 😔 احكيلنا إيه المشكلة في سطرين عشان نصلحها:")
+        if stars == 4:
+            state[cid] = {"await": "rate_text", "job": {}, "rate_kind": kind, "rate_stars": stars, "rate_type": "inquiry"}
+            return send(cid, "جميل ⭐ تحب نحسّن إيه أكتر؟ أو لو عندك أي سؤال عن النتيجة اكتبه:")
+        return send(cid, "🌟🌟🌟🌟🌟 شكراً جداً على تقييمك! إحنا بنطوّر البوت باستمرار عشان يخدمك أحسن كل يوم.")
     if k == "m":
         if v == "report":
             _stats_touch(cid, feature="report")
@@ -1049,6 +1148,15 @@ def handle(msg):
             n = report_open(cid, text)
             if n: return send(cid, f"✅ وصل بلاغك (رقم {n}). هبعتلك هنا أول ما المشكلة تتصلح.")
             return send(cid, "مقدرتش أسجل البلاغ دلوقتي، جرّب تاني بعد شوية من فضلك.")
+        if aw == "rate_text":
+            state.pop(cid, None)
+            t = (text or "").strip()
+            if t:
+                typ = st.get("rate_type", "problem")
+                _rate_text(st.get("rate_kind", ""), st.get("rate_stars", 0), typ, t)
+                if typ == "problem": return send(cid, "وصلتنا الملاحظة وسجّلناها كمشكلة هنشتغل على حلها 🙏 شكراً إنك قولتنا.")
+                return send(cid, "وصلنا اقتراحك وسؤالك، وسجّلناه عشان نطوّر البوت على أساسه 🙏 شكراً.")
+            return send(cid, "ماشي، وصل تقييمك. شكراً 🙏")
         if aw == "other:sim":
             state.pop(cid, None); return start_or_queue(cid, "similarity", {"msg": msg, "text": text}, "🔍 فحص التشابه")
         if aw == "other:trans":
@@ -1186,7 +1294,7 @@ def report_open(cid, text):
         num = r.json()["number"]
         if store.ON:
             recs = store.get("reports.json") or {}
-            recs[str(num)] = {"cid": cid, "text": text[:120], "told": False}
+            recs[str(num)] = {"cid": cid, "text": text[:120], "told": False, "ts": int(time.time())}
             store.put("reports.json", recs)
         return num
     except Exception:
@@ -1261,7 +1369,7 @@ def _b_cv_build(cid, spec):
     s.load_raw(spec.get("raw") or {})
     s.polished = spec.get("polished")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "عمل CV", lambda prog: _cv_files(s.accept(wd, progress=prog)))
+    run_feature(cid, "عمل CV", lambda prog: _cv_files(s.accept(wd, progress=prog)), "cv_build")
 BUILDERS = {
     "job": lambda cid, spec: run_job(cid, spec["job"]),
     "similarity": lambda cid, spec: do_similarity(cid, spec["msg"], spec.get("text") or ""),
