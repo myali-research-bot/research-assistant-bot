@@ -124,6 +124,7 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
             if bidi is not None: p._p.pPr.remove(bidi)
             p.alignment = WD_ALIGN_PARAGRAPH.LEFT
         p.paragraph_format.left_indent = Cm(1.25); p.paragraph_format.first_line_indent = Cm(-1.25); p.paragraph_format.space_after = Pt(6)
+    d.core_properties.keywords = "officemaster-formatted-v1"
     d.save(path); return path
 
 def to_pdf(docx_path):
