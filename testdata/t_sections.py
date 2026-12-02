@@ -2,6 +2,7 @@ import os, sys, json
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"
 sys.path.insert(0,'/tmp/fix')
 import bot
+bot.RL_MAX = 10**9   # these suites press hundreds of buttons as one user; the limiter has its own suite (t_guard)
 n=0
 def chk(a,c,i=""):
     global n; n+=1; print(("PASS " if c else "FAIL ")+a, "" if c else i)
