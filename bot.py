@@ -642,13 +642,31 @@ def do_summarize(cid, msg, text, length):
 def _doc_dict(title, body):
     paras = [p.strip() for p in re.split(r"\n\s*\n", body or "") if p.strip()]
     return {"title": title or "عرض تقديمي", "intro": "", "sections": [("النص", "\n\n".join(paras))], "conclusion": "", "refs": [], "meta": {}}
+def _deck_title(t):
+    """Real research title from cover-page lines: skip institution/role lines, join the title lines."""
+    lines = [ln.strip() for ln in t.split("\n") if ln.strip()]
+    skip = re.compile(r"^(جامعة|جامعه|كلية|كليه|معهد|قسم|إدارة|ادارة|عمادة|university|faculty|institute|department|college|school)\b", re.I)
+    docword = re.compile(r"^(بحث|رسالة|مذكرة|مذكره|تقرير|مشروع|paper|research|thesis|report|project)$", re.I)
+    authorish = re.compile(r"(إعداد|اعداد|إشراف|اشراف|الطالب|الطالبة|الباحث|الباحثة|supervis|prepared|submitted|^\d{4}$)", re.I)
+    picked = []
+    for ln in lines[:20]:
+        if len(re.sub(r"[^0-9A-Za-z\u0621-\u064A]", "", ln)) < 2:
+            continue
+        if skip.match(ln) or docword.match(ln):
+            continue
+        if authorish.search(ln):
+            break
+        picked.append(ln)
+        if sum(len(x) for x in picked) > 70:
+            break
+    return (" ".join(picked).strip().strip(" :،؛") or (lines[0] if lines else ""))[:120]
+
 def do_pptx(cid, msg, text):
     import modC_pptx_quiz
     t, path = _text_source(msg, text)
     if not t and path: t = _extract_text(path)
     if not t or len(t) < 100: return send(cid, "النص قصير جداً لعمل عرض، ابعت نص أطول أو ملف فيه محتوى.")
-    _lines = [ln.strip() for ln in t.split("\n") if ln.strip()]
-    title = (_lines[0] if _lines else "")[:60]
+    title = _deck_title(t)
     wd = tempfile.mkdtemp()
     run_feature(cid, "عرض تقديمي", lambda prog: modC_pptx_quiz.make_pptx(_doc_dict(title, t), wd, prog))
 def do_quiz(cid, msg, text):
