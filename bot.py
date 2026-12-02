@@ -37,7 +37,10 @@ def sendfile(cid, path, cap=""):
     send(cid, "⚠️ الملف اتجهز بس ماقدرتش أبعتهولك (مشكلة في الإرسال). ابعت الطلب تاني من القائمة وهيتجهز من الأول.")
     return False
 def download(fid):
-    p = tg("getFile", file_id=fid)["result"]["file_path"]
+    r = tg("getFile", file_id=fid)
+    if not (r or {}).get("ok") or not (r.get("result") or {}).get("file_path"):
+        raise RuntimeError("getFile failed: " + str((r or {}).get("description"))[:120])
+    p = r["result"]["file_path"]
     return requests.get(f"{FILE}/{p}", timeout=60).content
 TYPES = {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "🎓 رسالة دكتوراه"}
 FIELDS = {"sci": "علوم", "med": "طب وصيدلة", "eng": "هندسة", "law": "قانون", "biz": "تجارة وإدارة", "art": "آداب وإنسانيات", "edu": "تربية", "cs": "حاسبات ومعلومات", "agri": "زراعة", "rel": "شريعة ودراسات إسلامية"}
@@ -857,11 +860,80 @@ def do_format(cid, msg):
         return send(cid, "ابعتلي ملف Word (صيغة docx) عشان أنسقه.")
     out = os.path.join(tempfile.mkdtemp(), "formatted.docx")
     run_feature(cid, "تنسيق ملف", lambda prog: _format_fn(path, out, prog), "format")
+TR_CHUNK_SECONDS = 480   # 8-minute parts: small, reliable, and each one is sent as soon as it is done
+_TR_PROMPT = ("فرّغ هذا التسجيل الصوتي حرفيًا كما قيل، بنفس لغة المتكلم (عربي أو إنجليزي أو خليط) وبدون أي تعليق أو شرح أو تلخيص. "
+              "ضع علامات الترقيم والفقرات. لو في جزء غير مفهوم اكتب [غير واضح]. أعد النص فقط.")
+def _ffmpeg_exe():
+    import shutil
+    w = shutil.which("ffmpeg")
+    if w: return w
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception: return None
+def _audio_chunks(raw, mime, wd):
+    """Split any audio into small mono mp3 parts. Returns (parts, total_seconds) or None when no ffmpeg is available."""
+    import subprocess, re as _re
+    ff = _ffmpeg_exe()
+    if not ff: return None
+    ext = {"audio/mp4": ".m4a", "audio/mpeg": ".mp3", "audio/ogg": ".ogg", "audio/x-m4a": ".m4a", "audio/wav": ".wav"}.get(mime, ".bin")
+    src = os.path.join(wd, "in" + ext); open(src, "wb").write(raw)
+    out = os.path.join(wd, "p_%03d.mp3")
+    r = subprocess.run([ff, "-nostdin", "-y", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", "-f", "segment",
+                        "-segment_time", str(TR_CHUNK_SECONDS), "-reset_timestamps", "1", out], capture_output=True, timeout=600)
+    parts = sorted(f for f in os.listdir(wd) if f.startswith("p_") and f.endswith(".mp3"))
+    if r.returncode != 0 or not parts: return None
+    tot = 0
+    m = None
+    for mm in _re.finditer(rb"time=(\d+):(\d+):(\d+)", r.stderr or b""): m = mm
+    if m: tot = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+    return [os.path.join(wd, f) for f in parts], tot
+def _transcribe_audio(cid, raw, mime, prog=None):
+    """Plain transcription (no JSON classifier). Long audio is split into parts; each part is sent as soon as it is done.
+    Returns the number of parts delivered; raises only when nothing could be delivered."""
+    wd = tempfile.mkdtemp()
+    ch = None
+    try: ch = _audio_chunks(raw, mime, wd)
+    except Exception: traceback.print_exc()
+    if ch is None:
+        if len(raw) > 12 * 1048576:
+            send(cid, "مقدرتش أجهّز التسجيل ده للتفريغ لأنه طويل وأداة التقسيم مش متاحة دلوقتي. ابعته على أجزاء أقصر (حوالي 10 دقايق) وهفرّغها."); return 0
+        parts = [(None, raw, mime)]
+    else:
+        files, tot = ch
+        parts = [(f, None, "audio/mpeg") for f in files]
+        if len(parts) > 1:
+            send(cid, f"🎙 التسجيل حوالي {max(1, round(tot / 60))} دقيقة، هفرّغه على {len(parts)} أجزاء وهبعتلك كل جزء أول ما يخلص. التفريغ الكامل ممكن ياخد حوالي {len(parts) * 2 + 1} دقيقة، ماتقلقش الشغل شغال.")
+    done, failed = 0, []
+    for i, (f, b, mt) in enumerate(parts, 1):
+        if f: b = open(f, "rb").read()
+        a = active.get(cid)
+        if a is not None: a["last"] = f"تفريغ الجزء {i} من {len(parts)}"
+        txt = ""
+        for attempt in range(2):
+            try:
+                txt = (llm.ask(_TR_PROMPT, None, False, (mt, b), 0.1, 180) or "")
+                txt = txt if isinstance(txt, str) else str(txt)
+                txt = txt.strip()
+                if txt: break
+            except Exception: traceback.print_exc(); time.sleep(5)
+        if not txt:
+            failed.append(i); continue
+        head = f"📝 الجزء {i} من {len(parts)}\n\n" if len(parts) > 1 else ""
+        for chunk in _split_msg(head + txt): send(cid, chunk)
+        done += 1
+    if failed:
+        send(cid, "⚠️ الأجزاء دي ماتفرّغتش لانشغال الخدمة: " + "، ".join(map(str, failed)) + ". ابعت التسجيل تاني وهكمّل، أو ابعت الأجزاء دي لوحدها." if done else "⚠️ مقدرتش أفرّغ التسجيل دلوقتي بسبب انشغال الخدمة. جرّب تاني بعد دقايق.")
+    return done
 def do_transcribe(cid, msg):
     media = media_of(msg)
-    if not media: return send(cid, "ابعتلي رسالة صوتية أو صورة فيها نص.")
+    if not media: return send(cid, "ابعتلي رسالة صوتية أو ملف صوتي (mp3, m4a, wav...) أو صورة فيها نص.")
     active[cid] = {"last": "بفرّغ"}
     try:
+        if media[0].startswith("audio/"):
+            n = _transcribe_audio(cid, media[1], media[0])
+            if n: rate_ask(cid, "transcribe")
+            return
         j = pipeline.classify("", media)
         t = (j.get("text") or "").strip()
         if not t: return send(cid, "مقدرتش أطلع نص واضح من الملف، جرّب تسجيل أو صورة أوضح.")
@@ -1079,12 +1151,20 @@ def step(cid):
     label = f"{TYPES[job['type']]}: «{job['topic']}» ({job['pages']} ص)"
     if start_or_queue(cid, "job", {"job": dict(job)}, label): return
     send(cid, f"تمام، بدأت. التقدير الأولي حوالي {(60 + int(job['pages']) * 4) // 60 + 1} دقيقة وبيتحسب بدقة أكتر مع التقدم، وهتشوف شريط التقدم هنا.")
+AUDIO_EXT = (".m4a", ".mp3", ".wav", ".ogg", ".oga", ".opus", ".aac", ".flac", ".amr", ".wma", ".mp4")
+TG_MAX_BYTES = 20 * 1024 * 1024   # Telegram bots cannot download anything bigger
+def _tg_size(msg):
+    for k in ("voice", "audio", "document", "video_note", "video"):
+        d = msg.get(k)
+        if isinstance(d, dict) and d.get("file_size"): return int(d["file_size"])
+    return 0
 def media_of(msg):
     if msg.get("voice") or msg.get("audio"):
         v = msg.get("voice") or msg.get("audio"); return (v.get("mime_type", "audio/ogg"), download(v["file_id"]))
     if msg.get("photo"): return ("image/jpeg", download(msg["photo"][-1]["file_id"]))
     d = msg.get("document")
     if d and d.get("mime_type", "").startswith(("image/", "audio/", "application/pdf")): return (d["mime_type"], download(d["file_id"]))
+    if d and (d.get("file_name") or "").lower().endswith(AUDIO_EXT): return ("audio/" + (d["file_name"].rsplit(".", 1)[-1].lower().replace("m4a", "mp4")), download(d["file_id"]))
 def busy(cid):
     """Notify once per job; re-notify only after 5 minutes of silence (repeated taps stay quiet)."""
     now = time.time()
@@ -1252,7 +1332,7 @@ def on_callback(cq):
         state[cid] = {"await": "other:" + v, "job": {}}
         if v == "sim": return ask(cid, "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.", [])
         if v == "format": return ask(cid, "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.", [])
-        if v == "transcribe": return ask(cid, "🎙 تفريغ: ابعتلي رسالة صوتية أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق.", [])
+        if v == "transcribe": return ask(cid, "🎙 تفريغ: ابعتلي رسالة صوتية أو ملف صوتي (حتى 20 ميجا) أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق. التسجيلات الطويلة بتتفرّغ على أجزاء وكل جزء بيوصلك أول ما يخلص.", [])
         if v == "convert":
             return ask(cid, "تحويل أي اتجاه؟", [[("📄 من بي دي إف إلى وورد", "cv:p2w")], [("📑 من وورد إلى بي دي إف", "cv:w2p")]])
         if v == "sum":
@@ -1299,6 +1379,9 @@ def handle(msg):
         qn = len(QUEUE.get(cid) or [])
         if qn: send(cid, f"📋 وعندك {qn} طلب مستني في الطابور، هيتعملوا بالترتيب.")
         return
+    _sz = _tg_size(msg)
+    if _sz > TG_MAX_BYTES:
+        return send(cid, f"الملف حجمه {_sz / 1048576:.0f} ميجا، وتيليجرام ما بيسمحش للبوت يستقبل ملف أكبر من 20 ميجا. ضغّط الملف أو قسّمه لأجزاء أصغر وابعته تاني (التسجيل الصوتي الطويل ابعته على أجزاء، كل جزء حوالي 20 دقيقة أو أقل).")
     st = state.get(cid)
     try:
         aw = st.get("await") if st else None
@@ -1391,7 +1474,14 @@ def handle(msg):
             state[cid] = {"job": job}; return step(cid)
         menu(cid)
     except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
-    except Exception: traceback.print_exc(); send(cid, "حصل خطأ، جرّب من القائمة /menu.")
+    except Exception as _ex: traceback.print_exc(); send(cid, _err_text(_ex))
+_GEN_ERR = "حصل عطل غير متوقع وماقدرتش أكمل الطلب ده. مفيش حاجة ضاعت منك: جرّب تاني من القائمة /menu، ولو اتكرر ابعت بلاغ من زر 🐞 وهنصلحه."
+def _err_text(ex):
+    """User-facing wording for an unexpected failure: name the cause when we know it, never a bare 'error'."""
+    t = str(ex)
+    if "getFile failed" in t:
+        return "ماقدرتش أنزّل الملف من تيليجرام (ممكن يكون أكبر من 20 ميجا أو الاتصال ضعيف). ابعته تاني، أو ابعت ملف أصغر أو مقسّم لأجزاء."
+    return _GEN_ERR
 import hashlib
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()[:32]
 seen = set()
@@ -1400,7 +1490,7 @@ def _run_then_save(fn, arg, cid):
     try: fn(arg)
     except Exception:
         traceback.print_exc()
-        try: send(cid, "حصل خطأ، جرّب من القائمة /menu.")
+        try: send(cid, _err_text(sys.exc_info()[1]))
         except Exception: pass
     finally:
         if cid in _MENU_SAVED: _MENU_SAVED.discard(cid)
