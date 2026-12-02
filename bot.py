@@ -868,6 +868,7 @@ def do_format(cid, msg):
         return send(cid, "ابعتلي ملف Word (صيغة docx) عشان أنسقه.")
     out = os.path.join(tempfile.mkdtemp(), "formatted.docx")
     run_feature(cid, "تنسيق ملف", lambda prog: _format_fn(path, out, prog), "format")
+TR_MAX_PARTS = 30   # 4 hours per file: beyond this the free tier cannot finish reliably
 TR_CHUNK_SECONDS = 480   # 8-minute parts: small, reliable, and each one is sent as soon as it is done
 _TR_PROMPT = ("فرّغ هذا التسجيل الصوتي حرفيًا كما قيل، بنفس لغة المتكلم (عربي أو إنجليزي أو خليط) وبدون أي تعليق أو شرح أو تلخيص. "
               "ضع علامات الترقيم والفقرات. لو في جزء غير مفهوم اكتب [غير واضح]. أعد النص فقط.")
@@ -888,7 +889,7 @@ def _audio_chunks(raw, mime, wd):
     src = os.path.join(wd, "in" + ext); open(src, "wb").write(raw)
     out = os.path.join(wd, "p_%03d.mp3")
     r = subprocess.run([ff, "-nostdin", "-y", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", "-f", "segment",
-                        "-segment_time", str(TR_CHUNK_SECONDS), "-reset_timestamps", "1", out], capture_output=True, timeout=600)
+                        "-segment_time", str(TR_CHUNK_SECONDS), "-reset_timestamps", "1", out], capture_output=True, timeout=1500)
     parts = sorted(f for f in os.listdir(wd) if f.startswith("p_") and f.endswith(".mp3"))
     if r.returncode != 0 or not parts: return None
     tot = 0
@@ -910,6 +911,9 @@ def _transcribe_audio(cid, raw, mime, prog=None):
     else:
         files, tot = ch
         parts = [(f, None, "audio/mpeg") for f in files]
+        if len(parts) > TR_MAX_PARTS:
+            send(cid, f"⏳ التسجيل طويل جدًا (حوالي {max(1, round(tot / 60))} دقيقة). هفرّغ أول {TR_MAX_PARTS * TR_CHUNK_SECONDS // 3600} ساعات منه بس عشان الخدمة المجانية، وبعدها ابعتلي الباقي في ملف لوحده وأكمّل.")
+            parts = parts[:TR_MAX_PARTS]
         if len(parts) > 1:
             send(cid, f"🎙 التسجيل حوالي {max(1, round(tot / 60))} دقيقة، هفرّغه على {len(parts)} أجزاء وهبعتلك كل جزء أول ما يخلص. التفريغ الكامل ممكن ياخد حوالي {len(parts) * 2 + 1} دقيقة، ماتقلقش الشغل شغال.")
     done, failed = 0, []
