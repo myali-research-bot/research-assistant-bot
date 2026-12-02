@@ -236,8 +236,13 @@ def on_shot(msg, cid, P):
     say(cid, "وصلت الصورة ✅ بنراجعها وهنبلغك فورًا.")
 
 
+_PLOCKS = {}; _PL_GUARD = __import__("threading").Lock()
 def owner_decide(cq_cid, act, P):
+    """One decision per payment at a time: a double tap or two simultaneous taps are handled one after the other, and the second sees the first one's result."""
     if cq_cid != B.OWNER: return
+    with _PL_GUARD: lk = _PLOCKS.setdefault(str(P), __import__("threading").Lock())
+    with lk: return _owner_decide(cq_cid, act, P)
+def _owner_decide(cq_cid, act, P):
     rec = store.get(f"pay/{P}.json", None)
     if not isinstance(rec, dict): return say(B.OWNER, "الدفع ده مش لاقيه.")
     if rec.get("status") not in ("review", "await_shot"): return say(B.OWNER, f"الدفع ده اتعالج قبل كده ({rec.get('status')}).")
