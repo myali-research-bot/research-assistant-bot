@@ -13,15 +13,21 @@ def _get(path):
     r = requests.get(API + path, headers=H, timeout=30)
     if r.status_code == 404: return None, None
     r.raise_for_status(); j = r.json(); return base64.b64decode(j["content"]).decode(), j["sha"]
+def _unwrap(v):
+    """An older writer stored some files as a JSON string holding JSON; hand back the real object."""
+    if isinstance(v, str) and v.lstrip()[:1] in ("{", "["):
+        try: return json.loads(v)
+        except Exception: return v
+    return v
 def get(path, default=None):
     """JSON read helper: _get returns raw text; get parses it. default when missing or unparseable."""
     if not ON: return default
     if LOCAL:
-        try: return json.load(open(_lp(path), encoding="utf-8"))
+        try: return _unwrap(json.load(open(_lp(path), encoding="utf-8")))
         except Exception: return default
     try:
         t, _s = _get(path)
-        return json.loads(t) if t else default
+        return _unwrap(json.loads(t)) if t else default
     except Exception: return default
 def put(path, data):
     if not ON: return False
