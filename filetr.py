@@ -171,10 +171,21 @@ def translate_xlsx(src, out, tr):
     wb.save(out); return len(cells)
 
 # ------------------------------------------------------------------ text
+def _read_text(src):
+    raw = open(src, "rb").read()
+    for enc in ("utf-8-sig", "utf-16", "cp1256", "cp1252"):
+        try:
+            s = raw.decode(enc)
+            if enc == "utf-16" and not raw[:2] in (b"\xff\xfe", b"\xfe\xff"): continue
+            return s
+        except Exception: continue
+    return raw.decode("utf-8", errors="ignore")
 def translate_text(src, out, tr):
-    t = open(src, encoding="utf-8", errors="ignore").read()
-    lines = t.split("\n"); tr.translate_all(lines)
-    open(out, "w", encoding="utf-8").write("\n".join(tr.get(l) for l in lines)); return len(lines)
+    t = _read_text(src)
+    lines = t.split("\n")
+    if not any(l.strip() for l in lines): return 0   # nothing to translate: no output file, no charge
+    tr.translate_all(lines)
+    open(out, "w", encoding="utf-8").write("\n".join(tr.get(l) for l in lines)); return sum(1 for l in lines if l.strip())
 
 # ------------------------------------------------------------------ driver
 def translate_file(path, lang, ask, wd, progress=lambda m: None, convert=None, ocr=None):
