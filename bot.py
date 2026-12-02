@@ -1,6 +1,6 @@
 import sys, re, os, time, json, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import llm, pipeline, store
+import llm, pipeline, store, tq
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
 LOCAL_API = bool(os.environ.get("TG_LOCAL", "").strip())            # self-hosted Bot API server: no 20 MB download limit
@@ -875,8 +875,12 @@ def do_format(cid, msg):
     run_feature(cid, "تنسيق ملف", lambda prog: _format_fn(path, out, prog), "format")
 TR_MAX_PARTS = 30   # 4 hours per file: beyond this the free tier cannot finish reliably
 TR_CHUNK_SECONDS = 480   # 8-minute parts: small, reliable, and each one is sent as soon as it is done
-_TR_PROMPT = ("فرّغ هذا التسجيل الصوتي حرفيًا كما قيل، بنفس لغة المتكلم (عربي أو إنجليزي أو خليط) وبدون أي تعليق أو شرح أو تلخيص. "
-              "ضع علامات الترقيم والفقرات. لو في جزء غير مفهوم اكتب [غير واضح]. أعد النص فقط.")
+_TR_PROMPT = ("Transcribe this audio exactly as spoken, word for word, with no comments, explanation or summary. "
+              "The speaker may mix Arabic and English in the same sentence. Write Arabic speech in Arabic script. "
+              "Write every English word, term, name, acronym, brand and number that is spoken in English in Latin letters exactly as spoken "
+              "(for example: machine learning, regression, SPSS, p-value). Never transliterate English words into Arabic letters and never translate them. "
+              "Keep the speaker's own wording and dialect. Add punctuation and paragraphs. "
+              "If a part is not understandable write [غير واضح]. Return the transcript only.")
 def _ffmpeg_exe():
     import shutil
     w = shutil.which("ffmpeg")
@@ -903,41 +907,36 @@ def _audio_chunks(raw, mime, wd):
     if m: tot = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
     return [os.path.join(wd, f) for f in parts], tot
 def _transcribe_audio(cid, raw, mime, prog=None):
-    """Plain transcription (no JSON classifier). Long audio is split into parts; each part is sent as soon as it is done.
+    """Transcription with the quality layer (tq): original audio when short, cuts at silence when long, strongest model first,
+    the previous part's ending as context, honest per-part warnings. Each part is sent as soon as it is done.
     Returns the number of parts delivered; raises only when nothing could be delivered."""
     wd = tempfile.mkdtemp()
     ch = None
-    try: ch = _audio_chunks(raw, mime, wd)
+    try: ch = tq.make_parts(raw, mime, wd)
     except Exception: traceback.print_exc()
     if ch is None:
         if len(raw) > 12 * 1048576:
             send(cid, "مقدرتش أجهّز التسجيل ده للتفريغ لأنه طويل وأداة التقسيم مش متاحة دلوقتي. ابعته على أجزاء أقصر (حوالي 10 دقايق) وهفرّغها."); return 0
-        parts = [(None, raw, mime)]
+        parts, tot = [{"file": None, "bytes": raw, "mime": mime, "start": 0.0, "end": 0.0}], 0
     else:
-        files, tot = ch
-        parts = [(f, None, "audio/mpeg") for f in files]
+        parts, tot = ch
         if len(parts) > TR_MAX_PARTS:
             send(cid, f"⏳ التسجيل طويل جدًا (حوالي {max(1, round(tot / 60))} دقيقة). هفرّغ أول {TR_MAX_PARTS * TR_CHUNK_SECONDS // 3600} ساعات منه بس عشان الخدمة المجانية، وبعدها ابعتلي الباقي في ملف لوحده وأكمّل.")
             parts = parts[:TR_MAX_PARTS]
         if len(parts) > 1:
             send(cid, f"🎙 التسجيل حوالي {max(1, round(tot / 60))} دقيقة، هفرّغه على {len(parts)} أجزاء وهبعتلك كل جزء أول ما يخلص. التفريغ الكامل ممكن ياخد حوالي {len(parts) * 2 + 1} دقيقة، وجارٍ استخراج النص الآن.")
-    done, failed = 0, []
-    for i, (f, b, mt) in enumerate(parts, 1):
-        if f: b = open(f, "rb").read()
+    done, failed, ctx = 0, [], ""
+    for i, part in enumerate(parts, 1):
         a = active.get(cid)
         if a is not None: a["last"] = f"تفريغ الجزء {i} من {len(parts)}"
-        txt = ""
-        for attempt in range(2):
-            try:
-                txt = (llm.ask(_TR_PROMPT, None, False, (mt, b), 0.1, 180) or "")
-                txt = txt if isinstance(txt, str) else str(txt)
-                txt = txt.strip()
-                if txt: break
-            except Exception: traceback.print_exc(); time.sleep(5)
+        try: txt, fl, sc, _model = tq.transcribe_part(llm, part, ctx)
+        except Exception: traceback.print_exc(); txt, sc = None, 99
         if not txt:
             failed.append(i); continue
         head = f"📝 الجزء {i} من {len(parts)}\n\n" if len(parts) > 1 else ""
-        for chunk in _split_msg(head + txt): send(cid, chunk)
+        note = "\n\n⚠️ فيه مقاطع في الجزء ده صوتها مش واضح أو التفريغ فيها مش مضمون، راجعها مع التسجيل الأصلي." if sc > 0 else ""
+        for chunk in _split_msg(head + txt + note): send(cid, chunk)
+        ctx = txt[-400:]
         done += 1
     if failed:
         send(cid, "⚠️ الأجزاء دي ماتفرّغتش لانشغال الخدمة: " + "، ".join(map(str, failed)) + ". ابعت التسجيل تاني وهكمّل، أو ابعت الأجزاء دي لوحدها." if done else "⚠️ مقدرتش أفرّغ التسجيل دلوقتي بسبب انشغال الخدمة. جرّب تاني بعد دقايق.")
