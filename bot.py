@@ -1311,6 +1311,10 @@ seen = set()
 def _run_then_save(fn, arg, cid):
     """Run the handler, then persist the session snapshot (unless menu() already saved it)."""
     try: fn(arg)
+    except Exception:
+        traceback.print_exc()
+        try: send(cid, "حصل خطأ، جرّب من القائمة /menu.")
+        except Exception: pass
     finally:
         if cid in _MENU_SAVED: _MENU_SAVED.discard(cid)
         else: _state_save(cid)
@@ -1486,6 +1490,24 @@ def resume_jobs():
             threading.Thread(target=run_job, args=(cid, rec["job"], rec["jid"], rec.get("cache") or {}, n + 1), daemon=True).start()
         except Exception: traceback.print_exc()
     resume_queues()
+ASTART = {}
+STUCK_SECS = 7200   # a job busy for 120 min is treated as hung (longest legit job is far shorter)
+def _reap_stuck():
+    """Free a chat whose job thread hung, so the queue moves and idle-restart is not blocked forever."""
+    now = time.time()
+    for cid in list(ASTART):
+        if cid not in active: ASTART.pop(cid, None)
+    for cid in list(active):
+        t0 = ASTART.setdefault(cid, now)
+        if now - t0 > STUCK_SECS:
+            ASTART.pop(cid, None)
+            try: active[cid]["stop"] = True
+            except Exception: pass
+            active.pop(cid, None)
+            try: send(cid, "⏳ الطلب ده اتأخر أكتر من اللازم فوقفته. ابعته تاني من القائمة وهيشتغل عادي.")
+            except Exception: pass
+            try: _pump_queue(cid)
+            except Exception: traceback.print_exc()
 def main():
     base = os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("PUBLIC_URL")
     port = int(os.environ.get("PORT", 7860))
@@ -1516,6 +1538,8 @@ def main():
                         _broadcast(cids, "🔄 فيه تحديث جديد هيتركّب دلوقتي. هياخد أقل من دقيقة وأرجعلك."); _flag_set("quick")
                 except Exception: pass
                 print("new version on main, restarting idle bot", flush=True); os._exit(0)
+        try: _reap_stuck()
+        except Exception: traceback.print_exc()
         if time.time() - LAST_RW[0] > 300:
             LAST_RW[0] = time.time()
             try: report_watch()
