@@ -154,7 +154,7 @@ F.put(f"roles/{V}.json",{"role":"s"}); clear(); bot.menu(V); cb(V,"sec:1"); chk(
 F.put(f"roles/{V}.json",{"role":"m"}); CU.SESS.pop(V,None)
 clear(); bot.state[OWN]={"await":"cm:name:A"}; msg(OWN,"59494"); chk("numeric name refused", "حروف" in last(OWN) and bot.state[OWN]["await"]=="cm:name:A")
 # price on confirmation screen
-F.put(f"roles/{OWN}.json",{"role":"s"}); clear(); bot.state[OWN]={"job":{"type":"research","pages":"3","language":"ar","university":"x","faculty":"y","field":"z","topic":"t"}}; bot.step(OWN)
+F.put(f"roles/{OWN}.json",{"role":"s"}); clear(); bot.state[OWN]={"job":{"type":"research","pages":"3","language":"ar","university":"x","faculty":"y","field":"z","topic":"t","c_student":"-","c_section":"-","c_dept":"-","c_sup":"-"}}; bot.step(OWN)
 chk("research confirmation screen shows price", "السعر: 30 جنيه" in last(OWN))
 
 # ---- names in the UI, logout, rename after approval
@@ -169,7 +169,7 @@ cb(OWN,f"cmo:ok:{P9}"); chk("name lost the race: not activated, merchant asked f
 msg(OWN,"أحمد"); chk("rename must also be free", bot.state[OWN]["await"]==f"cm:rename:{P9}")
 clear(); msg(OWN,"متجر النور"); chk("rename accepted, account activated with 1000 points", F.get(f"pay/{P9}.json")["status"]=="approved" and C.balance(C.resolve("متجر النور")["no"])==1000)
 # logout
-CU.SESS.clear(); a=C.get_account(no); a["tg"]=OWN; a["status"]="active"; a["fails"]=0; a["lock_until"]=0; C._save_account(a)
+CU.SESS.clear(); a=C.get_account(no); C._detach_others(OWN, no); a=C.get_account(no); a["tg"]=OWN; a["status"]="active"; a["fails"]=0; a["lock_until"]=0; C._save_account(a)
 F.put(f"roles/{OWN}.json",{"role":"m"}); chk("logged in before logout", CU.acct_of(OWN)==no)
 clear(); cb(OWN,"cm:bal"); chk("account screen has a logout button", "cm:logout" in btns(OWN))
 clear(); cb(OWN,"cm:logout"); chk("logout returns to the first screen (student/merchant)", "cm:role:s" in btns(OWN) and "cm:role:m" in btns(OWN))
