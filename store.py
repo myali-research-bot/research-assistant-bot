@@ -9,6 +9,13 @@ def _get(path):
     r = requests.get(API + path, headers=H, timeout=30)
     if r.status_code == 404: return None, None
     r.raise_for_status(); j = r.json(); return base64.b64decode(j["content"]).decode(), j["sha"]
+def get(path, default=None):
+    """JSON read helper: _get returns raw text; get parses it. default when missing or unparseable."""
+    if not ON: return default
+    try:
+        t, _s = _get(path)
+        return json.loads(t) if t else default
+    except Exception: return default
 def put(path, data):
     if not ON: return False
     with _lock:
