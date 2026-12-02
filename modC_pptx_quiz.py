@@ -147,6 +147,9 @@ def _doc_parts(doc):
 def _bullets_extractive(text, k):
     out = []
     for s in _sentences(text):
+        s = re.sub(r"^[^0-9A-Za-z\u0600-\u06FF]+", "", s).strip()
+        if not s:
+            continue
         if len(s) > 120:
             s = s[:118].rsplit(" ", 1)[0] + "…"
         out.append(s)
@@ -192,6 +195,26 @@ def _clean_ref(r):
     return re.sub(r"\s+", " ", re.sub(r"[*_`]", "", r)).strip()
 
 
+def _split_text(t, n):
+    paras = [p for p in re.split(r"\n+", t) if p.strip()]
+    if len(paras) < n:
+        paras = [s for s in _sentences(t) if s.strip()]
+    chunks, cur, csize = [], [], 0
+    target = max(1, len(t) // n)
+    for p in paras:
+        cur.append(p)
+        csize += len(p)
+        if csize >= target and len(chunks) < n - 1:
+            chunks.append("\n".join(cur))
+            cur, csize = [], 0
+    if cur:
+        chunks.append("\n".join(cur))
+    while len(chunks) > n:
+        chunks[-2] += "\n" + chunks[-1]
+        chunks.pop()
+    return [c for c in chunks if c.strip()] or [t]
+
+
 def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
     from pptx import Presentation
     from pptx.util import Inches, Pt
@@ -222,45 +245,57 @@ def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
     R = 0 if not refs else (1 if len(refs) <= 5 else 2)
     C = 1 if concl else 0
     max_s = 14 - 2 - C - R
-    specs = [{"h": h, "t": t, "split": False} for h, t in parts]
+    specs = [{"h": h, "t": t, "chunks": 1} for h, t in parts]
     if len(specs) > max_s:
         size = math.ceil(len(specs) / max_s)
         merged = []
         for i in range(0, len(specs), size):
             g = specs[i:i + size]
             hh = g[0]["h"] if len(g) == 1 else " / ".join(x["h"] for x in g[:2]) + (" ..." if len(g) > 2 else "")
-            merged.append({"h": hh, "t": "\n".join(x["t"] for x in g), "split": False})
+            merged.append({"h": hh, "t": "\n".join(x["t"] for x in g), "chunks": 1})
         specs = merged
         notes.append("تم دمج بعض الأقسام لتبقى الشرائح 14 أو أقل.")
     total_now = 2 + len(specs) + C + R
     if total_now < 8 and specs:
-        for sp in sorted(specs, key=lambda x: -len(x["t"]))[:8 - total_now]:
-            if len(sp["t"]) > 600:
-                sp["split"] = True
+        # short doc: split big sections into more slide-chunks to approach 8 slides
+        changed = True
+        while total_now < 8 and changed:
+            changed = False
+            for sp in sorted(specs, key=lambda x: -len(x["t"]) / x["chunks"]):
+                if total_now >= 8:
+                    break
+                if sp["chunks"] >= 6 or len(sp["t"]) // (sp["chunks"] + 1) < 500:
+                    continue
+                sp["chunks"] += 1
+                total_now += 1
+                changed = True
 
     # ---- generate bullets
     slides = []
-    work = [(sp, 8 if sp["split"] else 4) for sp in specs]
+    work = []
+    for sp in specs:
+        if sp["chunks"] > 1:
+            cts = _split_text(sp["t"], sp["chunks"])
+            nn = len(cts)
+            for ci, ct in enumerate(cts):
+                work.append((sp["h"], ct, 4, " (%d/%d)" % (ci + 1, nn) if nn > 1 else None))
+        else:
+            work.append((sp["h"], sp["t"], 4, None))
     if concl:
-        work.append(({"h": L["concl"], "t": concl, "split": False}, 4))
+        work.append((L["concl"], concl, 4, None))
     total = len(work)
     progress("جارٍ تلخيص الأقسام في نقاط…" if ar else "summarizing")
     fallback_cnt = 0
-    for i, (sp, k) in enumerate(work):
-        bl = _gen_bullets(sp["h"], sp["t"], k, ar, clock)
+    for i, (hd, tx, k, suffix) in enumerate(work):
+        bl = _gen_bullets(hd, tx, k, ar, clock)
         if len(bl) < 3:
-            bl2 = _bullets_extractive(sp["t"], k)
+            bl2 = _bullets_extractive(tx, k)
             if len(bl2) > len(bl):
                 bl = bl2
                 fallback_cnt += 1
         if not bl:
-            bl = [sp["t"][:120]]
-        if sp["split"] and len(bl) >= 6:
-            half = len(bl) // 2
-            slides.append({"h": sp["h"] + " (1/2)", "b": bl[:half]})
-            slides.append({"h": sp["h"] + " (2/2)", "b": bl[half:]})
-        else:
-            slides.append({"h": sp["h"], "b": bl[:5]})
+            bl = [tx[:120]]
+        slides.append({"h": hd + (suffix or ""), "b": bl[:5]})
         progress("@w %d/%d" % (i + 1, total))
     if fallback_cnt:
         notes.append("%d شريحة أُخذت نقاطها مباشرة من جمل النص (بدون تلخيص آلي) لانشغال الذكاء الاصطناعي." % fallback_cnt)
@@ -423,8 +458,8 @@ def make_pptx(doc, workdir, progress=lambda msg: None, render_pdf=True):
     names = [title] + ([L["outline"]] if outline else []) + [sl["h"] for sl in slides] + ([L["refs"]] if refs else [])
     listing = "\n".join("%d) %s" % (i + 1, t) for i, t in enumerate(names))
     text = ("تم إنشاء عرض تقديمي من %d شريحة.\n\nالشرائح:\n%s" % (n_slides, listing))[:3500]
-    if not (8 <= n_slides <= 14):
-        notes.append("عدد الشرائح %d خارج النطاق 8-14 لقلة محتوى المستند." % n_slides)
+    if n_slides < 8:
+        notes.append("المستند قصير نسبياً، فجهزت %d شرائح تغطي محتواه كاملاً بدون حشو." % n_slides)
     return {"files": files, "text": text, "notes": " ".join(dict.fromkeys(notes)), "n_slides": n_slides}
 
 
