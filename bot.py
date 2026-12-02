@@ -1,6 +1,6 @@
 import sys, re, os, time, json, random, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import llm, pipeline, store, tq
+import llm, pipeline, store, tq, backup
 import commerce_ui as CU
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
@@ -660,7 +660,7 @@ def _stats_home_text():
                  f"نشطون هذا الأسبوع: {_ar(len(wk))}", f"إجمالي العمليات: {_ar(sum(feats.values()))}", "", "اختر القسم الذي تريد عرضه:"])
 
 def _stats_rows():
-    return [[(t, "st:" + k)] for k, t in _STAT_SECS] + [[("🐞 البلاغات", "rp:list")]]
+    return [[(t, "st:" + k)] for k, t in _STAT_SECS] + [[("🐞 البلاغات", "rp:list")], [("💾 نسخة احتياطية الآن", "bk:now")]]
 
 def stats_screen(cid, sec=""):
     """Owner stats: a short summary with one button per section; each section is its own screen with back."""
@@ -1405,6 +1405,7 @@ def on_callback(cq):
     if k == "cm": return CU.on_cb(cid, v)
     if k == "sec": return section_screen(cid, v)
     if k == "hs": return hist_resend(cid, v)
+    if k == "bk": return backup_cb(cid, v)
     if k == "cf":
         st = state.get(cid); aw = (st or {}).get("await") or ""
         if v != "skip" or not aw.startswith("cf:"): return menu(cid) if not st else step(cid)
@@ -1587,6 +1588,65 @@ def on_callback(cq):
         if v not in OTHER: return menu(cid)
         return send(cid, f"{OTHER[v][0]}: ابعتلي النص أو الصوت أو الصورة (ممكن مع تعليمات في الكابشن).")
     if cid in state: step(cid)
+# ------------------------------------------------------------------ encrypted backup of the money data (owner only)
+BK_HOUR = 3            # Egypt hour after which the daily backup is sent
+_BK_LAST = [0.0]; _BK_PEND = {}   # restore previews waiting for the owner's choice: id -> (files, ts)
+def _egy_day(): return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7200))
+def backup_now(manual=False):
+    """Make the encrypted backup and send it to the owner. Returns True only when Telegram accepted the file. Never raises."""
+    try:
+        if not store.ON: return False
+        d = tempfile.mkdtemp(); p, n, src = backup.make(d)
+        hist_begin(OWNER)
+        cap = f"💾 نسخة احتياطية مشفرة · {n} ملف" + ("" if src == "env" else " · المفتاح محفوظ داخل المخزن (مش مستقل)") + "\nلاسترجاعها ابعتها هنا مع كتابة /restore"
+        ok = sendfile(OWNER, p, cap); _HOUT.pop(OWNER, None)
+        if ok and not manual:
+            try: store.put("backup_state.json", {"last": _egy_day(), "ts": time.time(), "files": n})
+            except Exception: pass
+        if not ok: CU.alert("النسخة الاحتياطية اتجهزت بس مااتبعتش. هحاول تاني.")
+        return bool(ok)
+    except Exception:
+        traceback.print_exc(); CU.alert("فشل عمل النسخة الاحتياطية (خطأ تخزين أو قراءة). هحاول تاني."); return False
+def backup_tick():
+    """Called from the main loop; at most one attempt per 30 minutes, once per Egypt day after BK_HOUR."""
+    if not store.ON or time.time() - _BK_LAST[0] < 1800: return
+    if int(time.strftime("%H", time.gmtime(time.time() + 7200))) < BK_HOUR: return
+    st = store.get("backup_state.json", None)
+    if isinstance(st, dict) and st.get("last") == _egy_day(): return
+    _BK_LAST[0] = time.time()
+    backup_now()
+def restore_preview(cid, msg):
+    if cid != OWNER: return menu(cid)
+    d = msg.get("document") or {}
+    if not d.get("file_id") or not str(d.get("file_name", "")).endswith(".omb"): return send(cid, "ابعت ملف النسخة الاحتياطية (امتداد .omb) مع كتابة /restore.")
+    if (d.get("file_size") or 0) > 40 * 1024 * 1024: return send(cid, "الملف كبير بشكل غير معتاد، مش هفتحه.")
+    try: blob = download(d["file_id"])
+    except Exception: return send(cid, "مقدرتش أنزّل الملف، ابعته تاني.")
+    files = backup.read(blob)
+    if files is None: return send(cid, "❌ الملف ده مش سليم أو المفتاح مش متطابق (ممكن يكون اتعدّل أو من نسخة تانية). مفيش حاجة اتغيرت.")
+    m, df, sm = backup.diff(files)
+    rid = f"{int(time.time())}{random.randrange(100, 999)}"; _BK_PEND[rid] = (files, time.time())
+    for k in [k for k, v in _BK_PEND.items() if time.time() - v[1] > 900]: _BK_PEND.pop(k, None)
+    lines = ["📦 معاينة الاسترجاع (لسه مفيش حاجة اتغيرت)", "", f"ملفات في النسخة: {_ar(len(files))}", f"ناقصة من المخزن حاليًا: {_ar(len(m))}", f"مختلفة عن الحالية: {_ar(len(df))}", f"متطابقة: {_ar(len(sm))}"]
+    if df: lines += ["", "أمثلة للمختلف:"] + [f"• {x}" for x in df[:8]]
+    rows = [[(f"♻️ استرجع الناقص فقط ({_ar(len(m))})", f"bk:m:{rid}")]]
+    if df: rows.append([(f"⚠️ استرجع الناقص + استبدل المختلف (ماعدا الدفتر والأسماء)", f"bk:a:{rid}")])
+    rows.append([("❌ إلغاء", f"bk:x:{rid}")])
+    ask(cid, "\n".join(lines), rows, push=False, nav=False)
+def backup_cb(cid, v):
+    if cid != OWNER: return menu(cid)
+    act, _, rid = v.partition(":")
+    if act == "now":
+        send(cid, "⏳ بجهّز النسخة الاحتياطية..."); ok = backup_now(manual=True)
+        return None if ok else send(cid, "النسخة ماتبعتتش، شوف التنبيه اللي فوق.")
+    ent = _BK_PEND.pop(rid, None)
+    if act == "x": return send(cid, "اتلغى. مفيش حاجة اتغيرت.")
+    if not ent or time.time() - ent[1] > 900: return send(cid, "المعاينة انتهت، ابعت الملف تاني مع /restore.")
+    r = backup.restore(ent[0], overwrite=(act == "a"))
+    try: C_ = CU.C; C_.ENT.clear(); CU.SESS.clear()
+    except Exception: pass
+    send(cid, f"✅ تم الاسترجاع\nاتعمل: {_ar(r['created'])} · اتبدّل: {_ar(r['overwritten'])} · فشل: {_ar(r['failed'])} · سايبه مختلف: {_ar(r['left_different'])}" + ("\n⚠️ في ملفات فشلت، شغّل الاسترجاع تاني." if r["failed"] else ""))
+
 def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
     register_user(msg)
@@ -1605,6 +1665,12 @@ def handle(msg):
     if text.startswith("/stats"):
         if uid != OWNER: return menu(cid)   # owner-only
         return stats_screen(cid)
+    if text.startswith("/backup"):
+        if uid != OWNER: return menu(cid)   # owner-only
+        return backup_cb(cid, "now")
+    if text.startswith("/restore"):
+        if uid != OWNER: return menu(cid)   # owner-only
+        return restore_preview(cid, msg)
     if CU.handle_msg(msg, uid, text): return
     if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")) and run_command(cid, text): return
     if text.startswith("/start") or text.startswith("/menu"):
@@ -2042,6 +2108,8 @@ def main():
                 except Exception: pass
                 print("new version on main, restarting idle bot", flush=True); os._exit(0)
         try: _reap_stuck()
+        except Exception: traceback.print_exc()
+        try: backup_tick()
         except Exception: traceback.print_exc()
         if time.time() - LAST_RW[0] > 300:
             LAST_RW[0] = time.time()
