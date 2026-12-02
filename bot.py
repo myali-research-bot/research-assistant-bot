@@ -148,7 +148,25 @@ def format_docx(src, out):
     d.save(out); return n
 def kb(rows): return json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in r] for r in rows]}, ensure_ascii=False)
 
-def ask(cid, text, rows):
+NAV_BACK = ("🔙 رجوع", "m:back"); NAV_MENU = ("🏠 القائمة", "m:menu")
+HIST = {}     # cid -> stack of (text, rows) screens, for 🔙 رجوع
+CURRENT = {}  # cid -> the screen currently shown
+
+def ask(cid, text, rows, push=True, nav=True):
+    """Render a button screen; auto-adds 🔙 رجوع (when there is history) and 🏠 القائمة unless already present."""
+    rows = [list(r) for r in (rows or [])]
+    if push:
+        cur = CURRENT.get(cid)
+        if cur and cur[0] != text:
+            HIST.setdefault(cid, []).append(cur)
+            del HIST[cid][:-15]
+    if nav:
+        flat = [d for r in rows for _t, d in r]
+        extra = []
+        if "m:back" not in flat and HIST.get(cid): extra.append(NAV_BACK)
+        if "m:menu" not in flat: extra.append(NAV_MENU)
+        if extra: rows.append(extra)
+    CURRENT[cid] = (text, rows)
     mid = EDIT.pop(cid, None)
     if mid:
         r = tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=kb(rows))
@@ -200,12 +218,14 @@ HELP_TEXT = {
 def help_menu(cid):
     ask(cid, "ℹ️ المساعدة: اختار اللي محتاج تعرفه، أو اكتب طلبك عادي مثل «اكتب بحث 8 صفحات عن ...».", HELP_ROWS)
 def menu(cid):
+    _state_save(cid); _MENU_SAVED.add(cid)
     state.pop(cid, None)
+    HIST.pop(cid, None); CURRENT.pop(cid, None)
     ask(cid, "مكتب الأستاذ — اختار نوع الشغل:", [[(TYPES["research"], "t:research")], [(TYPES["master"], "t:master")], [(TYPES["phd"], "t:phd")],
         [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite")], [("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")],
         [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format")], [("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")],
         [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz")], [("📄 عمل CV", "o:cv"), (OTHER["transcribe"][0], "o:transcribe")], [("🗂 سجل أعمالي", "o:history"), ("ℹ️ مساعدة", "m:help")],
-        [("🐞 الإبلاغ عن مشكلة", "m:report")]] + ([[("📊 إحصائيات البوت", "m:stats")]] if cid == OWNER else []))
+        [("🐞 الإبلاغ عن مشكلة", "m:report")]] + ([[("⏪ استكمال آخر خطوة", "m:resume")]] if _state_load(cid) else []) + ([[("📊 إحصائيات البوت", "m:stats")]] if cid == OWNER else []), nav=False)
 active = {}
 QUEUE = {}
 QLOCK = threading.Lock()
@@ -308,6 +328,48 @@ def rate_ask(cid, kind):
     RATEPEND[cid] = kind
     ask(cid, "تحب تعمل حاجة تانية؟ ولو عندك ثانية، قيّم النتيجة من 1 لـ 5 ⭐",
         [[(f"{i}⭐", f"rate:{i}") for i in (1, 2, 3)], [(f"{i}⭐", f"rate:{i}") for i in (4, 5)], [("🏠 القائمة الرئيسية", "m:menu")]])
+
+_STATE_KEYS = ("await", "job", "rw_mode", "confirmed")
+_SKIP_AWAIT = ("cv", "cv:confirm", "report", "rate_text")   # sessions that cannot be re-rendered faithfully
+
+def _state_save(cid):
+    """Persist the chat's in-progress work (durable store, like jobs) so it survives restarts and can be resumed."""
+    try:
+        if not store.ON: return
+        st = state.get(cid)
+        path = f"state/{cid}.json"
+        keep = {}
+        if st:
+            aw = st.get("await") or ""
+            if aw not in _SKIP_AWAIT and not aw.startswith("cve:"):
+                for k in _STATE_KEYS:
+                    if k in st: keep[k] = st[k]
+        if keep:
+            keep["cid"] = cid; keep["ts"] = int(time.time())
+            store.put(path, keep)
+        else:
+            store.delete(path)
+    except Exception: traceback.print_exc()
+
+def _state_load(cid):
+    try:
+        d = store.get(f"state/{cid}.json")
+        if isinstance(d, dict) and d.get("ts") and time.time() - d["ts"] < 86400 and (d.get("job") or d.get("await")):
+            return d
+    except Exception: traceback.print_exc()
+    return None
+
+def _states_preload():
+    """Reload in-progress sessions after a restart so deploys don't strand users mid-flow."""
+    try:
+        for d in store.listdir("state"):
+            if isinstance(d, dict) and d.get("cid") and d.get("ts") and time.time() - d["ts"] < 86400:
+                cid = d["cid"]
+                if cid not in state:
+                    state[cid] = {k: d[k] for k in _STATE_KEYS if k in d}
+    except Exception: traceback.print_exc()
+
+_MENU_SAVED = set()
 _STATS_LOCK = threading.Lock(); _STATS = None; _STATS_FLUSH = [None]
 
 def _stats_day():
@@ -937,7 +999,7 @@ def step(cid):
         ks = list(FIELDS.items()); rows = [[(v, f"f:{k}") for k, v in ks[i:i + 2]] for i in range(0, len(ks), 2)]
         return ask(cid, "التخصص؟", rows + [[("تخصص تاني (اكتبه)", "x:field")], [("🏠 القائمة", "m:menu")]])
     if not job.get("topic"):
-        st["await"] = "topic"; return send(cid, "اكتب موضوع البحث بالتحديد (نص، أو ابعت صوت أو صورة).")
+        st["await"] = "topic"; return ask(cid, "اكتب موضوع البحث بالتحديد (نص، أو ابعت صوت أو صورة).", [])
     if not st.get("confirmed"):
         lang = "عربي" if job["language"] == "ar" else "English"
         return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}",
@@ -991,16 +1053,34 @@ def on_callback(cq):
         _rate_add(kind, stars)
         if stars <= 3:
             state[cid] = {"await": "rate_text", "job": {}, "rate_kind": kind, "rate_stars": stars, "rate_type": "problem"}
-            return send(cid, "آسفين إن النتيجة ماجاتش على قد المطلوب 😔 احكيلنا إيه المشكلة في سطرين عشان نصلحها:")
+            return ask(cid, "آسفين إن النتيجة ماجاتش على قد المطلوب 😔 احكيلنا إيه المشكلة في سطرين عشان نصلحها:", [])
         if stars == 4:
             state[cid] = {"await": "rate_text", "job": {}, "rate_kind": kind, "rate_stars": stars, "rate_type": "inquiry"}
-            return send(cid, "جميل ⭐ تحب نحسّن إيه أكتر؟ أو لو عندك أي سؤال عن النتيجة اكتبه:")
+            return ask(cid, "جميل ⭐ تحب نحسّن إيه أكتر؟ أو لو عندك أي سؤال عن النتيجة اكتبه:", [])
         return send(cid, "🌟🌟🌟🌟🌟 شكراً جداً على تقييمك! إحنا بنطوّر البوت باستمرار عشان يخدمك أحسن كل يوم.")
     if k == "m":
+        if v == "resume":
+            d = _state_load(cid)
+            if not d: return menu(cid)
+            st = {k: d[k] for k in _STATE_KEYS if k in d}
+            state[cid] = st
+            if st.get("job"):
+                send(cid, "⏪ رجعناك لآخر خطوة وصلتلها:")
+                return step(cid)
+            if (st.get("await") or "").startswith("other:"):
+                return ask(cid, "⏪ كمّل من حيث وقفت: ابعت المحتوى المطلوب (نص أو ملف أو صوت أو صورة).", [])
+            return step(cid)
+        if v == "back":
+            h = HIST.get(cid) or []
+            if not h: return menu(cid)
+            text0, rows0 = h.pop()
+            rows0 = [[(t, d) for t, d in r if d not in ("m:back", "m:menu")] for r in rows0]
+            rows0 = [r for r in rows0 if r]
+            return ask(cid, text0, rows0, push=False)
         if v == "report":
             _stats_touch(cid, feature="report")
             state[cid] = {"await": "report", "job": {}}
-            return send(cid, "🐞 اكتب المشكلة اللي واجهتك: إيه اللي كنت بتعمله وإيه اللي حصل غلط. هيوصل للمشرف وهبعتلك هنا أول ما تتصلح.")
+            return ask(cid, "🐞 اكتب المشكلة اللي واجهتك: إيه اللي كنت بتعمله وإيه اللي حصل غلط. هيوصل للمشرف وهبعتلك هنا أول ما تتصلح.", [])
         if v == "stats":
             if cid != OWNER: return menu(cid)
             return send(cid, _stats_report())
@@ -1014,10 +1094,10 @@ def on_callback(cq):
             return ask(cid, "ترجم إلى أي لغة؟", rows)
         pref_set(cid, "trans_lang", TL_LANGS.get(v, v))
         state[cid] = {"await": "other:trans", "job": {}}
-        return send(cid, f"تمام، هترجم إلى {TL_LANGS.get(v, v)} وده هيفضل اختيارك. ابعت النص (أو صوت أو صورة).")
+        return ask(cid, f"تمام، هترجم إلى {TL_LANGS.get(v, v)} وده هيفضل اختيارك. ابعت النص (أو صوت أو صورة).", [])
     if k == "rw":
         state[cid] = {"await": "other:rewrite", "job": {}, "rw_mode": v}
-        return send(cid, f"تمام: {RW_LABELS.get(v, v)}. ابعت النص اللي عايز إعادة صياغته.")
+        return ask(cid, f"تمام: {RW_LABELS.get(v, v)}. ابعت النص اللي عايز إعادة صياغته.", [])
     if k == "cvl":
         import modE_cv
         st = state.setdefault(cid, {"job": {}})
@@ -1065,18 +1145,18 @@ def on_callback(cq):
     elif k == "x":
         _xm = {"pages": "اكتب عدد الصفحات (رقم):", "field": "اكتب التخصص:", "uni": "اكتب اسم الجامعة:", "fac": "اكتب اسم الكلية:"}
         if v not in _xm: return
-        st["await"] = v; return send(cid, _xm[v])
+        st["await"] = v; return ask(cid, _xm[v], [])
     elif k == "go": st["confirmed"] = True
     elif k == "cv":
         state[cid] = {"await": "other:convert:" + v, "job": {}}
         want = "PDF" if v == "p2w" else "Word (docx)"
-        return send(cid, f"ابعتلي ملف {want} وهحوّلهولك.")
+        return ask(cid, f"ابعتلي ملف {want} وهحوّلهولك.", [])
     elif k == "sum":
         state[cid] = {"await": "other:sum:" + v, "job": {}}
-        return send(cid, "ابعتلي الملف (PDF أو Word) أو الصق النص اللي عايز تلخيصه.")
+        return ask(cid, "ابعتلي الملف (PDF أو Word) أو الصق النص اللي عايز تلخيصه.", [])
     elif k == "cite":
         state[cid] = {"await": "other:cite:" + v, "job": {}}
-        return send(cid, "ابعتلي المراجع، كل مرجع في سطر لوحده (نص مباشر أو ملف).")
+        return ask(cid, "ابعتلي المراجع، كل مرجع في سطر لوحده (نص مباشر أو ملف).", [])
     elif k == "o":
         if v == "trans":
             lang = pref_get(cid, "trans_lang")
@@ -1089,9 +1169,9 @@ def on_callback(cq):
             rows = [[(RW_MODES[0][1], "rw:paraphrase"), (RW_MODES[1][1], "rw:formal")], [(RW_MODES[2][1], "rw:simplify"), (RW_MODES[3][1], "rw:shorten")], [(RW_MODES[4][1], "rw:expand")]]
             return ask(cid, "اختار نوع إعادة الصياغة:", rows)
         state[cid] = {"await": "other:" + v, "job": {}}
-        if v == "sim": return send(cid, "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.")
-        if v == "format": return send(cid, "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.")
-        if v == "transcribe": return send(cid, "🎙 تفريغ: ابعتلي رسالة صوتية أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق.")
+        if v == "sim": return ask(cid, "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.", [])
+        if v == "format": return ask(cid, "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.", [])
+        if v == "transcribe": return ask(cid, "🎙 تفريغ: ابعتلي رسالة صوتية أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق.", [])
         if v == "convert":
             return ask(cid, "تحويل أي اتجاه؟", [[("PDF إلى Word 📄", "cv:p2w"), ("Word إلى PDF 📑", "cv:w2p")]])
         if v == "sum":
@@ -1228,12 +1308,23 @@ def handle(msg):
 import hashlib
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()[:32]
 seen = set()
+def _run_then_save(fn, arg, cid):
+    """Run the handler, then persist the session snapshot (unless menu() already saved it)."""
+    try: fn(arg)
+    finally:
+        if cid in _MENU_SAVED: _MENU_SAVED.discard(cid)
+        else: _state_save(cid)
+
 def dispatch(u):
     LAST_ACT[0] = time.time()
     if u.get("update_id") in seen: return
     seen.add(u.get("update_id"))
-    if "message" in u: threading.Thread(target=handle, args=(u["message"],), daemon=True).start()
-    elif "callback_query" in u: threading.Thread(target=on_callback, args=(u["callback_query"],), daemon=True).start()
+    if "message" in u:
+        m = u["message"]
+        threading.Thread(target=_run_then_save, args=(handle, m, m["chat"]["id"]), daemon=True).start()
+    elif "callback_query" in u:
+        q = u["callback_query"]
+        threading.Thread(target=_run_then_save, args=(on_callback, q, q["message"]["chat"]["id"]), daemon=True).start()
 class H(BaseHTTPRequestHandler):
     def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
     def do_POST(self):
@@ -1410,6 +1501,7 @@ def main():
             send(OWNER, "✅ البوت رجع يشتغل بعد تحديث. لو كان عندك طلب وقف، ابعته تاني من الأول.")
             if store.ON: store.put("boot.txt", str(time.time()))
     except Exception: pass
+    _states_preload()
     threading.Thread(target=resume_jobs, daemon=True).start()
     while True:
         if HEAD0 and time.time() - LAST_CHK[0] > 90:
