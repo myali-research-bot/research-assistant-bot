@@ -372,6 +372,7 @@ STAT_FEATURES = {
     "grammar": "✅ تدقيق لغوي",
     "cv_build": "📄 عمل CV",
     "report": "🐞 الإبلاغ عن مشكلة",
+    "tsum": "🧾 تلخيص التفريغ",
 }
 
 RATEPEND = {}      # cid -> feature kind awaiting a star tap
@@ -1028,11 +1029,12 @@ def _audio_chunks(raw, mime, wd):
     for mm in _re.finditer(rb"time=(\d+):(\d+):(\d+)", r.stderr or b""): m = mm
     if m: tot = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
     return [os.path.join(wd, f) for f in parts], tot
+_TRALL = {}   # cid -> transcript parts of the transcription in progress
 def _transcribe_audio(cid, raw, mime, prog=None):
     """Transcription with the quality layer (tq): original audio when short, cuts at silence when long, strongest model first,
     the previous part's ending as context, honest per-part warnings. Each part is sent as soon as it is done.
     Returns the number of parts delivered; raises only when nothing could be delivered."""
-    wd = tempfile.mkdtemp()
+    wd = tempfile.mkdtemp(); _TRALL.pop(cid, None)
     ch = None
     try: ch = tq.make_parts(raw, mime, wd)
     except Exception: traceback.print_exc()
@@ -1061,7 +1063,7 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         elif fl.get("relatinized"): note = "\n\nℹ️ الكلمات الإنجليزي في الجزء ده اتكتبت بحروف لاتينية تلقائيًا من سياق الكلام، راجع المصطلحات المهمة مع التسجيل الأصلي."
         else: note = ""
         for chunk in _split_msg(head + txt + note): send(cid, chunk)
-        ctx = txt[-400:]
+        ctx = txt[-400:]; _TRALL.setdefault(cid, []).append(txt)
         done += 1
     if failed:
         send(cid, "⚠️ الأجزاء دي ماتفرّغتش لانشغال الخدمة: " + "، ".join(map(str, failed)) + ". ابعت التسجيل تاني وهكمّل، أو ابعت الأجزاء دي لوحدها." if done else "⚠️ مقدرتش أفرّغ التسجيل دلوقتي بسبب انشغال الخدمة. جرّب تاني بعد دقايق.")
@@ -1073,13 +1075,14 @@ def do_transcribe(cid, msg):
     try:
         if media[0].startswith("audio/"):
             n = _transcribe_audio(cid, media[1], media[0])
-            if n: rate_ask(cid, "transcribe")
+            full = "\n\n".join(_TRALL.pop(cid, []))
+            if n: tr_buttons(cid, tr_save(cid, full)); rate_ask(cid, "transcribe")
             return
         j = pipeline.classify("", media)
         t = (j.get("text") or "").strip()
         if not t: return send(cid, "مقدرتش أطلع نص واضح من الملف، جرّب تسجيل أو صورة أوضح.")
         for chunk in _split_msg(t): send(cid, chunk)
-        rate_ask(cid, "transcribe")
+        tr_buttons(cid, tr_save(cid, t)); rate_ask(cid, "transcribe")
     except Exception: traceback.print_exc(); send(cid, "حصل خطأ أثناء التفريغ، جرّب تاني.")
     finally: active.pop(cid, None)
 def _text_source(msg, text):
@@ -1406,6 +1409,8 @@ def on_callback(cq):
     if k == "sec": return section_screen(cid, v)
     if k == "hs": return hist_resend(cid, v)
     if k == "bk": return backup_cb(cid, v)
+    if k == "ts":
+        m_, _, t_ = v.partition(":"); return tsum_press(cid, m_, t_)
     if k == "cf":
         st = state.get(cid); aw = (st or {}).get("await") or ""
         if v != "skip" or not aw.startswith("cf:"): return menu(cid) if not st else step(cid)
@@ -1646,6 +1651,79 @@ def backup_cb(cid, v):
     try: C_ = CU.C; C_.ENT.clear(); CU.SESS.clear()
     except Exception: pass
     send(cid, f"✅ تم الاسترجاع\nاتعمل: {_ar(r['created'])} · اتبدّل: {_ar(r['overwritten'])} · فشل: {_ar(r['failed'])} · سايبه مختلف: {_ar(r['left_different'])}" + ("\n⚠️ في ملفات فشلت، شغّل الاسترجاع تاني." if r["failed"] else ""))
+
+# ------------------------------------------------------------------ transcript summary buttons (تلخيص / فهمني المطلوب / المهم بس)
+TR_KEEP_DAYS = 7; TR_MAX_KEEP = 3; TR_MAX_CHARS = 200000; TR_CHUNK = 28000
+TSUM_MODES = {"s": ("تلخيص", "اكتب ملخصًا قصيرًا بالعربية الفصحى المبسطة في 5 إلى 6 أسطر فقط، يعطي الفكرة العامة للمحاضرة."),
+              "t": ("فهمني المطلوب", "استخرج ما يُطلب من المستمع فقط: المهام والواجبات والتسليمات والمواعيد والامتحانات وأي شيء عليه أن يفعله، كقائمة نقطية بالعربية، وبجانب كل بند موعده إن ذُكر. إذا لم يذكر النص أي مطلوب فقل بوضوح: لا يوجد مطلوب منك في هذا التسجيل."),
+              "k": ("المهم بس", "اكتب النقاط المهمة فقط كقائمة نقطية قصيرة بالعربية، بلا مقدمات ولا حشو ولا تكرار.")}
+_TSUM_RUN = {}; _TRSW = [0.0]
+def tr_save(cid, text):
+    """Keep a transcript for TR_KEEP_DAYS so its summary buttons keep working. Returns the transcript id or None. Never raises."""
+    try:
+        text = (text or "").strip()
+        if not store.ON or len(text) < 200: return None
+        with _HLOCK:
+            d = store.get(f"tr/{cid}.json"); now = time.time()
+            items = [x for x in (d.get("items") if isinstance(d, dict) else []) or [] if isinstance(x, dict) and now - x.get("ts", 0) < TR_KEEP_DAYS * 86400]
+            tid = f"{int(now)}{random.randrange(100, 999)}"
+            items.append({"id": tid, "ts": now, "text": text[:TR_MAX_CHARS], "sums": {}}); items = items[-TR_MAX_KEEP:]
+            return tid if store.put(f"tr/{cid}.json", {"items": items}) else None
+    except Exception: traceback.print_exc(); return None
+def _tr_get(cid, tid):
+    d = store.get(f"tr/{cid}.json") if store.ON else None
+    for x in (d.get("items") if isinstance(d, dict) else []) or []:
+        if isinstance(x, dict) and str(x.get("id")) == str(tid) and time.time() - x.get("ts", 0) < TR_KEEP_DAYS * 86400: return x
+    return None
+def tr_buttons(cid, tid):
+    if tid: ask(cid, "تحب أطلعلك حاجة من التفريغ ده؟ (التفريغ الأصلي مش بيتغير)", [[("📝 تلخيص", f"ts:s:{tid}")], [("📌 فهمني المطلوب", f"ts:t:{tid}")], [("⭐ المهم بس", f"ts:k:{tid}")], [("🏠 القائمة", "m:menu")]], push=False)
+def tr_sweep():
+    """Delete expired transcripts (called daily). Returns the number of files touched."""
+    n = 0
+    try:
+        for pth in [x for x in store.walk() if x.startswith("tr/")]:
+            d = store.get(pth); now = time.time()
+            items = [x for x in (d.get("items") if isinstance(d, dict) else []) or [] if isinstance(x, dict) and now - x.get("ts", 0) < TR_KEEP_DAYS * 86400]
+            if not items: store.delete(pth); n += 1
+            elif len(items) != len(d.get("items") or []): store.put(pth, {"items": items}); n += 1
+    except Exception: traceback.print_exc()
+    return n
+def _tsum_run(text, mode):
+    title, inst = TSUM_MODES[mode]
+    if len(text) <= TR_CHUNK * 1.2:
+        return (llm.ask(f"{inst}\nاعتمد على النص فقط ولا تضف أي معلومة من عندك. لا تغيّر أسماء أو أرقام أو تواريخ.\n<text>\n{text}\n</text>") or "").strip()
+    parts = [text[i:i + TR_CHUNK] for i in range(0, len(text), TR_CHUNK)]
+    notes = [(llm.ask(f"هذا جزء {i} من {len(parts)} من تفريغ محاضرة. استخرج منه بإيجاز كل ما يخص هذا الطلب: {inst}\nاعتمد على النص فقط.\n<text>\n{pt}\n</text>") or "").strip() for i, pt in enumerate(parts, 1)]
+    return (llm.ask(f"هذه ملاحظات مستخرجة من أجزاء محاضرة واحدة. ادمجها دون تكرار في ناتج واحد نهائي. {inst}\nاعتمد على الملاحظات فقط.\n<notes>\n" + "\n\n".join(notes) + "\n</notes>") or "").strip()
+def tsum_press(cid, mode, tid):
+    if mode not in TSUM_MODES: return menu(cid)
+    ent = _tr_get(cid, tid)
+    if not ent: return send(cid, f"التفريغ ده اتمسح (بنحتفظ بالتفريغ {_ar(TR_KEEP_DAYS)} أيام بس). ابعت التسجيل تاني وهفرّغه.")
+    cached = (ent.get("sums") or {}).get(mode)
+    if cached:
+        return send(cid, f"{TSUM_MODES[mode][0]} (محفوظ):\n\n{cached}"[:4000])
+    key = (cid, tid, mode)
+    if time.time() - _TSUM_RUN.get(key, 0) < 900: return send(cid, "⏳ جارٍ التلخيص دلوقتي، هيوصلك أول ما يخلص.")
+    _TSUM_RUN[key] = time.time()
+    if not start_or_queue(cid, "tsum", {"tid": tid, "mode": mode}, f"{TSUM_MODES[mode][0]} من التفريغ"): pass
+def do_tsum(cid, tid, mode):
+    key = (cid, tid, mode)
+    try:
+        def fn(prog):
+            ent = _tr_get(cid, tid)
+            if not ent: return {"text": "التفريغ ده اتمسح، ابعت التسجيل تاني."}
+            cached = (ent.get("sums") or {}).get(mode)
+            if cached: return {"text": f"{TSUM_MODES[mode][0]}:\n\n{cached}"}
+            prog("بلخّص التفريغ"); out = _tsum_run(ent["text"], mode)
+            if not out: raise llm.LLMError("empty summary")
+            with _HLOCK:
+                d = store.get(f"tr/{cid}.json") or {}
+                for x in d.get("items") or []:
+                    if str(x.get("id")) == str(tid): x.setdefault("sums", {})[mode] = out
+                store.put(f"tr/{cid}.json", d)
+            return {"text": f"{TSUM_MODES[mode][0]}:\n\n{out}"[:3900]}
+        run_feature(cid, TSUM_MODES[mode][0], fn, "tsum")
+    finally: _TSUM_RUN.pop(key, None)
 
 def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
@@ -2043,6 +2121,7 @@ BUILDERS = {
     "cite": lambda cid, spec: do_cite(cid, spec["msg"], spec.get("text") or "", spec.get("style", "apa")),
     "grammar": lambda cid, spec: do_grammar(cid, spec["msg"], spec.get("text") or ""),
     "cv_build": _b_cv_build,
+    "tsum": lambda cid, spec: do_tsum(cid, spec["tid"], spec["mode"]),
 }
 def resume_jobs():
     for rec in store.list_jobs():
@@ -2110,6 +2189,9 @@ def main():
         try: _reap_stuck()
         except Exception: traceback.print_exc()
         try: backup_tick()
+        except Exception: traceback.print_exc()
+        try:
+            if store.ON and time.time() - _TRSW[0] > 86400: _TRSW[0] = time.time(); tr_sweep()
         except Exception: traceback.print_exc()
         if time.time() - LAST_RW[0] > 300:
             LAST_RW[0] = time.time()
