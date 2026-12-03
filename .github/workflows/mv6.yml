@@ -1,0 +1,19 @@
+name: mv6
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  mv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          cp 1-bot.py bot.py
+          cp 2-commerce_ui.py commerce_ui.py
+          git rm --quiet 1-bot.py 2-commerce_ui.py
+          git add bot.py commerce_ui.py
+          git rm --quiet .github/workflows/mv6.yml
+          git commit -m "free text opens the real screen; logout asks before it acts"
+          git push
