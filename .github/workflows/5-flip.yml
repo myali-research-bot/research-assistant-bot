@@ -1,0 +1,22 @@
+name: fl
+on: workflow_dispatch
+jobs:
+  f:
+    runs-on: ubuntu-latest
+    steps:
+      - env: {T: '${{ secrets.STORE_TOKEN }}', R: '${{ secrets.STORE_REPO }}'}
+        run: |
+          python3 -c "
+          import os,json,base64,urllib.request as u
+          t,r=os.environ['T'],os.environ['R']
+          A='https://api.github.com/repos/%s/contents/config/commerce.json'%r
+          def g(m,b=None):
+           q=u.Request(A,method=m,data=json.dumps(b).encode() if b else None,headers={'Authorization':'Bearer '+t,'Accept':'application/vnd.github+json'})
+           return json.load(u.urlopen(q))
+          try:c=g('GET');o=json.loads(base64.b64decode(c['content']));s=c['sha']
+          except Exception:o={};s=None
+          n=dict(o);n['owner_test_mode']=False
+          b={'message':'charging on','content':base64.b64encode(json.dumps(n).encode()).decode()}
+          if s:b['sha']=s
+          print('OK',g('PUT',b)['commit']['sha'],n)
+          "
