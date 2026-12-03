@@ -226,7 +226,10 @@ def price_screen(cid):
         PENDING.pop(cid, None)
         return say(cid, "حجم الطلب ده أكبر من اللي بنبيعه في طلب واحد. قسّمه لأجزاء أصغر وابعت كل جزء لوحده.")
     mx = tier_text(svc, u)
-    size = f" (لحد {mx} {spec.get('_unit') or 'صفحات'})" if svc in ("research", "translate", "summarize", "rewrite") else ""
+    size = ""
+    if svc in ("research", "translate", "summarize", "rewrite"):
+        _u = spec.get("_unit") or "صفحة"
+        size = f" (فوق {B._ar(C.cfg()['prices'][svc][-1][0])} {_u})" if mx is None else f" (لحد {B._ar(mx)} {_u})"
     if role == "m":
         no = acct_of(cid)
         if not no: return merchant_entry(cid)
@@ -678,10 +681,17 @@ def resume_pending(cid):
     else: B.menu(cid)
 
 
+PACK_NAME = {"A": "باقة أ", "B": "باقة ب", "VIP": "باقة VIP"}
+def _pack_validity(p):
+    d = p.get("days") or 0
+    if not d: return "من غير تاريخ انتهاء"
+    return "صالحة شهر (الباقي بيتنقل لو جددت في الميعاد)" if d == 30 else f"صالحة {B._ar(d)} يوم"
 def packs_screen(cid, prefix):
     pk = C.cfg()["packs"]
-    B.ask(cid, f"اختار الباقة:\n• باقة أ: {pk['A']['egp']} جنيه = {pk['A']['points']} نقطة، صالحة شهر (الباقي بيتنقل لو جددت في الميعاد)\n• باقة ب: {pk['B']['egp']} جنيه = {pk['B']['points']} نقطة، من غير تاريخ انتهاء",
-          [[("باقة أ", f"cm:{prefix}:A"), ("باقة ب", f"cm:{prefix}:B")]])
+    keys = [k for k in pk if k in PACK_NAME]
+    lines = [f"• {PACK_NAME[k]}: {B._ar(pk[k]['egp'])} جنيه = {B._ar(pk[k]['points'])} نقطة، {_pack_validity(pk[k])}" for k in keys]
+    rows = [[(PACK_NAME[k], f"cm:{prefix}:{k}") for k in keys[i:i + 2]] for i in range(0, len(keys), 2)]
+    B.ask(cid, "اختار الباقة:\n" + "\n".join(lines), rows)
 
 
 def ask_shot(cid, rec):
@@ -755,6 +765,8 @@ def prices_text(cid):
         for mx, _p in P.get(svc, []):
             lab = f"حتى {B._ar(mx)} {word}" if prev == 0 else f"من {B._ar(prev + 1)} إلى {B._ar(mx)} {word}"
             out.append(f"   • {lab}: {B._ar(pr(svc, mx))} {unit}"); prev = mx
+        if svc in C.TAILED and prev:
+            out.append(f"   • أكثر من {B._ar(prev)} {word}: {B._ar(pr(svc, prev))} {unit} + {B._ar(C.TAIL_EGP)} {unit} لكل صفحة زيادة")
         return out
     L = ["💲 الأسعار", ""]
     flat = lambda svc: f"{B._ar(pr(svc, 1))} {unit}"
@@ -779,7 +791,7 @@ def how_billing_text():
          "• الطلب الكبير اللي فيه كذا ملف أو بحث بيتحاسب على الجزء اللي اتسلم بس.",
          "", "🏪 خدمات التجار",
          "• التاجر بيدخل بحسابه وبيشحن رصيد، والطلبات بتتخصم من الرصيد بسعر أقل من سعر الطلاب.",
-         "• فيه باقة ليها مدة وباقة من غير مدة، وبتختار اللي يناسبك.",
+         "• فيه باقة ليها مدة وباقات من غير مدة، وبتختار اللي يناسبك.",
          "• نفس القاعدة: السعر بيظهر قبل ما تبدأ، ولو الطلب ماكملش الرصيد بيرجع.",
          "", "ولو ماحبيتش تكمل في أي لحظة، ارجع للقائمة."]
     return "\n".join((B._RLM + l) if l else "" for l in L)

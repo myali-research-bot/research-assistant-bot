@@ -13,14 +13,15 @@ DEFAULT_CFG = {
     "point_egp": 1,                               # 1 point = 1 EGP of student price
     "merchant_factor": 0.60,                      # 40% off the student price
     "pay": {"vodafone": "01065504154", "orange": "01212961683", "instapay": "01212961683"},
-    "packs": {"A": {"egp": 1000, "points": 1000, "days": 30}, "B": {"egp": 1500, "points": 1000, "days": 0}},
+    "packs": {"A": {"egp": 1000, "points": 1000, "days": 30}, "B": {"egp": 1200, "points": 1000, "days": 0},
+              "VIP": {"egp": 2200, "points": 2500, "days": 0}},
     "refund_fee_egp": 50,
     "hold_max_age": 7200,
     "lock": {"t1": [3, 900], "t2": [6, 3600], "freeze": 10, "tg_window": [5, 600]},
     "prices": {   # service -> list of (max_units, student_egp); units = pages, or 1 for flat services
-        "research": [[5, 30], [10, 50], [20, 80], [30, 120]],
+        "research": [[10, 30], [20, 50], [30, 80], [50, 100]],
         "cv": [[1, 60]],
-        "translate": [[5, 20], [15, 40]], "summarize": [[5, 20], [15, 40]], "rewrite": [[5, 20], [15, 40]],
+        "translate": [[10, 20], [20, 40], [40, 70], [70, 100], [200, 150]], "summarize": [[15, 20], [35, 40]], "rewrite": [[15, 20], [35, 40]],
         "pptx": [[1, 50]], "format": [[1, 25]], "cite": [[1, 25]], "quiz": [[1, 15]],
         # Fill a price here (list of [max_units, student_egp]) and the service goes live. Empty = not priced yet:
         # the bot refuses the order for everyone except the owner and quotes no number. Master/PhD is priced by design
@@ -45,12 +46,18 @@ def cfg():
     _cfg["v"], _cfg["ts"] = c, time.time(); return c
 
 # ---------------------------------------------------------------- prices
+TAIL_EGP = 5          # per extra page above the last band, for the services that have a tail
+TAILED = ("research", "translate", "rewrite", "summarize")
 def student_price(service, units=1):
-    """Student price in EGP for a service and size, or None when the size is above the table (not sellable)."""
+    """Student price in EGP for a service and size, or None when the size is above the table and the service has no tail.
+    A tailed service keeps charging: the last band's price plus TAIL_EGP for every page beyond that band."""
     tiers = cfg()["prices"].get(service)
     if not tiers: return None
     for mx, egp in tiers:
         if units <= mx: return egp
+    if service in TAILED:
+        mx, egp = tiers[-1]
+        return egp + TAIL_EGP * (units - mx)
     return None
 def points_for(service, units, merchant):
     p = student_price(service, units)
