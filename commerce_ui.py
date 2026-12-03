@@ -1162,6 +1162,20 @@ def is_logout_q(t):
     return bool(re.search(r"(تسجيل\s*خروج|اسجل\s*خروج|اعمل\s*خروج|عمل\s*خروج|^خروج$|^اخرج$|logout)", x))
 
 
+def is_prices_q(t):
+    """'عايز أسعار': the price screen, not a description of it."""
+    x = _norm_ar(t)
+    if not x or len(x) > 40 or _SVC_WORDS.search(x): return False
+    return bool(re.search(r"(اسعار|سعر|بكام|price)", x))
+
+
+def is_menu_q(t):
+    """'فين القايمة' / 'الخدمات': the real menu with its sections."""
+    x = _norm_ar(t)
+    if not x or len(x) > 40 or _SVC_WORDS.search(x): return False
+    return bool(re.search(r"(قائمه|قائمة|اقسام|خدمات|بتعمل ايه|ايه اللي عندك)", x))
+
+
 def free_screen(cid, t):
     """The real screen a free-text reply was talking about: never an empty promise of steps or a list."""
     x = _norm_ar(t)
@@ -1169,7 +1183,8 @@ def free_screen(cid, t):
     if is_logout_q(x): return logout_confirm(cid)
     if is_statement_q(x): return statement(cid)
     if is_balance_q(x): return show_balance(cid)
-    if re.search(r"(سعر|اسعار|بكام)", x): return prices(cid)
+    if is_prices_q(x): return prices(cid)
+    if is_menu_q(x): return B.menu(cid)
     say(cid, "تحت أمرك 👌 دي الأقسام اللي عندي:")
     return B.menu(cid)
 
@@ -1207,6 +1222,8 @@ def handle_msg(msg, uid, text):
             if is_logout_q(text): logout_confirm(cid); return True
             if is_balance_q(text): show_balance(cid); return True
             if is_statement_q(text): statement(cid); return True
+            if is_prices_q(text): prices(cid); return True
+            if is_menu_q(text): B.menu(cid); return True
         if not aw.startswith("cm:") or text.startswith(("/start", "/menu")): return False
         if aw == "cm:code": redeem_code(cid, text); return True
         if aw.startswith("cm:giveamt:"): on_give_amount(cid, aw.split(":", 2)[2], text); return True
