@@ -71,6 +71,24 @@ def _heading(doc, text, size=16, align=WD_ALIGN_PARAGRAPH.CENTER, break_before=F
     for r in p.runs: _color(r, color)
     return p
 
+def force_times(path):
+    """Rewrite the saved docx so every font slot (ascii, hAnsi, cs, eastAsia) of every run, style, default and theme is Times New Roman; no theme font is left."""
+    import zipfile, shutil
+    tmp = path + ".tnr"
+    def fix_fonts(x):
+        return re.sub(r"<w:rFonts\b[^>]*?/>", '<w:rFonts w:ascii="%s" w:hAnsi="%s" w:cs="%s" w:eastAsia="%s"/>' % ((FONT,) * 4), x)
+    def fix_theme(x):
+        x = re.sub(r'(<a:(?:latin|ea|cs)\b[^>]*?typeface=")[^"]*(")', r"\g<1>%s\2" % FONT, x)
+        return re.sub(r'(<a:font\b[^>]*?typeface=")[^"]*(")', r"\g<1>%s\2" % FONT, x)
+    with zipfile.ZipFile(path) as zi, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
+        for it in zi.infolist():
+            b = zi.read(it.filename)
+            if it.filename.startswith("word/") and it.filename.endswith(".xml"):
+                x = b.decode("utf-8")
+                x = fix_theme(x) if "/theme/" in it.filename else fix_fonts(x)
+                b = x.encode("utf-8")
+            zo.writestr(it, b)
+    shutil.move(tmp, path)
 def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.54, logo=None, lang="ar"):
     """meta: title, university, faculty, student, supervisor, year. sections: [(heading, body)]"""
     from docx.enum.section import WD_SECTION
@@ -99,7 +117,8 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     q = _para(d, meta["title"], tsize, True, WD_ALIGN_PARAGRAPH.CENTER, 1.3, False)
     for r in q.runs: _color(r, "1F4E79")
     for _ in range(4 if est_lines <= 1 else 2): _para(d, "", 14, False, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
-    for k, label in (("student", "Prepared by" if _EN[0] else "إعداد الطالب"), ("supervisor", "Supervised by" if _EN[0] else "إشراف")):
+    for k, label in (("student", "Prepared by" if _EN[0] else "إعداد الطالب"), ("section", "Section" if _EN[0] else "السكشن"),
+                     ("department", "Department" if _EN[0] else "القسم"), ("supervisor", "Supervised by" if _EN[0] else "إشراف")):
         if meta.get(k): _para(d, f"{label}: {meta[k]}", 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     if meta.get("year"): _para(d, str(meta["year"]), 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     # ---- body in a new section (no frame) ----
@@ -125,7 +144,7 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
             p.alignment = WD_ALIGN_PARAGRAPH.LEFT
         p.paragraph_format.left_indent = Cm(1.25); p.paragraph_format.first_line_indent = Cm(-1.25); p.paragraph_format.space_after = Pt(6)
     d.core_properties.keywords = "officemaster-formatted-v1"
-    d.save(path); return path
+    d.save(path); force_times(path); return path
 
 def to_pdf(docx_path):
     out = os.path.dirname(docx_path) or "."

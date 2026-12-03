@@ -3,21 +3,40 @@ import os, json, base64, threading, time, requests
 TOKEN = os.environ.get("STORE_TOKEN", "").strip(); REPO = os.environ.get("STORE_REPO", "").strip()
 API = f"https://api.github.com/repos/{REPO}/contents/"
 H = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-ON = bool(TOKEN and REPO)
+# Test bot only: no private repo in that workflow, so a local folder stands in for it (same functions, same semantics, lives for the run).
+LOCAL = (not (TOKEN and REPO)) and os.environ.get("NO_SELF_UPDATE", "").strip() == "1"
+LDIR = os.environ.get("STORE_LOCAL_DIR", "/tmp/teststore")
+ON = bool(TOKEN and REPO) or LOCAL
+def _lp(path): return os.path.join(LDIR, path)
 _lock = threading.Lock(); _sha = {}
 def _get(path):
     r = requests.get(API + path, headers=H, timeout=30)
     if r.status_code == 404: return None, None
     r.raise_for_status(); j = r.json(); return base64.b64decode(j["content"]).decode(), j["sha"]
+def _unwrap(v):
+    """An older writer stored some files as a JSON string holding JSON; hand back the real object."""
+    if isinstance(v, str) and v.lstrip()[:1] in ("{", "["):
+        try: return json.loads(v)
+        except Exception: return v
+    return v
 def get(path, default=None):
     """JSON read helper: _get returns raw text; get parses it. default when missing or unparseable."""
     if not ON: return default
+    if LOCAL:
+        try: return _unwrap(json.load(open(_lp(path), encoding="utf-8")))
+        except Exception: return default
     try:
         t, _s = _get(path)
-        return json.loads(t) if t else default
+        return _unwrap(json.loads(t)) if t else default
     except Exception: return default
 def put(path, data):
     if not ON: return False
+    if LOCAL:
+        try:
+            os.makedirs(os.path.dirname(_lp(path)), exist_ok=True); tmp = _lp(path) + ".tmp"
+            with _lock: json.dump(data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False); os.replace(tmp, _lp(path))
+            return True
+        except Exception: return False
     with _lock:
         body = {"message": "state", "content": base64.b64encode(json.dumps(data, ensure_ascii=False).encode()).decode()}
         for _ in range(3):
@@ -33,6 +52,10 @@ def put(path, data):
     return False
 def delete(path):
     if not ON: return
+    if LOCAL:
+        try: os.remove(_lp(path))
+        except Exception: pass
+        return
     with _lock:
         try:
             _, s = _get(path)
@@ -41,6 +64,15 @@ def delete(path):
         except Exception: pass
 def listdir(prefix):
     if not ON: return []
+    if LOCAL:
+        out = []
+        try:
+            for n in sorted(os.listdir(_lp(prefix))):
+                if n.endswith(".json"):
+                    try: out.append(json.load(open(os.path.join(_lp(prefix), n), encoding="utf-8")))
+                    except Exception: pass
+        except Exception: pass
+        return out
     try:
         r = requests.get(API + prefix, headers=H, timeout=30)
         if r.status_code != 200: return []
@@ -66,3 +98,50 @@ class Cache(dict):
         if ON and not self._t: self._t = threading.Thread(target=self._flush, daemon=True); self._t.start()
     def flush_now(self):
         self.record["cache"] = dict(self); self.record["saved_at"] = time.time(); put(f"jobs/{self.jid}.json", self.record)
+def create(path, data):
+    """Create a NEW file; never overwrites. True = created, 'exists' = already there (GitHub 422), False = could not confirm."""
+    if not ON: return False
+    if LOCAL:
+        try:
+            os.makedirs(os.path.dirname(_lp(path)), exist_ok=True)
+            with _lock:
+                fd = os.open(_lp(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                with os.fdopen(fd, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False)
+            return True
+        except FileExistsError: return "exists"
+        except Exception: return False
+    with _lock:
+        body = {"message": "ledger", "content": base64.b64encode(json.dumps(data, ensure_ascii=False).encode()).decode()}
+        for _ in range(3):
+            try:
+                r = requests.put(API + path, headers=H, json=body, timeout=40)
+                if r.status_code == 201: _sha[path] = r.json()["content"]["sha"]; return True
+                if r.status_code == 422: return "exists"
+                if r.status_code in (403, 429) or r.status_code >= 500: time.sleep(2 * (_ + 1)); continue
+                return False
+            except Exception: time.sleep(2)
+    return False
+
+def walk():
+    """Every file path in the store (all folders), for the backup. [] when the listing cannot be read."""
+    if not ON: return []
+    if LOCAL:
+        out = []
+        for d, _ds, fs in os.walk(LDIR):
+            for f in fs:
+                if f.endswith(".json") or f.endswith(".txt"): out.append(os.path.relpath(os.path.join(d, f), LDIR).replace(os.sep, "/"))
+        return sorted(out)
+    try:
+        base = f"https://api.github.com/repos/{REPO}"
+        br = requests.get(base, headers=H, timeout=30).json().get("default_branch") or "main"
+        r = requests.get(f"{base}/git/trees/{br}?recursive=1", headers=H, timeout=60).json()
+        if r.get("truncated"): return []   # incomplete listing: refuse rather than back up half
+        return sorted(t["path"] for t in r.get("tree", []) if t.get("type") == "blob")
+    except Exception: return []
+def get_text(path):
+    """Raw text of one file, or None."""
+    if LOCAL:
+        try: return open(_lp(path), encoding="utf-8").read()
+        except Exception: return None
+    try: t, _s = _get(path); return t
+    except Exception: return None

@@ -6,3 +6,4 @@ Pillow
 lxml
 pymupdf
 imageio-ffmpeg
+openpyxl
