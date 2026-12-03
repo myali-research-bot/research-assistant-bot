@@ -1,0 +1,23 @@
+name: pb
+on: workflow_dispatch
+jobs:
+  b:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: pip install -q -r requirements.txt
+      - env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CORE_API_KEY: ${{ secrets.CORE_API_KEY }}
+        run: |
+          python3 -u -c "
+          import pipeline,traceback,tempfile
+          try:
+            r=pipeline.build('أثر الذكاء الاصطناعي على جودة التعليم الجامعي','إعلام','research',3,'ar',{'university':'','faculty':''},tempfile.mkdtemp(),progress=lambda m:print('PROG',m,flush=True))
+            print('BUILD-OK',r['title'],r['pages'],r['refs'])
+          except Exception as e:
+            traceback.print_exc();print('BUILD-FAIL',type(e).__name__,e)
+          "
