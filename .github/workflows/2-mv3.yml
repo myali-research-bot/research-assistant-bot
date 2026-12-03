@@ -1,0 +1,22 @@
+name: mv3
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: main}
+      - run: |
+          set -e
+          for f in *-requirements.txt; do [ -f "$f" ] && mv "$f" requirements.txt; done
+          git config user.name b
+          git config user.email b@b
+          git add -A
+          git commit -m "requirements: declare numpy and reportlab"
+          git push
+          rm -f .github/workflows/*mv3*.yml
+          git add -A
+          git commit -m "drop helper workflow"
+          git push
