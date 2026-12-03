@@ -133,6 +133,22 @@ def acct_of(cid):
     return None
 
 
+def wallet(cid):
+    """The ONE balance a chat reads, is charged from and is credited to: its account number.
+
+    The old per-chat wallet ("s<chat>") is only used while the chat has no account yet, or when
+    the account was never used and the old wallet still holds the person's balance (nobody loses money).
+    """
+    no = acct_of(cid)
+    old = f"s{cid}"
+    if not no: return old
+    try:
+        if not C.entries(no) and C.entries(old): return old
+    except Exception:
+        traceback.print_exc()
+    return no
+
+
 # ------------------------------------------------------------------ pricing
 def units_of(fn, spec):
     if fn == "job":
@@ -238,7 +254,7 @@ def price_screen(cid):
         rows = [[("✅ موافق وابدأ", "cm:go")]] if bal >= pts else [[("➕ شحن رصيد", "cm:recharge")]]
         if bal < pts: txt += "\nرصيدك مش كفاية للطلب ده."
     else:
-        credit = C.balance(acct_of(cid) or f"s{cid}")   # a registered student's own balance, not only the old per-chat one
+        credit = C.balance(wallet(cid))   # the same balance the statement and the charge read
         txt = f"{NAMES[svc]}{size}\nالسعر: {egp} جنيه"
         if credit >= egp: txt += f"\nعندك رصيد {credit} جنيه من قبل، هيتخصم منه."
         rows = [[("✅ موافق" + (" وابدأ" if credit >= egp else " وأدفع"), "cm:go")]]
@@ -289,7 +305,7 @@ def go(cid):
         pts = C.points_for(svc, u, True)
         if C.balance(no) < pts: return price_screen(cid)
         PENDING.pop(cid, None); _close_price(cid, p); return _start(cid, p, ["m", no, pts, hid])
-    egp = C.student_price(svc, u); acct = acct_of(cid) or f"s{cid}"
+    egp = C.student_price(svc, u); acct = wallet(cid)
     if C.balance(acct) >= egp:
         PENDING.pop(cid, None); _close_price(cid, p); return _start(cid, p, ["s", acct, egp, hid])
     P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
@@ -390,10 +406,10 @@ def _owner_decide(cq_cid, act, P):
     try:
         kind = rec["kind"]
         if kind == "job":
-            C.append(f"s{cid}", "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
+            C.append(wallet(cid), "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
             rec["status"] = "approved"; store.put(f"pay/{P}.json", rec)
             say(cid, "✅ التحويل اتأكد. بدأت شغلك.")
-            _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", f"s{cid}", rec["egp"], f"j{P}"]); promo_paid(cid)
+            _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", wallet(cid), rec["egp"], f"j{P}"]); promo_paid(cid)
         elif kind == "merch":
             try: no, pin = C.create_account(rec.get("name") or "", tg_id=cid, phone=rec.get("phone"), pin_rec=rec.get("pin"))
             except C.Refused as ex:
@@ -704,16 +720,15 @@ def ask_shot(cid, rec):
 
 
 def show_balance(cid):
-    no = acct_of(cid)
-    if not no: return merchant_entry(cid)
+    no = wallet(cid)
     ents = C.entries(no); c = C.compute(ents)
-    lines = [f"رصيدك المتاح: {c['available']} نقطة", f"محجوز لطلبات شغالة: {c['held']} نقطة"]
+    lines = [f"رصيدك المتاح: {B._ar(c['available'])} نقطة", f"محجوز لطلبات شغالة: {B._ar(c['held'])} نقطة"]
     exps = [b for b in c["buckets"] if b.get("exp") and b["rem"] > 0]
     if exps: lines.append("ينتهي: " + B._cairo(min(b["exp"] for b in exps)))
     lines.append("\nآخر العمليات:")
     kinds = {"topup": "شحن", "hold": "حجز", "settle": "تأكيد خصم", "release": "إلغاء حجز", "refund": "استرجاع", "adjust": "تعديل", "expiry": "انتهاء", "charge": "خصم", "grant": "منحة نقاط"}
     for e in ents[-10:][::-1]:
-        lines.append(f"• {kinds.get(e['type'], e['type'])} {e.get('amt', 0) or ''} — {B._cairo(e['ts'])}")
+        lines.append(f"• {kinds.get(e['type'], e['type'])} {B._ar(e.get('amt', 0) or 0)} — {B._cairo(e['ts'])}")
     B.ask(cid, "\n".join(lines), [[("📄 كشف حساب", "cm:stmt"), ("➕ شحن رصيد", "cm:recharge")], [("🚪 تسجيل خروج", "cm:logout")]])
 
 
@@ -746,11 +761,8 @@ def statement_text(acct, who=""):
     return "\n".join((B._RLM + l) if l else "" for l in L)
 def statement(cid):
     role = get_role(cid)
-    if role == "m":
-        no = acct_of(cid)
-        if not no: return merchant_entry(cid)
-        acct, who = no, ""
-    else: acct, who = f"s{cid}", ""
+    if role == "m" and not acct_of(cid): return merchant_entry(cid)
+    acct, who = wallet(cid), ""   # one ledger for the person: the account, never a second empty wallet
     try: txt = statement_text(acct, who)
     except Exception:
         traceback.print_exc(); return say(cid, "مقدرتش أجيب الكشف دلوقتي، جرّب تاني بعد شوية.")
@@ -1092,6 +1104,31 @@ def on_owner_cb(cid, v):
 
 
 # ------------------------------------------------------------------ messages
+_SVC_WORDS = re.compile(r"(بحث|ابحث|تلخيص|لخص|ترجم|ترجمة|صياغ|تنسيق|عرض|تفريغ|تحويل|توثيق|تدقيق|اسئلة|أسئلة|كويز|سيرة|cv|ppt|powerpoint)", re.I)
+
+
+def _norm_ar(t):
+    """Alef/yaa spelling variants collapsed so 'رصيدى' and 'رصيدي' match the same intent."""
+    return (t or "").replace("ى", "ي").replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").strip()
+
+
+def is_balance_q(t):
+    """'رصيدي كام' and its variants: a balance question, answered from the ledger."""
+    x = _norm_ar(t)
+    if not x or len(x) > 60 or _SVC_WORDS.search(x): return False
+    if "رصيد" in x: return True
+    if re.search(r"(كام|كم)\s*(نقطه|نقطة|نقط)", x): return True
+    if re.search(r"(نقطه|نقطة|نقط)\s*(عندي|فاضل|فاضلة|متاح)", x): return True
+    return False
+
+
+def is_statement_q(t):
+    """'كشف حساب' asked as text instead of the button."""
+    x = _norm_ar(t)
+    if not x or len(x) > 40 or _SVC_WORDS.search(x): return False
+    return bool(re.search(r"كشف\s*(ال)?حساب", x))
+
+
 def handle_msg(msg, uid, text):
     """True when the message was consumed by the commercial layer."""
     try:
@@ -1120,6 +1157,10 @@ def handle_msg(msg, uid, text):
             on_npin1(msg, cid, aw.split(":", 2)[2], text); return True
         if aw.startswith("cm:npin2:"):
             on_npin2(msg, cid, aw.split(":", 2)[2], text); return True
+        # a plain balance question anywhere outside a flow gets the real numbers, never a guess
+        if not aw and text and not (st and st.get("job")) and not text.startswith("/"):
+            if is_balance_q(text): show_balance(cid); return True
+            if is_statement_q(text): statement(cid); return True
         if not aw.startswith("cm:") or text.startswith(("/start", "/menu")): return False
         if aw == "cm:code": redeem_code(cid, text); return True
         if aw.startswith("cm:giveamt:"): on_give_amount(cid, aw.split(":", 2)[2], text); return True
