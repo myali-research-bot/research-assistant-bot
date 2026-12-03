@@ -1,0 +1,27 @@
+name: inv3
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  s:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          T: ${{ secrets.STORE_TOKEN }}
+          R: ${{ secrets.STORE_REPO }}
+        run: |
+          A=https://api.github.com/repos/$R/contents
+          h() { curl -s -H "Authorization: Bearer $T" "$A/$1"; }
+          d() { h "$1" | jq -r '.content|@base64d|fromjson'; }
+          {
+            echo '```'
+            echo "users: $(d users.json | jq -r 'if type=="array" then length else (keys|length) end' 2>/dev/null)"
+            for f in $(h accounts | jq -r '.[].name'); do
+              echo "acct $f: $(d accounts/$f | jq -r '"bal=\(.bal // .balance // .points // "?") created=\(.created // "?") status=\(.status // "?") tg=\(if .tg then 1 else 0 end)"' 2>/dev/null)"
+            done
+            for f in $(h pay | jq -r '.[].name'); do
+              echo "pay $f: $(d pay/$f | jq -r '"amt=\(.amt // .amount // .points // "?") created=\(.created // "?")"' 2>/dev/null)"
+            done
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
