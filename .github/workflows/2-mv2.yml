@@ -1,0 +1,23 @@
+name: mv2
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - run: |
+          set -e
+          for n in custommethod.py; do for f in *"-$n"; do [ -f "$f" ] && mv "$f" "$n"; done; done
+          git config user.name b
+          git config user.email b@b
+          git add -A
+          git commit -m "add the missing custommethod.py (pipeline.build imports it)"
+          git push
+          rm -f .github/workflows/*mv2*.yml
+          git add -A
+          git commit -m "drop helper workflow"
+          git push
