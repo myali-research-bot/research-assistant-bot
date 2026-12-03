@@ -252,6 +252,40 @@ chk("reopening brings the entry back", CU.signup_on() is True and any(d == "cm:h
 no_m = C.create_account("مكتب النور", 5551, None, None)[0]
 chk("a merchant account keeps role m", (C.get_account(no_m) or {}).get("role") == "m", C.get_account(no_m))
 
+# =============================== 11. an account exists from the first message, no form
+N = 901; N2 = 902
+clear(); msg(N, "/start")
+a_new = C.account_of_tg(N)
+chk("first contact opens an account for the chat", isinstance(a_new, dict), a_new)
+chk("that account is a student account", (a_new or {}).get("role") == "s", (a_new or {}).get("role"))
+chk("it is marked automatic (no name or PIN yet)", (a_new or {}).get("auto") is True, a_new)
+chk("it starts at zero balance", C.balance((a_new or {}).get("no")) == 0, C.balance((a_new or {}).get("no")))
+chk("the chat is already placed as a student", CU.get_role(N) == "s", CU.get_role(N))
+chk("no PIN works yet", C.login(f"طالب {N}", "Ab12Cd34", N)[0] == "bad", C.login(f"طالب {N}", "Ab12Cd34", N))
+clear(); cb(N, "cm:home")
+chk("the account screen is available at once, with the balance row", "cm:bal" in btns(N), btns(N))
+chk("and no signup wall in the way", "cm:sreg" not in btns(N) or "cm:bal" in btns(N), btns(N))
+clear(); msg(N2, "/start")
+a_new2 = C.account_of_tg(N2)
+chk("a second chat gets its own account with its own name", isinstance(a_new2, dict) and a_new2.get("no") != a_new.get("no"), (a_new2 or {}).get("no"))
+chk("the two automatic names do not clash", a_new2.get("key") != a_new.get("key"), (a_new.get("key"), a_new2.get("key")))
+# named registration fills the same account instead of making a second one
+clear(); cb(N, "cm:sreg")
+chk("named registration still opens on request", state(N) == "cm:sname", state(N))
+clear(); msg(N, "نور الدين")
+clear(); msg(N, "", contact={"user_id": N, "phone_number": "+201555666778"})
+chk("contact step accepted", state(N).startswith("cm:pin1:"), state(N))
+PN = state(N).split(":", 2)[2]
+clear(); msg(N, "Kk3Mm7Nn"); msg(N, "Kk3Mm7Nn")
+a_after = C.account_of_tg(N)
+chk("the same account number is kept, not a second account", (a_after or {}).get("no") == a_new.get("no"), ((a_after or {}).get("no"), a_new.get("no")))
+chk("it is no longer automatic and carries the chosen name", (a_after or {}).get("auto") is False and (a_after or {}).get("name") == "نور الدين", a_after)
+chk("the phone is stored normalised", (a_after or {}).get("phone") == "01555666778", (a_after or {}).get("phone"))
+chk("login by the chosen name and PIN works", C.login("نور الدين", "Kk3Mm7Nn", N)[0] == "ok", C.login("نور الدين", "Kk3Mm7Nn", N))
+chk("the balance survived the registration", C.balance(a_new.get("no")) == 0, C.balance(a_new.get("no")))
+chk("no second account was left behind for that chat", len([1 for x in C.S.listdir("accounts") if x.get("tg") == N]) == 1)
+chk("the automatic name's index entry was released", not [kk for kk in F.f if kk.startswith("names/") and json.loads(F.f[kk]).get("no") == a_new.get("no") and json.loads(F.f[kk]).get("name") == f"طالب {N}"], [kk for kk in F.f if kk.startswith("names/")])
+
 print("")
 print("total %d, failed %d" % (n, len(bad)))
 if bad:

@@ -2561,6 +2561,8 @@ def handle(msg):
         except Exception: _elog()
     _seen_mid(cid, msg.get("message_id"))
     register_user(msg)
+    try: CU.ensure_account(cid)          # first contact: the student account exists from message one
+    except Exception: _elog()
     _stats_touch(cid)
     text = (msg.get("text") or msg.get("caption") or "").strip()
     try:

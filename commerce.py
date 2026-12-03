@@ -369,12 +369,13 @@ def find(ref):
     ref = str(ref or "").strip()
     a = get_account(ref) if re.fullmatch(r"\d{4}", ref) else None
     return a or resolve(ref)
-def create_account(name, tg_id=None, phone=None, pin_rec=None, role="m"):
+def create_account(name, tg_id=None, phone=None, pin_rec=None, role="m", auto=False):
     """Owner approval creates a merchant under a chosen, unique name. Returns (account_id, pin): the id is internal
     (the ledger key). With pin_rec (the merchant typed his own PIN twice) no PIN is generated and the returned pin is
     None; only salt and hash are stored either way."""
-    ok, why = check_name(name)
-    if not ok: raise Refused("name_" + why)
+    if not auto:
+        ok, why = check_name(name)
+        if not ok: raise Refused("name_" + why)
     if phone:
         if not valid_phone(phone): raise Refused("phone_invalid")
         if phone_taken(phone): raise Refused("phone_taken")
@@ -388,11 +389,14 @@ def create_account(name, tg_id=None, phone=None, pin_rec=None, role="m"):
         r = S.create(f"names/{_name_key(k)}.json", {"no": no, "name": name.strip()})
         if r == "exists": raise Refused("name_taken")
         if r is not True: raise StoreError("name reserve failed")
-        if pin_rec:
+        if auto:
+            pin, salt, h = None, "", ""      # no PIN yet: the account opens on first contact, the owner sets one later if he wants
+        elif pin_rec:
             pin, salt, h = None, pin_rec["salt"], pin_rec["h"]
         else:
             pin = gen_pin(); salt = secrets.token_hex(16); h = _hash(pin, salt)
         rec = {"no": no, "name": name.strip(), "key": k, "salt": salt, "h": h, "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time(), "role": role}
+        if auto: rec["auto"] = True
         if phone: rec["phone"] = norm_phone(phone)
         if S.create(f"accounts/{no}.json", rec) is not True:
             try: S.delete(f"names/{_name_key(k)}.json")   # give the name back
@@ -400,6 +404,35 @@ def create_account(name, tg_id=None, phone=None, pin_rec=None, role="m"):
             raise StoreError("account create failed")
         _detach_others(tg_id, no)
         return no, pin
+def attach_identity(no, name, phone=None, pin_rec=None):
+    """An account the bot opened on first contact gets the name, verified phone and PIN its owner chose. Same account
+    number, same balance: nothing is created twice, and the automatic name is given back."""
+    with LOCK:
+        a = get_account(no)
+        if not a: raise Refused("none")
+        k = norm_name(name)
+        ok, why = check_name(name)
+        if not ok and k != a.get("key"): raise Refused("name_" + why)
+        if phone:
+            if not valid_phone(phone): raise Refused("phone_invalid")
+            for o in list(S.listdir("accounts")) + list(S.listdir("accounts_revoked")):
+                if isinstance(o, dict) and o.get("no") != no and o.get("phone") and norm_phone(o["phone"]) == norm_phone(phone):
+                    raise Refused("phone_taken")
+        old = a.get("key")
+        if old != k:
+            r = S.create(f"names/{_name_key(k)}.json", {"no": no, "name": name.strip()})
+            if r == "exists": raise Refused("name_taken")
+            if r is not True: raise StoreError("name reserve failed")
+        a.update({"name": name.strip(), "key": k, "auto": False})
+        if pin_rec: a.update({"salt": pin_rec["salt"], "h": pin_rec["h"], "fails": 0, "lock_until": 0})
+        if phone: a["phone"] = norm_phone(phone)
+        _save_account(a)
+        if old and old != k:
+            try: S.delete(f"names/{_name_key(old)}.json")   # the automatic name is free again
+            except Exception: pass
+        return a
+
+
 def get_account(no):
     a = S.get(f"accounts/{no}.json", None)
     return a if isinstance(a, dict) else None

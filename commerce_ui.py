@@ -431,19 +431,38 @@ def _reg_del(P, kind):
     except Exception: traceback.print_exc()
 
 
+def ensure_account(cid):
+    """First contact with the bot: open this chat's student account silently - zero balance, no form, no PIN.
+    The named registration (name + phone + PIN) later fills this same account instead of making a second one."""
+    try:
+        if not store.ON or not signup_on() or cid == B.OWNER: return None
+        if get_role(cid) is not None: return None          # already placed: one read, no store write per message
+        no, _pin = C.create_account(f"طالب {cid}", cid, None, None, role="s", auto=True)
+        set_role(cid, "s")
+        return no
+    except Exception:
+        traceback.print_exc(); return None
+
+
 def student_entry(cid):
     B.ask(cid, "حساب الطالب:", [[("🆕 تسجيل حساب طالب", "cm:sreg")], [("🔑 دخول بحسابي", "cm:login"), ("🔁 نسيت الرقم السري", "cm:forgot")]])
 
 
 def start_student(cid):
-    if acct_of(cid): return B.menu(cid)
+    no = acct_of(cid)
+    if no and not (C.get_account(no) or {}).get("auto"): return B.menu(cid)   # already has a named account
     B.state[cid] = {"await": "cm:sname"}
     return say(cid, "تسجيل حساب طالب 🎓\nاكتب اسمك الكامل (من 3 لـ 24 حرف) — هتدخل بيه على حسابك، وممكن تدخل برقم موبايلك كمان.")
 
 
 def _finish_student(cid, rec, pv):
     try:
-        no, _pin = C.create_account(rec["name"], cid, rec.get("phone"), {"salt": pv["salt"], "h": pv["h"]}, role="s")
+        have = acct_of(cid); have_rec = C.get_account(have) if have else None
+        if have_rec and have_rec.get("auto"):
+            C.attach_identity(have, rec["name"], rec.get("phone"), {"salt": pv["salt"], "h": pv["h"]})
+            no = have
+        else:
+            no, _pin = C.create_account(rec["name"], cid, rec.get("phone"), {"salt": pv["salt"], "h": pv["h"]}, role="s")
     except Exception as ex:
         B.state.pop(cid, None)
         why = str(ex)
