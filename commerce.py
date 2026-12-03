@@ -9,6 +9,7 @@ class Refused(Exception):
 
 DEFAULT_CFG = {
     "owner_test_mode": True,                      # only OWNER is charged/tested; everyone else stays free
+    "student_signup": True,                       # students may open an account and log in; charging stays gated by owner_test_mode
     "point_egp": 1,                               # 1 point = 1 EGP of student price
     "merchant_factor": 0.60,                      # 40% off the student price
     "pay": {"vodafone": "01065504154", "orange": "01212961683", "instapay": "01212961683"},
@@ -368,7 +369,7 @@ def find(ref):
     ref = str(ref or "").strip()
     a = get_account(ref) if re.fullmatch(r"\d{4}", ref) else None
     return a or resolve(ref)
-def create_account(name, tg_id=None, phone=None, pin_rec=None):
+def create_account(name, tg_id=None, phone=None, pin_rec=None, role="m"):
     """Owner approval creates a merchant under a chosen, unique name. Returns (account_id, pin): the id is internal
     (the ledger key). With pin_rec (the merchant typed his own PIN twice) no PIN is generated and the returned pin is
     None; only salt and hash are stored either way."""
@@ -391,7 +392,7 @@ def create_account(name, tg_id=None, phone=None, pin_rec=None):
             pin, salt, h = None, pin_rec["salt"], pin_rec["h"]
         else:
             pin = gen_pin(); salt = secrets.token_hex(16); h = _hash(pin, salt)
-        rec = {"no": no, "name": name.strip(), "key": k, "salt": salt, "h": h, "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time()}
+        rec = {"no": no, "name": name.strip(), "key": k, "salt": salt, "h": h, "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time(), "role": role}
         if phone: rec["phone"] = norm_phone(phone)
         if S.create(f"accounts/{no}.json", rec) is not True:
             try: S.delete(f"names/{_name_key(k)}.json")   # give the name back

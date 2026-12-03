@@ -416,7 +416,7 @@ def section_rows(cid, n):
     role = CU.get_role(cid) if CU.active_for(cid) else "-"
     rows = []
     for lab, d in SECTIONS[n - 1][2]:
-        if d == "cm:home" and not CU.active_for(cid): continue
+        if d == "cm:home" and not CU.layer_on(cid): continue
         if d == "m:stats" and cid != OWNER: continue
         if role == "s" and d in ("t:master", "t:phd") and not THESIS_WHATSAPP: continue
         rows.append((lab, d))
@@ -2530,7 +2530,7 @@ def _intent_catalog(cid):
     out = []
     for _n, _t, items in SECTIONS:
         for lab, d in items:
-            if d == "cm:home" and not CU.active_for(cid): continue
+            if d == "cm:home" and not CU.layer_on(cid): continue
             if d == "m:stats" and cid != OWNER: continue
             if role == "s" and d in ("t:master", "t:phd") and not THESIS_WHATSAPP: continue
             out.append((lab, d))
