@@ -58,7 +58,7 @@ def kb_press(cid, text):
         elif t == "💲 الأسعار": CU.prices(cid)
         elif t == "📁 ملفاتي": do_history(cid)
         elif t == "🚪 تسجيل خروج": CU.logout_confirm(cid)
-        elif t == "🔄 تغيير الحساب": CU.switch_account(cid)
+        elif t == "🔄 تغيير الحساب": CU.switch_confirm(cid)
         elif t == "ℹ️ تعريف البوت": CU.about(cid)
         return True
     except Exception:
@@ -1710,6 +1710,7 @@ def do_history(cid):
     if not items:
         return ask(cid, "🗂 سجل أعمالي\n\nلسه مفيش أعمال محفوظة. أي عمل تخلّصه هيظهر هنا، وتقدر ترجع تاخد نتيجته تاني.", [[("🏠 القائمة", "m:menu")]], push=False)
     rows = [[(_hist_label(x), "hs:" + str(x["id"]))] for x in reversed(items)]
+    rows.append([("🏠 القائمة", "m:menu")])
     ask(cid, f"🗂 سجل أعمالي (آخر {len(items)} من أصل {HIST_N} كحد أقصى)\n\nاضغط على أي عمل وهبعتلك نتيجته تاني.", rows, push=False)
 def hist_resend(cid, hid):
     it = next((x for x in _hist_items(cid) if str(x["id"]) == str(hid)), None)
@@ -2823,16 +2824,16 @@ def handle(msg):
                     _job = {k: v for k, v in _job.items() if k in ("type", "pages", "language", "topic", "field", "university", "faculty") and v}
                     for _k, _v in _cov.items():
                         if _v and str(_v).strip() not in ("", "null", "None"): _job[_k] = str(_v).strip()[:60]
-                    if _say_guarded(cid, _ci.get("say"), text): return True
+                    _say_guarded(cid, _ci.get("say"), text)   # a warm lead-in, never instead of the screen
                     state[cid] = {"job": _job}
                     try: LASTREQ[cid] = {"ts": time.time(), "job": {k: v for k, v in _job.items() if k in ("type", "pages", "field", "language", "topic")}}
                     except Exception: pass
                     return step(cid)
                 if _ci and _ci.get("service") in chatintake.SERVICES:
-                    if _say_guarded(cid, _ci.get("say"), text): return True
+                    _say_guarded(cid, _ci.get("say"), text)   # same: the service screen opens right after it
                     return _tap_button(cid, chatintake.SERVICES[_ci["service"]])
                 if _ci and _ci.get("service") == "menu" and (_ci.get("ask") or _ci.get("say")):
-                    if _say_guarded(cid, "\n".join(x for x in (_ci.get("say"), _ci.get("ask")) if x), text): return True
+                    _say_guarded(cid, "\n".join(x for x in (_ci.get("say"), _ci.get("ask")) if x), text)
                     if _ci.get("show_menu"):
                         return _tap_button(cid, "m:menu")
                     return True

@@ -840,8 +840,16 @@ def about(cid):
                   [[("📋 القائمة", "m:menu")], [("💲 الأسعار", "cm:prices")]])
 
 
+def switch_confirm(cid):
+    """'تغيير الحساب' asks first: the tap opens the decision, only its button leaves the account."""
+    if not get_role(cid) and not acct_of(cid):
+        return first_screen(cid)
+    return B.ask(cid, "متأكد إنك عايز تغيّر الحساب؟\nهنخرج من الحساب الحالي، وتدخل بالحساب التاني بالاسم والرقم السري.",
+                  [[("🔄 تغيير الحساب", "cm:accsw")], [("❌ إلغاء", "cm:cancel")]])
+
+
 def switch_account(cid):
-    """'تغيير الحساب': leave the current account and land on the login screen."""
+    """The real switch: leave the current account and land on the login screen."""
     if get_role(cid) or acct_of(cid):
         try: C.unlink_tg(cid)
         except Exception:
@@ -888,6 +896,7 @@ def on_cb(cid, v):
     if k == "forgot": return forgot_start(cid)
     if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب اسم حسابك أو رقم الموبايل اللي سجلته.")
     if k == "logout": return do_logout(cid)
+    if k == "accsw": return switch_account(cid)
     if k == "cancel": return home(cid)
     if k == "bal": return show_balance(cid)
     if k == "stmt": return statement(cid)
@@ -1266,7 +1275,7 @@ def handle_msg(msg, uid, text):
             if is_menu_q(text): B.menu(cid); return True
             if is_files_q(text): B.do_history(cid); return True
             if is_about_q(text): about(cid); return True
-            if is_switch_q(text): switch_account(cid); return True
+            if is_switch_q(text): switch_confirm(cid); return True
         if not aw.startswith("cm:") or text.startswith(("/start", "/menu")): return False
         if aw == "cm:code": redeem_code(cid, text); return True
         if aw.startswith("cm:giveamt:"): on_give_amount(cid, aw.split(":", 2)[2], text); return True
