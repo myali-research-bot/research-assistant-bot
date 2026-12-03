@@ -1,0 +1,39 @@
+name: wipe
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  s:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          T: ${{ secrets.STORE_TOKEN }}
+          R: ${{ secrets.STORE_REPO }}
+        run: |
+          python3 - <<'PY'
+          import os,json,base64,urllib.request as u
+          T=os.environ["T"]; R=os.environ["R"]; B=f"https://api.github.com/repos/{R}/contents/"
+          H={"Authorization":f"Bearer {T}","Accept":"application/vnd.github+json"}
+          def req(p,m="GET",body=None):
+              r=u.Request(B+p,headers=H,method=m,data=json.dumps(body).encode() if body else None)
+              return json.load(u.urlopen(r))
+          def ls(p):
+              try: return [x for x in req(p)]
+              except Exception: return []
+          def rd(p): return json.loads(base64.b64decode(req(p)["content"]).decode())
+          out=[]; deln=0
+          try: out.append("users_before=%d"%len(rd("users.json")))
+          except Exception as e: out.append("users ERR "+repr(e)[:50])
+          for d in ["accounts","names","hist","state","resets","queue","refs","tr","roles"]:
+              fs=ls(d); out.append("%s=%d"%(d,len(fs)))
+              for f in fs:
+                  try: req(d+"/"+f["name"],"DELETE",{"message":"reset registrations","sha":f["sha"]}); deln+=1
+                  except Exception as e: out.append("ERR "+d+"/"+f["name"]+" "+repr(e)[:40])
+          try:
+              s=req("users.json"); req("users.json","PUT",{"message":"reset registrations","content":base64.b64encode(b"{}").decode(),"sha":s["sha"]}); out.append("users_reset")
+          except Exception as e: out.append("users reset ERR "+repr(e)[:50])
+          out.append("deleted=%d"%deln)
+          txt="\n".join(out); print(txt)
+          open(os.environ["GITHUB_STEP_SUMMARY"],"a").write("```\n"+txt+"\n```\n")
+          PY
