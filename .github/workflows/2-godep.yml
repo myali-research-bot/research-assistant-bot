@@ -1,0 +1,16 @@
+name: deploy
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: main, fetch-depth: 0}
+      - run: |
+          git config user.name d; git config user.email d@x
+          git fetch -q --depth=1 origin localapi
+          git checkout 361a1ad -- bot.py commerce.py commerce_ui.py docgen.py filetr.py integrity.py llm.py modA_similarity.py modB_convert.py modD_cite_history_grammar.py modE_cv.py pipeline.py refs.py store.py tq.py chatintake.py multijob.py watchdog.py intent.py replystyle.py ocr_layout.py ocr_prep.py ooxml_check.py ooxml_fix.py .github/workflows/bot.yml
+          git rm -q $(git ls-files '.github/workflows/*godep*.yml') || true
+          git add -A && git commit -qm deploy && git push -q origin HEAD:main
