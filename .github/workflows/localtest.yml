@@ -1,0 +1,73 @@
+name: localtest
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: localapi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install system packages
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          for i in 1 2 3 4; do
+            sudo timeout 420 apt-get install -y --no-install-recommends -o Acquire::http::Timeout=25 -o Acquire::Retries=5 libreoffice-writer poppler-utils ffmpeg fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri && break
+            echo "apt attempt $i did not finish, retrying"; sudo dpkg --configure -a || true; sleep 3
+          done
+          ffmpeg -version | head -1; soffice --version | head -1
+      - run: pip install -q -r requirements.txt
+      - name: Check the test bot on the public server (stops if it is another bot)
+        env:
+          T: ${{ secrets.TEST_TG_TOKEN3 }}
+        run: |
+          echo "token has colon: $(echo "$T" | grep -c ':')"
+          code=$(curl -s -o /tmp/me.json -w '%{http_code}' "https://api.telegram.org/bot${T}/getMe")
+          u=$(jq -r '.result.username // empty' /tmp/me.json 2>/dev/null)
+          echo "cloud getMe http=$code username=${u:-none}"
+          if [ -n "$u" ] && [ "$u" != "tagropa_2026_bot" ]; then echo "STOP: not the dedicated test bot"; exit 1; fi
+          echo "$u" > /tmp/cloud_user
+      - name: Start the local Bot API server
+        env:
+          H: ${{ secrets.TG_API_HASH }}
+        run: |
+          mkdir -p /tmp/tgdata
+          t0=$SECONDS
+          docker run -d --name tgapi --network host -v /tmp/tgdata:/var/lib/telegram-bot-api -e TELEGRAM_API_ID=37990868 -e TELEGRAM_API_HASH="$H" -e TELEGRAM_LOCAL=1 -e TELEGRAM_VERBOSITY=2 aiogram/telegram-bot-api:latest
+          for i in $(seq 1 90); do curl -s -o /dev/null http://localhost:8081/ && break; sleep 1; done
+          echo "docker pull+start seconds: $((SECONDS-t0))"
+          docker ps -a --format '{{.Names}} {{.Status}}'
+          docker logs tgapi 2>&1 | tail -5
+      - name: Move the test bot to the local server and verify it there
+        env:
+          T: ${{ secrets.TEST_TG_TOKEN3 }}
+        run: |
+          if [ "$(cat /tmp/cloud_user)" = "tagropa_2026_bot" ]; then curl -s "https://api.telegram.org/bot${T}/logOut" | jq -c '{ok,description}'; sleep 3; else echo "already logged out of the public server"; fi
+          ok=0
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do r=$(curl -s "http://localhost:8081/bot${T}/getMe"); u=$(echo "$r" | jq -r '.result.username // empty'); echo "local getMe username=${u:-none} desc=$(echo "$r" | jq -r '.description // empty')"; [ "$u" = "tagropa_2026_bot" ] && ok=1 && break; sleep 15; done
+          [ $ok = 1 ] || { echo "STOP: local server does not serve the test bot"; exit 1; }
+      - name: Run the bot against the local server (test bot only)
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TEST_TG_TOKEN3 }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OWNER_ID: "5550669288"
+          TG_BASE: http://localhost:8081
+          TG_LOCAL: "1"
+          TG_PATHMAP: /var/lib/telegram-bot-api=/tmp/tgdata
+          TG_MAX_MB: "200"
+          NO_SELF_UPDATE: "1"
+        run: |
+          (while true; do sudo chmod -R a+rX /tmp/tgdata 2>/dev/null; sleep 1; done) &
+          CH=$!
+          end=$((SECONDS+3300))
+          while [ $SECONDS -lt $end ]; do timeout $((end-SECONDS)) python -u bot.py || true; sleep 2; done
+          kill $CH 2>/dev/null || true
+      - name: Server log tail
+        if: always()
+        run: docker logs tgapi 2>&1 | tail -40; ls -la /tmp/tgdata | head
