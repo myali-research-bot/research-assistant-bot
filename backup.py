@@ -18,6 +18,16 @@ def _keymaterial():
         if not store.put("backup_key.json", d): raise RuntimeError("backup key could not be saved")
     return d["k"], "store"
 
+def _all_keys():
+    out = []
+    k = os.environ.get("BACKUP_KEY", "").strip()
+    if k: out.append(k)
+    try:
+        d = store.get("backup_key.json", None)
+        if isinstance(d, dict) and d.get("k") and d["k"] not in out: out.append(d["k"])
+    except Exception: pass
+    return out
+
 def _keys(secret, salt):
     m = hashlib.scrypt(secret.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=64)
     return m[:32], m[32:]
@@ -68,8 +78,10 @@ def make(path_dir):
 
 def read(blob):
     """Decrypt and parse; returns the files dict or None."""
-    secret, _src = _keymaterial()
-    raw = unseal(blob, secret)
+    raw = None
+    for secret in _all_keys():   # the independent key first; older backups made with the store-held key still open
+        raw = unseal(blob, secret)
+        if raw is not None: break
     if raw is None: return None
     try:
         d = json.loads(zlib.decompress(raw).decode())
