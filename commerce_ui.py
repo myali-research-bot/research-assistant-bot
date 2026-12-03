@@ -219,8 +219,10 @@ def gate(cid, fn, spec, label):
 
 
 def first_screen(cid):
-    try: B.KB_SET.pop(cid, None)
-    except Exception: pass
+    if cid in B.KB_LOST:          # the contact keyboard replaced it: bring the persistent one back
+        try: B.KB_SET.pop(cid, None); store.delete(f"kb/{cid}.json")
+        except Exception: pass
+        B.KB_LOST.discard(cid)
     B.ask(cid, _welcome_text(cid), [[("🎓 خدمات الطلاب", "cm:role:s")], [("🏪 خدمات التجار (خصم 40%)", "cm:role:m")], [("💡 بيتحاسب إزاي؟", "cm:how")]], nav=False)
 
 
@@ -554,6 +556,8 @@ def _contact_kb():
 def ask_phone(cid, P):
     """Registration step 2: his own verified Telegram contact, which carries his phone number."""
     B.state[cid] = {"await": f"cm:phone:{P}"}
+    try: B.KB_LOST.add(cid)
+    except Exception: pass
     return B.tg("sendMessage", chat_id=cid, reply_markup=_contact_kb(),
                 text="هنحتاج رقمك عشان تقدر تسترجع الرقم السري لو نسيته. اضغط الزرار اللي تحت وابعت رقمك (رقمك انت بس، من نفس الحساب).")
 

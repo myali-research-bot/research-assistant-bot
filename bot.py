@@ -33,6 +33,8 @@ def _note_bot(cid, text):
     except Exception: pass
 KB_ROWS = [["📋 القائمة", "💰 الرصيد"], ["💲 الأسعار", "📁 ملفاتي"], ["🚪 تسجيل خروج", "🔄 تغيير الحساب"], ["ℹ️ تعريف البوت"]]
 KB_SET = {}          # cid -> True once the persistent keyboard was attached to that chat
+KB_NOTE = "الأزرار اللي تحت دي في إيدك في أي وقت: القائمة، الرصيد، الأسعار، ملفاتي، تسجيل خروج، تغيير الحساب، وتعريف البوت."
+KB_LOST = set()      # chats where the contact keyboard replaced it, so the next screen brings it back
 
 
 def kb_main():
@@ -45,6 +47,31 @@ def _kb_for(cid):
     if KB_SET.get(cid): return None
     KB_SET[cid] = True
     return kb_main()
+
+
+def _kb_seen(cid):
+    """Whether this chat already got the persistent keyboard (kept across restarts, so it is never re-sent)."""
+    if KB_SET.get(cid): return True
+    try:
+        if store.ON and store.get(f"kb/{cid}.json"): KB_SET[cid] = True; return True
+    except Exception: pass
+    return False
+
+
+def _kb_mark(cid):
+    KB_SET[cid] = True
+    try:
+        if store.ON: store.put(f"kb/{cid}.json", {"v": 1})
+    except Exception: pass
+
+
+def _kb_ensure(cid):
+    """One message carries one reply_markup, so an inline-button screen can never carry the reply keyboard too.
+    The keyboard therefore gets one short message of its own, once per chat, so it can never be missing."""
+    if _kb_seen(cid): return False
+    _kb_mark(cid)
+    tg("sendMessage", chat_id=cid, text=KB_NOTE, reply_markup=kb_main())
+    return True
 
 
 def kb_press(cid, text):
@@ -68,8 +95,8 @@ def kb_press(cid, text):
 
 def send(cid, text):
     EDIT.pop(cid, None); _note_bot(cid, text)
-    _k = _kb_for(cid)
-    tg("sendMessage", chat_id=cid, text=text[:4000], **({"reply_markup": _k} if _k else {}))
+    _kb_mark(cid)
+    tg("sendMessage", chat_id=cid, text=text[:4000], reply_markup=kb_main())
 class _DeliveryFailed(Exception): pass
 class _ThreadHout:
     """Files delivered for the job in progress (Telegram file ids only; nothing is stored by us), keyed by (chat, thread): every job runs in
@@ -352,6 +379,7 @@ def _ask_lock(cid):
     """One screen at a time per chat: two quick taps/messages must not both see the same 'old menu' and leave two menus behind."""
     with _ASK_L0: return _ASK_LOCKS.setdefault(cid, threading.RLock())
 def _ask_send(cid, text, rows, fresh=False):
+    _kb_ensure(cid)          # once per chat: the reply keyboard rides on its own short message
     mid = EDIT.pop(cid, None)
     old = MENU_MID.get(cid)
     _last = LAST_MID.get(cid, 0)
