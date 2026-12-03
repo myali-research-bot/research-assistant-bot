@@ -63,6 +63,28 @@ def keep_relevant(topic, cands):
         return kept if len(kept) >= 6 else cands
     except Exception:
         return cands
+def safe_filename(title, maxlen=60, fallback="research"):
+    """A filesystem-safe name from a topic title: Arabic kept, forbidden characters and control characters removed, spaces collapsed, length capped."""
+    t = re.sub(r'[\\/:*?"<>|\x00-\x1f\u202a-\u202e\u200e\u200f]+', " ", str(title or ""))
+    t = re.sub(r"\s+", " ", t).strip(" .-_")
+    if len(t) > maxlen: t = t[:maxlen].rsplit(" ", 1)[0].strip(" .-_") if " " in t[:maxlen] else t[:maxlen]
+    if not t or t.upper() in {"CON", "PRN", "AUX", "NUL"}: t = fallback
+    return t
+
+def titled_paths(docx, pdf, title):
+    """Rename the finished files to the topic title. Any failure keeps the original names, so delivery never depends on this."""
+    try:
+        d = os.path.dirname(docx); base = safe_filename(title); n = base; i = 2
+        while os.path.exists(os.path.join(d, n + ".docx")) or os.path.exists(os.path.join(d, n + ".pdf")):
+            n = f"{base} ({i})"; i += 1
+        nd, npdf = os.path.join(d, n + ".docx"), os.path.join(d, n + ".pdf")
+        os.replace(docx, nd)
+        try: os.replace(pdf, npdf)
+        except Exception: os.replace(nd, docx); return docx, pdf
+        return nd, npdf
+    except Exception:
+        return docx, pdf
+
 def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None):
     cache = {} if cache is None else cache
     cnt = {"d": 0, "t": 0}
@@ -310,4 +332,5 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         rep_i.update({k: v for k, v in stats.items() if k != "_lock"})
     except Exception:
         import traceback; traceback.print_exc(); rep_i = {}
+    path, pdf = titled_paths(path, pdf, pl["title"])
     return dict(integrity=rep_i, docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"])
