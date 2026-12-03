@@ -1,0 +1,16 @@
+name: cleanup
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  s:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: main, fetch-depth: 0}
+      - run: |
+          git config user.name d; git config user.email d@x
+          git rm -q $(git ls-files '.github/workflows/*inv*.yml' '.github/workflows/*wipe*.yml' '.github/workflows/*cleanup*.yml') || true
+          git commit -qm "remove one-shot helper workflows" || true
+          git push -q origin HEAD:main
+          git ls-files .github/workflows
