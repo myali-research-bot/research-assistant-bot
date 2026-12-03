@@ -53,6 +53,7 @@ jobs:
           STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
           STORE_REPO: ${{ secrets.STORE_REPO }}
           LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
+          BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
         run: |
           export RUN_VER=$(cat RESTART_RUN 2>/dev/null || true)
           if [ "$LOCAL_ON" = "1" ]; then export TG_BASE=http://localhost:8081 TG_LOCAL=1 TG_PATHMAP=/var/lib/telegram-bot-api=/tmp/tgdata; fi
