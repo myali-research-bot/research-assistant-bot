@@ -219,6 +219,8 @@ def gate(cid, fn, spec, label):
 
 
 def first_screen(cid):
+    try: B.KB_SET.pop(cid, None)
+    except Exception: pass
     B.ask(cid, _welcome_text(cid), [[("🎓 خدمات الطلاب", "cm:role:s")], [("🏪 خدمات التجار (خصم 40%)", "cm:role:m")], [("💡 بيتحاسب إزاي؟", "cm:how")]], nav=False)
 
 
@@ -832,6 +834,26 @@ def logout_confirm(cid):
                   [[("🚪 تسجيل خروج", "cm:logout")], [("❌ إلغاء", "cm:cancel")]])
 
 
+def about(cid):
+    """What this bot is, on one screen, with the way back."""
+    return B.ask(cid, "ℹ️ البوت ده مساعد دراسي:\nبحث وتلخيص وترجمة وإعادة صياغة، تفريغ صوت وصور، تحويل ملفات، وعروض تقديمية.\n\nكل خدمة سعرها ظاهر قبل التنفيذ، والدفع من رصيد حسابك، وتقدر تشوف سعر أي خدمة من زر الأسعار.",
+                  [[("📋 القائمة", "m:menu")], [("💲 الأسعار", "cm:prices")]])
+
+
+def switch_account(cid):
+    """'تغيير الحساب': leave the current account and land on the login screen."""
+    if get_role(cid) or acct_of(cid):
+        try: C.unlink_tg(cid)
+        except Exception:
+            traceback.print_exc(); return say(cid, "مقدرتش أخرج من الحساب دلوقتي، جرّب تاني بعد شوية.")
+        SESS.pop(cid, None); PENDING.pop(cid, None); B.state.pop(cid, None)
+        store.put(f"roles/{cid}.json", {"role": None}); _ROLES[cid] = None
+        say(cid, "خرجت من الحساب الحالي.")
+    try: B.KB_SET.pop(cid, None)
+    except Exception: pass
+    return B.ask(cid, "اختار الحساب اللي عايز تدخل بيه:", [[("🔑 دخول بحسابي", "cm:login"), ("🆕 تسجيل حساب طالب", "cm:sreg")]])
+
+
 def do_logout(cid):
     """The real logout: the chat is unlinked from the account, the role is cleared, the session dropped.
 
@@ -1176,6 +1198,24 @@ def is_menu_q(t):
     return bool(re.search(r"(قائمه|قائمة|اقسام|خدمات|بتعمل ايه|ايه اللي عندك)", x))
 
 
+def is_switch_q(t):
+    x = _norm_ar(t)
+    if not x or len(x) > 40 or _SVC_WORDS.search(x): return False
+    return bool(re.search(r"(تغيير\s*(ال)?حساب|اغير\s*(ال)?حساب|بدل\s*(ال)?حساب|switch)", x))
+
+
+def is_files_q(t):
+    x = _norm_ar(t)
+    if not x or len(x) > 40 or _SVC_WORDS.search(x): return False
+    return bool(re.search(r"(ملفاتي|ملفاتى|سجل\s*(اعمالي|اعمالى)|اعمالي|شغلي|الطلبات)", x))
+
+
+def is_about_q(t):
+    x = _norm_ar(t)
+    if not x or len(x) > 40 or _SVC_WORDS.search(x): return False
+    return bool(re.search(r"(تعريف\s*(ال)?بوت|البوت\s*ده|مين\s*انت|انت\s*مين|about)", x))
+
+
 def free_screen(cid, t):
     """The real screen a free-text reply was talking about: never an empty promise of steps or a list."""
     x = _norm_ar(t)
@@ -1224,6 +1264,9 @@ def handle_msg(msg, uid, text):
             if is_statement_q(text): statement(cid); return True
             if is_prices_q(text): prices(cid); return True
             if is_menu_q(text): B.menu(cid); return True
+            if is_files_q(text): B.do_history(cid); return True
+            if is_about_q(text): about(cid); return True
+            if is_switch_q(text): switch_account(cid); return True
         if not aw.startswith("cm:") or text.startswith(("/start", "/menu")): return False
         if aw == "cm:code": redeem_code(cid, text); return True
         if aw.startswith("cm:giveamt:"): on_give_amount(cid, aw.split(":", 2)[2], text); return True

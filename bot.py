@@ -31,7 +31,45 @@ def _note_bot(cid, text):
     try:
         import intent; intent.note(cid, "bot", text)
     except Exception: pass
-def send(cid, text): EDIT.pop(cid, None); _note_bot(cid, text); tg("sendMessage", chat_id=cid, text=text[:4000])
+KB_ROWS = [["📋 القائمة", "💰 الرصيد"], ["💲 الأسعار", "📁 ملفاتي"], ["🚪 تسجيل خروج", "🔄 تغيير الحساب"], ["ℹ️ تعريف البوت"]]
+KB_SET = {}          # cid -> True once the persistent keyboard was attached to that chat
+
+
+def kb_main():
+    """The persistent reply keyboard: account and menu actions, always at the bottom of the chat."""
+    return json.dumps({"keyboard": [[{"text": t} for t in row] for row in KB_ROWS], "resize_keyboard": True, "is_persistent": True}, ensure_ascii=False)
+
+
+def _kb_for(cid):
+    """Attached on the first plain message of a chat; Telegram keeps it there from then on."""
+    if KB_SET.get(cid): return None
+    KB_SET[cid] = True
+    return kb_main()
+
+
+def kb_press(cid, text):
+    """A tap on that keyboard opens the real screen it names, even while a flow is open."""
+    t = (text or "").strip()
+    if t not in [x for row in KB_ROWS for x in row]: return False
+    try:
+        import commerce_ui as CU
+        if t == "📋 القائمة": menu(cid)
+        elif t == "💰 الرصيد": CU.show_balance(cid)
+        elif t == "💲 الأسعار": CU.prices(cid)
+        elif t == "📁 ملفاتي": do_history(cid)
+        elif t == "🚪 تسجيل خروج": CU.logout_confirm(cid)
+        elif t == "🔄 تغيير الحساب": CU.switch_account(cid)
+        elif t == "ℹ️ تعريف البوت": CU.about(cid)
+        return True
+    except Exception:
+        _elog()
+        return False
+
+
+def send(cid, text):
+    EDIT.pop(cid, None); _note_bot(cid, text)
+    _k = _kb_for(cid)
+    tg("sendMessage", chat_id=cid, text=text[:4000], **({"reply_markup": _k} if _k else {}))
 class _DeliveryFailed(Exception): pass
 class _ThreadHout:
     """Files delivered for the job in progress (Telegram file ids only; nothing is stored by us), keyed by (chat, thread): every job runs in
@@ -2589,6 +2627,8 @@ def handle(msg):
         except Exception: _elog()
     _seen_mid(cid, msg.get("message_id"))
     register_user(msg)
+    _t_kb = (msg.get("text") or "").strip()
+    if _t_kb and kb_press(cid, _t_kb): return   # a tap on the persistent keyboard is a command, even inside a flow
     try: CU.ensure_account(cid)          # first contact: the student account exists from message one
     except Exception: _elog()
     _stats_touch(cid)
