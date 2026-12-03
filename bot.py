@@ -1991,6 +1991,34 @@ def _pol(cid, kind, template, user_text="", must=None):
         return template
 
 
+_PROMISE = re.compile(r"(دي\s*(ال)?خطوات|الخطوات\s*(كالتالي|هي|كده|:)|دي\s*(ال)?قائمه|دي\s*(ال)?قائمة|القائمه?\s*(كالتالي|هي|كده|:)|كالتالي\s*:|دي\s*(ال)?خدمات|الخدمات\s*(المتاحه|المتاحة|كالتالي|هي|:)|دي\s*(ال)?اقسام|الاقسام\s*(كالتالي|هي|:))")
+_BULLET = re.compile(r"(^|\n)\s*([•\-–\*]|\d+[\).]|[✅❌📄➕🚪💰💲🎟🎁🔹🔸▪️👉])")
+
+
+def _hollow(t):
+    """A reply that promises steps or a list but carries none. An empty promise is worse than an honest miss."""
+    x = (t or "").strip()
+    if not x or not _PROMISE.search(x): return False
+    if _BULLET.search(x): return False
+    return x.count("\n") < 2
+
+
+def _real_screen(cid, user_text, model_text=""):
+    """Show the real screen the reply was talking about instead. True when it handled the message."""
+    try:
+        import commerce_ui as CU
+        return bool(CU.free_screen(cid, (user_text or "") + " " + (model_text or "")))
+    except Exception:
+        _elog(); return False
+
+
+def _say_guarded(cid, s, user_text=""):
+    """Send a model-written reply, unless it is an empty promise: then the real screen goes instead."""
+    if not s: return False
+    if _hollow(s) and _real_screen(cid, user_text, s): return True
+    send(cid, s); return True
+
+
 def busy(cid):
     """Notify once per job; re-notify only after 5 minutes of silence (repeated taps stay quiet)."""
     now = time.time()
@@ -2755,23 +2783,23 @@ def handle(msg):
                     _job = {k: v for k, v in _job.items() if k in ("type", "pages", "language", "topic", "field", "university", "faculty") and v}
                     for _k, _v in _cov.items():
                         if _v and str(_v).strip() not in ("", "null", "None"): _job[_k] = str(_v).strip()[:60]
-                    if _ci.get("say"): send(cid, _ci["say"])
+                    if _say_guarded(cid, _ci.get("say"), text): return True
                     state[cid] = {"job": _job}
                     try: LASTREQ[cid] = {"ts": time.time(), "job": {k: v for k, v in _job.items() if k in ("type", "pages", "field", "language", "topic")}}
                     except Exception: pass
                     return step(cid)
                 if _ci and _ci.get("service") in chatintake.SERVICES:
-                    if _ci.get("say"): send(cid, _ci["say"])
+                    if _say_guarded(cid, _ci.get("say"), text): return True
                     return _tap_button(cid, chatintake.SERVICES[_ci["service"]])
                 if _ci and _ci.get("service") == "menu" and (_ci.get("ask") or _ci.get("say")):
-                    send(cid, "\n".join(x for x in (_ci.get("say"), _ci.get("ask")) if x))
+                    if _say_guarded(cid, "\n".join(x for x in (_ci.get("say"), _ci.get("ask")) if x), text): return True
                     if _ci.get("show_menu"):
                         return _tap_button(cid, "m:menu")
                     return True
                 if _ci and (_ci.get("say") or _ci.get("ask") or _ci.get("explain")):
                     _out = "\n".join(x for x in (_ci.get("say"), _ci.get("explain"), _ci.get("ask")) if x)
                     if _out:
-                        return send(cid, _out)
+                        if _say_guarded(cid, _out, text): return True
             except Exception: _elog()
         # smart intent: free text outside any step -> match the real menu buttons (one fast AI call; any failure keeps the old behavior)
         if not aw and text and not media:
@@ -2785,7 +2813,8 @@ def handle(msg):
                     intent.note(cid, "user", text)
                     if _r.get("intent") == "clarify":   # "what does that mean": explain the previous bot message in simple words, same dialect
                         _lb = intent.last_bot(cid)
-                        return send(cid, _r.get("text") or ("طبعاً، هوضحهالك بالبساطة: " + _lb[:300] if _lb else "قولّي إنت محتاج إيه وأنا أساعدك خطوة بخطوة."))
+                        _t = _r.get("text") or ("طبعاً، هوضحهالك بالبساطة: " + _lb[:300] if _lb else "قولّي إنت محتاج إيه وأنا أساعدك خطوة بخطوة.")
+                        if _say_guarded(cid, _t, text): return True
                     if _r.get("intent") == "answer" and _lastreq_ok(cid) and any(b[1] == "t:research" for b in _r["buttons"]):
                         _jb = dict(LASTREQ[cid]["job"])
                         _u = re.sub(r"^\s*(جامعة|جامعه|كلية|كليه)\s*", "", text).strip()
@@ -2795,8 +2824,12 @@ def handle(msg):
                     if any(b == "va:again" for _lab, b in (_r.get("buttons") or [])) and _variant_start(cid, text): return
                     _rb = [bt for bt in (_r["buttons"] or []) if not bt[1].startswith("va:")]
                     if _rb and not _rb[0][1].startswith("t:"):
-                        return ask(cid, _r["text"] or "تقصد إيه من دول؟", [[bt] for bt in _rb])
-                    if _r.get("intent") == "unavailable": return send(cid, _r["text"])
+                        _t2 = _r["text"] or "تقصد إيه من دول؟"
+                        if _hollow(_t2) and _real_screen(cid, text, _t2): return True
+                        return ask(cid, _t2, [[bt] for bt in _rb])
+                    if _r.get("intent") == "unavailable":
+                        if _hollow(_r["text"]) and _real_screen(cid, text, _r["text"]): return True
+                        return send(cid, _r["text"])
             except Exception: _elog()
         # free-form request: classify, then fill the rest with buttons
         try: job = pipeline.classify(text, media, budget=30)

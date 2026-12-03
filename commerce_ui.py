@@ -823,6 +823,33 @@ def home(cid):
 
 
 # ------------------------------------------------------------------ callbacks
+def logout_confirm(cid):
+    """Ask before any state change: the words only open the decision, the button does the logout."""
+    if not get_role(cid) and not acct_of(cid):
+        say(cid, "انت مش مسجل دخول بحساب دلوقتي، فمفيش حاجة تتسجل خروجها.")
+        return first_screen(cid)
+    return B.ask(cid, "متأكد إنك عايز تسجّل الخروج من حسابك؟\nلو خرجت، هتحتاج تدخل تاني بالاسم والرقم السري.",
+                  [[("🚪 تسجيل خروج", "cm:logout")], [("❌ إلغاء", "cm:cancel")]])
+
+
+def do_logout(cid):
+    """The real logout: the chat is unlinked from the account, the role is cleared, the session dropped.
+
+    Words and state can never disagree: this is what both the button and a typed "تسجيل خروج" run.
+    """
+    if not get_role(cid) and not acct_of(cid):
+        say(cid, "انت مش مسجل دخول بحساب دلوقتي، فمفيش حاجة تتسجل خروجها.")
+        return first_screen(cid)
+    try: C.unlink_tg(cid)
+    except Exception:
+        traceback.print_exc(); alert("فشل تسجيل خروج تاجر (خطأ تخزين).")
+        return say(cid, "مقدرتش أسجّل الخروج دلوقتي، جرّب تاني بعد شوية.")
+    SESS.pop(cid, None); PENDING.pop(cid, None); B.state.pop(cid, None)
+    store.put(f"roles/{cid}.json", {"role": None}); _ROLES[cid] = None
+    say(cid, _pol(cid, "bye", "تم تسجيل الخروج.", must=r"(خروج|خرج)"))
+    return first_screen(cid)
+
+
 def on_cb(cid, v):
     k, _, rest = v.partition(":")
     if k == "role":
@@ -838,12 +865,8 @@ def on_cb(cid, v):
     if k == "no": PENDING.pop(cid, None); return B.menu(cid)   # the menu replaces the price card in place, so no buttons are left behind
     if k == "forgot": return forgot_start(cid)
     if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب اسم حسابك أو رقم الموبايل اللي سجلته.")
-    if k == "logout":
-        try: C.unlink_tg(cid)
-        except Exception:
-            traceback.print_exc(); alert("فشل تسجيل خروج تاجر (خطأ تخزين)."); return say(cid, "مقدرتش أسجّل الخروج دلوقتي، جرّب تاني بعد شوية.")
-        SESS.pop(cid, None); PENDING.pop(cid, None); B.state.pop(cid, None)
-        store.put(f"roles/{cid}.json", {"role": None}); _ROLES[cid] = None; say(cid, _pol(cid, "bye", "تم تسجيل الخروج.", must=r"(خروج|خرج)")); return first_screen(cid)
+    if k == "logout": return do_logout(cid)
+    if k == "cancel": return home(cid)
     if k == "bal": return show_balance(cid)
     if k == "stmt": return statement(cid)
     if k == "prices": return prices(cid)
@@ -1129,6 +1152,28 @@ def is_statement_q(t):
     return bool(re.search(r"كشف\s*(ال)?حساب", x))
 
 
+def is_logout_q(t):
+    """'عاوز أسجل خروج': a real logout, not a description of one.
+
+    Asking for the list or the steps of logout is not a logout: that shows the account screen with the button.
+    """
+    x = _norm_ar(t)
+    if not x or len(x) > 40 or _SVC_WORDS.search(x): return False
+    return bool(re.search(r"(تسجيل\s*خروج|اسجل\s*خروج|اعمل\s*خروج|عمل\s*خروج|^خروج$|^اخرج$|logout)", x))
+
+
+def free_screen(cid, t):
+    """The real screen a free-text reply was talking about: never an empty promise of steps or a list."""
+    x = _norm_ar(t)
+    if re.search(r"(قائمه|قائمة|لستة|خطوات|خطوط)", x) and re.search(r"(حساب|رصيد|سعر|اسعار)", x): return home(cid)
+    if is_logout_q(x): return logout_confirm(cid)
+    if is_statement_q(x): return statement(cid)
+    if is_balance_q(x): return show_balance(cid)
+    if re.search(r"(سعر|اسعار|بكام)", x): return prices(cid)
+    say(cid, "تحت أمرك 👌 دي الأقسام اللي عندي:")
+    return B.menu(cid)
+
+
 def handle_msg(msg, uid, text):
     """True when the message was consumed by the commercial layer."""
     try:
@@ -1159,6 +1204,7 @@ def handle_msg(msg, uid, text):
             on_npin2(msg, cid, aw.split(":", 2)[2], text); return True
         # a plain balance question anywhere outside a flow gets the real numbers, never a guess
         if not aw and text and not (st and st.get("job")) and not text.startswith("/"):
+            if is_logout_q(text): logout_confirm(cid); return True
             if is_balance_q(text): show_balance(cid); return True
             if is_statement_q(text): statement(cid); return True
         if not aw.startswith("cm:") or text.startswith(("/start", "/menu")): return False
