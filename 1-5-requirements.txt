@@ -1,0 +1,11 @@
+requests
+python-docx
+python-pptx
+pdfplumber
+Pillow
+lxml
+pymupdf
+imageio-ffmpeg
+openpyxl
+numpy
+reportlab
