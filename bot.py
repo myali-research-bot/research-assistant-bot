@@ -884,7 +884,49 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         CU.finish(cid, job.get("_paid"), CU.OUTCOME.pop(cid, False))
         _pump_queue(cid)
 
-def run_feature(cid, title, fn, kind=""):
+_GENERIC_NAMES = {"file", "document", "doc", "photo", "image", "img", "scan", "untitled", "new document", "formatted", "rewritten", "translation", "research"}
+_KIND_SUFFIX = {"summarize": "ملخص", "rewrite": "إعادة صياغة", "format": "منسق", "pptx": "عرض تقديمي", "quiz": "أسئلة", "grammar": "تدقيق لغوي",
+                "similarity": "تقرير التشابه", "translate": "ترجمة", "convert": "محوّل"}
+def _subject_of(text="", path=""):
+    """What a job is about, for file names and the work log: the original file name when it means something, else the first meaningful words of the content."""
+    try:
+        if path:
+            base = os.path.splitext(os.path.basename(str(path)))[0].strip()
+            low = re.sub(r"[\W_\d]+", " ", base.lower()).strip()
+            if low and low not in _GENERIC_NAMES and not re.fullmatch(r"(img|image|photo|doc|file|scan|tmp)?[\s_\-]*[0-9a-f\-]{6,}", base.lower()): return base[:80]
+        t = re.sub(r"https?://\S+", " ", str(text or ""))
+        for line in t.splitlines():
+            words = [w for w in re.split(r"\s+", re.sub(r"[#*_>`\[\]()|~=\-]+", " ", line).strip()) if w]
+            if len(words) >= 2 or (words and len(words[0]) >= 4):
+                out = []
+                for w in words:
+                    if sum(len(x) + 1 for x in out) + len(w) > 50: break
+                    out.append(w)
+                    if len(out) >= 8: break
+                return " ".join(out).strip(" :،؛,.-")
+    except Exception: pass
+    return ""
+def _rename_for_subject(files, subject, kind):
+    """Give delivered files the subject as their name (plus a short type word so a summary never looks like the original). Failures keep the old names."""
+    if not subject or not files: return files
+    try:
+        suf = _KIND_SUFFIX.get(kind or "", ""); base = pipeline.safe_filename(subject, 50, "")
+        if not base: return files
+        used = set(); out = []
+        for f in files:
+            p = f.get("path") or ""; ext = os.path.splitext(p)[1]
+            if not p or not os.path.exists(p): out.append(f); continue
+            stem = f"{base} - {suf}" if suf else base; n = stem; i = 2
+            while (n + ext) in used or (os.path.exists(os.path.join(os.path.dirname(p), n + ext)) and os.path.join(os.path.dirname(p), n + ext) != p):
+                n = f"{stem} ({i})"; i += 1
+            np_ = os.path.join(os.path.dirname(p), n + ext)
+            try:
+                if np_ != p: os.replace(p, np_)
+                used.add(n + ext); out.append(dict(f, path=np_))
+            except Exception: out.append(f)
+        return out
+    except Exception: return files
+def run_feature(cid, title, fn, kind="", subject="", rename=True):
     """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
     hist_begin(cid)
     a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=0, generic=True)
@@ -904,6 +946,7 @@ def run_feature(cid, title, fn, kind=""):
         res = fn(prog)
         a["stop"] = True
         sent_ok = True
+        if rename and subject and res.get("files"): res["files"] = _rename_for_subject(res["files"], subject, kind)
         for f in res.get("files") or []:
             if not sendfile(cid, f["path"], f.get("caption", "")): sent_ok = False
         if not sent_ok: raise _DeliveryFailed()
@@ -911,7 +954,7 @@ def run_feature(cid, title, fn, kind=""):
         if res.get("text"): send(cid, res["text"][:3900])
         if res.get("notes"): send(cid, "ملاحظات: " + str(res["notes"])[:900])
         res_out = res
-        hist_commit(cid, kind or "other", title, res.get("text") or "")
+        hist_commit(cid, kind or "other", subject or title, res.get("text") or "")
     except Exception as ex:
         traceback.print_exc(); a["stop"] = True
         if not isinstance(ex, _DeliveryFailed):   # a failed delivery was already explained by sendfile
@@ -941,7 +984,7 @@ def do_similarity(cid, msg, text):
     elif text and len(text.split()) >= 30: src["text"] = text
     else: return send(cid, "ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل).")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "فحص التشابه", lambda prog: modA_similarity.check_similarity(src, wd, prog), "similarity")
+    run_feature(cid, "فحص التشابه", lambda prog: modA_similarity.check_similarity(src, wd, prog), "similarity", subject=_subject_of(src.get("text") or "", src.get("path") or ""))
 def _transcript_of(msg, text):
     media = media_of(msg)
     if media:
@@ -981,7 +1024,7 @@ def do_translate_file(cid, msg, lang):
         if not r.get("files"):   # nothing delivered: never counts as a finished (charged) job
             send(cid, (r.get("text") or "مقدرتش أترجم الملف ده.") + "\nمحدش اتخصم منك."); raise _DeliveryFailed()
         return r
-    run_feature(cid, f"ترجمة الملف إلى {lang}", job, "translate")
+    run_feature(cid, f"ترجمة الملف إلى {lang}", job, "translate", subject=_subject_of("", path), rename=False)
 def do_translate(cid, msg, text):
     lang = pref_get(cid, "trans_lang", "English")
     if _is_file_translate(msg) and not (text or "").strip(): return do_translate_file(cid, msg, lang)
@@ -993,11 +1036,12 @@ def do_translate(cid, msg, text):
         out = (out or "").strip()
         if not out: raise llm.LLMError("empty translation")
         if len(out) > 3500:
-            path = os.path.join(tempfile.mkdtemp(), "translation.docx"); text_docx(out, path)
-            hist_begin(cid); sendfile(cid, path, "الترجمة"); hist_commit(cid, "translate", "الترجمة")
+            _sj = _subject_of(src); path = os.path.join(tempfile.mkdtemp(), "translation.docx"); text_docx(out, path)
+            path = (_rename_for_subject([{"path": path}], _sj, "translate")[0]["path"]) if _sj else path
+            hist_begin(cid); sendfile(cid, path, "الترجمة"); hist_commit(cid, "translate", _sj or "الترجمة")
         else:
             for chunk in _split_msg(out): send(cid, chunk)
-            hist_commit(cid, "translate", "الترجمة", out)
+            hist_commit(cid, "translate", _subject_of(src) or "الترجمة", out)
         rate_ask(cid, "translate")
     except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
     except Exception: traceback.print_exc(); send(cid, "حصل خطأ، جرّب تاني.")
@@ -1015,7 +1059,7 @@ def do_rewrite(cid, msg, text, mode):
             res["files"] = [{"path": path, "caption": "النص بعد إعادة الصياغة"}]
             res["text"] = "النص طويل فجهزتهولك في ملف Word."
         return res
-    run_feature(cid, "إعادة صياغة (" + RW_LABELS.get(mode, mode) + ")", fn, "rewrite")
+    run_feature(cid, "إعادة صياغة (" + RW_LABELS.get(mode, mode) + ")", fn, "rewrite", subject=_subject_of(src))
 def _format_fn(path, out, prog):
     prog("بنسق الملف…")
     if is_formatted_docx(path):
@@ -1031,7 +1075,7 @@ def do_format(cid, msg):
     if not path or not (path.lower().endswith(".docx") or "wordprocessingml" in (mime or "")):
         return send(cid, "ابعتلي ملف Word (صيغة docx) عشان أنسقه.")
     out = os.path.join(tempfile.mkdtemp(), "formatted.docx")
-    run_feature(cid, "تنسيق ملف", lambda prog: _format_fn(path, out, prog), "format")
+    run_feature(cid, "تنسيق ملف", lambda prog: _format_fn(path, out, prog), "format", subject=_subject_of("", path))
 TR_MAX_PARTS = 30   # 4 hours per file: beyond this the free tier cannot finish reliably
 TR_CHUNK_SECONDS = 480   # 8-minute parts: small, reliable, and each one is sent as soon as it is done
 _TR_PROMPT = ("Transcribe this audio exactly as spoken, word for word, with no comments, explanation or summary. "
@@ -1226,7 +1270,7 @@ def do_summarize(cid, msg, text, length):
     src_d = {"path": path} if path else {"text": t}
     lang = "ar" if (t and _mostly_ar(t)) or path else "en"
     wd = tempfile.mkdtemp()
-    run_feature(cid, "تلخيص", lambda prog: modB_convert.summarize(src_d, length, lang, wd, prog), "summarize")
+    run_feature(cid, "تلخيص", lambda prog: modB_convert.summarize(src_d, length, lang, wd, prog), "summarize", subject=_subject_of(t or "", path or ""))
 def _doc_dict(title, body):
     paras = [p.strip() for p in re.split(r"\n\s*\n", body or "") if p.strip()]
     return {"title": title or "عرض تقديمي", "intro": "", "sections": [("النص", "\n\n".join(paras))], "conclusion": "", "refs": [], "meta": {}}
@@ -1256,14 +1300,14 @@ def do_pptx(cid, msg, text):
     if not t or len(t) < 100: return send(cid, "النص قصير جداً لعمل عرض، ابعت نص أطول أو ملف فيه محتوى.")
     title = _deck_title(t)
     wd = tempfile.mkdtemp()
-    run_feature(cid, "عرض تقديمي", lambda prog: modC_pptx_quiz.make_pptx(_doc_dict(title, t), wd, prog), "pptx")
+    run_feature(cid, "عرض تقديمي", lambda prog: modC_pptx_quiz.make_pptx(_doc_dict(title, t), wd, prog), "pptx", subject=title)
 def do_quiz(cid, msg, text):
     import modC_pptx_quiz
     t, path = _text_source(msg, text)
     if not t and path: t = _extract_text(path)
     if not t or len(t) < 200: return send(cid, "النص قصير جداً لإنشاء أسئلة، ابعت نص أطول من 200 حرف.")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "أسئلة استذكار", lambda prog: modC_pptx_quiz.make_quiz(_doc_dict("أسئلة استذكار", t), 10, ["mcq", "tf"], wd, prog), "quiz")
+    run_feature(cid, "أسئلة استذكار", lambda prog: modC_pptx_quiz.make_quiz(_doc_dict("أسئلة استذكار", t), 10, ["mcq", "tf"], wd, prog), "quiz", subject=_subject_of(t or "", path or ""))
 def do_cite(cid, msg, text, style):
     import modD_cite_history_grammar as modD
     t, path = _text_source(msg, text)
@@ -1278,7 +1322,7 @@ def do_grammar(cid, msg, text):
     if not t and path: t = _extract_text(path)
     if not t or len(t.strip()) < 20: return send(cid, "ابعتلي نص أطول شوية عشان أدققه.")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "تدقيق لغوي", lambda prog: modD.run_grammar(t.strip(), "auto", wd, prog), "grammar")
+    run_feature(cid, "تدقيق لغوي", lambda prog: modD.run_grammar(t.strip(), "auto", wd, prog), "grammar", subject=_subject_of(t or "", path or ""))
 JOBS_PATH = os.path.join(tempfile.gettempdir(), "office_master_jobs.json")
 HIST_N = 10   # last jobs kept per user (Mohamed 51284232)
 HIST_TEXT_MAX = 3500
@@ -1331,11 +1375,24 @@ def _hist_items(cid):
     d = store.get(f"hist/{cid}.json") if store.ON else None
     its = d.get("items") if isinstance(d, dict) else None
     return [x for x in its if isinstance(x, dict) and x.get("id")] if isinstance(its, list) else []
+def _hist_label(x):
+    """Button text: type + subject (the topic or file name) + date, shortened to fit Telegram's button limit."""
+    kind = _hist_kind_label(x.get("kind")); date = _hist_date(x.get("ts") or 0); title = " ".join(str(x.get("title") or "").split())
+    generic = {"", "الترجمة", "الملف", "عمل"}
+    if x.get("kind") in ("research", "master", "phd"):
+        if not title: return f"{kind} · {date}"
+        icon = kind.split(" ", 1)[0]; room = 56 - len(icon) - len(date) - 4
+        t = title if len(title) <= room else title[:max(8, room - 1)].rstrip() + "…"
+        return f"{icon} {t} · {date}"
+    if title in generic or title == kind or kind.endswith(title): return f"{kind} · {date}"
+    room = 62 - len(kind) - len(date) - 6
+    t = title if len(title) <= room else title[:max(8, room - 1)].rstrip() + "…"
+    return f"{kind} · {t} · {date}"
 def do_history(cid):
     items = _hist_items(cid)
     if not items:
         return ask(cid, "🗂 سجل أعمالي\n\nلسه مفيش أعمال محفوظة. أي عمل تخلّصه هيظهر هنا، وتقدر ترجع تاخد نتيجته تاني.", [[("🏠 القائمة", "m:menu")]], push=False)
-    rows = [[(f"{_hist_kind_label(x.get('kind'))} · {_hist_date(x.get('ts') or 0)}", "hs:" + str(x["id"]))] for x in reversed(items)]
+    rows = [[(_hist_label(x), "hs:" + str(x["id"]))] for x in reversed(items)]
     ask(cid, f"🗂 سجل أعمالي (آخر {len(items)} من أصل {HIST_N} كحد أقصى)\n\nاضغط على أي عمل وهبعتلك نتيجته تاني.", rows, push=False)
 def hist_resend(cid, hid):
     it = next((x for x in _hist_items(cid) if str(x["id"]) == str(hid)), None)
