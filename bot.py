@@ -1,6 +1,6 @@
 import sys, re, os, time, json, random, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import llm, pipeline, store, tq, backup
+import llm, pipeline, store, tq, backup, watchdog
 import commerce_ui as CU
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
@@ -11,12 +11,44 @@ API = f"{BASE}/bot{TOKEN}"; FILE = f"{BASE}/file/bot{TOKEN}"
 state = {}
 EDIT = {}
 START = time.time()
+LAST_MID = {}   # cid -> newest message id in the chat (ours and the user's): a screen is only edited in place while it is still the last message
+def _seen_mid(cid, mid):
+    try:
+        if cid is not None and mid and int(mid) > LAST_MID.get(cid, 0): LAST_MID[cid] = int(mid)
+    except Exception: pass
 def tg(m, **k):
-    try: return requests.post(f"{API}/{m}", data=k, timeout=(900 if (LOCAL_API and m == "getFile") else 60)).json()
+    if m.startswith(("send", "edit")): watchdog.note_out(k.get("chat_id"))
+    try:
+        r = requests.post(f"{API}/{m}", data=k, timeout=(900 if (LOCAL_API and m == "getFile") else 60)).json()
     except Exception: return {}
-def send(cid, text): EDIT.pop(cid, None); tg("sendMessage", chat_id=cid, text=text[:4000])
+    try:
+        if m.startswith("send") and isinstance(r, dict) and r.get("ok"):
+            res = r.get("result"); res = res[-1] if isinstance(res, list) and res else res
+            _seen_mid(k.get("chat_id"), (res or {}).get("message_id"))
+    except Exception: pass
+    return r
+def _note_bot(cid, text):
+    try:
+        import intent; intent.note(cid, "bot", text)
+    except Exception: pass
+def send(cid, text): EDIT.pop(cid, None); _note_bot(cid, text); tg("sendMessage", chat_id=cid, text=text[:4000])
 class _DeliveryFailed(Exception): pass
-_HOUT = {}   # cid -> files delivered for the job in progress (Telegram file ids only; nothing is stored by us)
+class _ThreadHout:
+    """Files delivered for the job in progress (Telegram file ids only; nothing is stored by us), keyed by (chat, thread): every job runs in
+    its own thread, so two simultaneous jobs of one chat never attach each other's files (same idea as commerce_ui.OUTCOME)."""
+    def __init__(self): self._d = {}; self._l = threading.Lock()
+    def _k(self, cid): return (cid, threading.get_ident())
+    def setdefault(self, cid, default):
+        with self._l: return self._d.setdefault(self._k(cid), default)
+    def get(self, cid, default=None):
+        with self._l: return self._d.get(self._k(cid), default)
+    def pop(self, cid, *default):
+        with self._l: return self._d.pop(self._k(cid), *default)
+    def __contains__(self, cid):
+        with self._l: return self._k(cid) in self._d
+    def clear(self):
+        with self._l: self._d = {k: v for k, v in self._d.items() if k[1] != threading.get_ident()}
+_HOUT = _ThreadHout()
 def sendfile(cid, path, cap=""):
     """Send a document and CONFIRM Telegram accepted it. Retries transient errors; returns True/False; a permanent refusal tells the user honestly."""
     try: size = os.path.getsize(path)
@@ -25,6 +57,10 @@ def sendfile(cid, path, cap=""):
         send(cid, "⚠️ الملف اتجهز بس مش لاقيه عندي دلوقتي. ابعت الطلب تاني من القائمة وآسف على التأخير."); return False
     if size > (1900 if LOCAL_API else 49) * 1024 * 1024:
         send(cid, "⚠️ الملف الناتج أكبر من الحد المسموح لتيليجرام" + ("" if LOCAL_API else " (50 ميجا)") + ". جرّب ملف أصغر أو قسّمه."); return False
+    if str(path).lower().endswith(".docx"):   # every Word file we deliver is put in the element order Word expects (never blocks delivery)
+        try:
+            import ooxml_fix; ooxml_fix.fix_docx(path)
+        except Exception: pass
     last = ""
     for attempt in range(3):
         try:
@@ -119,6 +155,7 @@ def text_docx(text, path):
     for para in text.split("\n"): d.add_paragraph(para)
     d.save(path); return path
 FMT_MARK = "officemaster-formatted-v1"
+FMT_INFO = {}
 def is_formatted_docx(src):
     """True if the file already carries our academic format (marker or structure)."""
     from docx import Document
@@ -129,6 +166,8 @@ def is_formatted_docx(src):
         return False
     if "officemaster" in (d.core_properties.keywords or ""):
         return True
+    if d.tables:
+        return False   # forms / tables are formatted by the cell pass, never skipped
     paras = [p for p in d.paragraphs if p.text.strip()][:30]
     if len(paras) < 5:
         return False
@@ -185,21 +224,76 @@ def format_docx(src, out):
             p.alignment = WD_ALIGN_PARAGRAPH.RIGHT if ar else WD_ALIGN_PARAGRAPH.LEFT
             pf.space_before = Pt(10); pf.space_after = Pt(6)
             for r in p.runs: _cs(r, 15, bold=True)
+        elif len(t) <= 60 and not t.endswith((".", "\u060c", "\u061b")):
+            p.alignment = WD_ALIGN_PARAGRAPH.RIGHT if ar else WD_ALIGN_PARAGRAPH.LEFT   # short field / label line
+            pf.space_after = Pt(6)
+            for r in p.runs: _cs(r, 14 if ar else 12)
         else:
             p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
             pf.first_line_indent = Cm(0.75); pf.space_after = Pt(6)
             for r in p.runs: _cs(r, 14 if ar else 12)
         if ar: _bidi(p)
         n += 1
+    # table cells (forms, OCR rows): same font and size, comfortable spacing, alignment kept, borders untouched (OCR rows are layout tables)
+    def _cell_paras(tbl):
+        for row in tbl.rows:
+            seen = set()
+            for cell in row.cells:
+                if id(cell._tc) in seen: continue
+                seen.add(id(cell._tc))
+                for cp in cell.paragraphs: yield cp
+                for sub in cell.tables:
+                    for x in _cell_paras(sub): yield x
+    nt = 0; nc = 0
+    for tbl in d.tables:
+        nt += 1
+        for cp in _cell_paras(tbl):
+            t = cp.text.strip()
+            if not t: continue
+            ar = _mostly_ar(t)
+            cp.paragraph_format.line_spacing = 1.15
+            for r in cp.runs: _cs(r, 13 if ar else 11)
+            if cp.alignment is None: cp.alignment = WD_ALIGN_PARAGRAPH.RIGHT if ar else WD_ALIGN_PARAGRAPH.LEFT
+            if ar: _bidi(cp)
+            nc += 1
+    for sec in d.sections:
+        sec.left_margin = sec.right_margin = Cm(2.5); sec.top_margin = sec.bottom_margin = Cm(2.5)
     d.core_properties.keywords = FMT_MARK
-    d.save(out); return n
+    d.save(out)
+    FMT_INFO[out] = {"paras": n, "tables": nt, "cells": nc}
+    return n + nc
 def kb(rows): return json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in r] for r in rows]}, ensure_ascii=False)
 
 NAV_BACK = ("🔙 رجوع", "m:back"); NAV_MENU = ("🏠 القائمة", "m:menu")
 HIST = {}     # cid -> stack of (text, rows) screens, for 🔙 رجوع
 CURRENT = {}  # cid -> the screen currently shown
 
-def ask(cid, text, rows, push=True, nav=True):
+MENU_MID = {}          # cid -> message id of the one live menu message (only button screens drawn by ask())
+_MM_DIRTY = [False]
+def _menu_track(cid, mid):
+    if MENU_MID.get(cid) != mid: MENU_MID[cid] = mid; _MM_DIRTY[0] = True
+def _menu_drop(cid, old):
+    """Delete the previous menu message. Best effort: already deleted / too old / no rights never raises."""
+    if not old: return
+    try: tg("deleteMessage", chat_id=cid, message_id=old)
+    except Exception: pass
+def _menu_flusher():
+    """Persist the menu message ids off the hot path (every ~20 s, only when changed) so a restart can still clean up."""
+    while True:
+        time.sleep(20)
+        try:
+            if _MM_DIRTY[0] and store.ON:
+                _MM_DIRTY[0] = False; store.put("menu_mids.json", {str(k): v for k, v in list(MENU_MID.items())[-3000:]})
+        except Exception: _elog()
+def _menu_load():
+    try:
+        d = store.get("menu_mids.json") if store.ON else None
+        if isinstance(d, dict):
+            for k, v in d.items():
+                try: MENU_MID[int(k)] = int(v)
+                except Exception: pass
+    except Exception: _elog()
+def ask(cid, text, rows, push=True, nav=True, fresh=False):
     """Render a button screen; auto-adds 🔙 رجوع (when there is history) and 🏠 القائمة unless already present."""
     rows = [list(r) for r in (rows or [])]
     if push:
@@ -213,12 +307,41 @@ def ask(cid, text, rows, push=True, nav=True):
         if "m:back" not in flat and HIST.get(cid): extra.append(NAV_BACK)
         if "m:menu" not in flat: extra.append(NAV_MENU)
         if extra: rows.append(extra)
-    CURRENT[cid] = (text, rows)
+    CURRENT[cid] = (text, rows); _note_bot(cid, text)
+    with _ask_lock(cid): return _ask_send(cid, text, rows, fresh)
+_ASK_LOCKS = {}; _ASK_L0 = threading.Lock()
+def _ask_lock(cid):
+    """One screen at a time per chat: two quick taps/messages must not both see the same 'old menu' and leave two menus behind."""
+    with _ASK_L0: return _ASK_LOCKS.setdefault(cid, threading.RLock())
+def _ask_send(cid, text, rows, fresh=False):
     mid = EDIT.pop(cid, None)
-    if mid:
+    old = MENU_MID.get(cid)
+    _last = LAST_MID.get(cid, 0)
+    if mid and _last and int(mid) < _last:
+        # the main menu, or a screen that is no longer the newest message: send it as the newest message and remove the old screen(s), so he never scrolls up
+        r = tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows))
+        try: new = (r.get("result") or {}).get("message_id")
+        except Exception: new = None
+        if new:
+            _seen_mid(cid, new)
+            _menu_drop(cid, mid)
+            if old and old != mid: _menu_drop(cid, old)
+            _menu_track(cid, new); return
+        mid = None   # send failed: fall through to the old behavior
+    elif fresh and not mid and old and False: pass
+    if mid and (old is None or old == mid):   # tapped the current menu: edit it in place
         r = tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=kb(rows))
-        if r.get("ok"): return
-    tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows))
+        if r.get("ok") or "not modified" in str(r.get("description", "")).lower():
+            _menu_track(cid, mid); return
+    elif mid:   # tapped an older menu while a newer one exists: edit it, then drop the newer one so only one stays
+        r = tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=kb(rows))
+        if r.get("ok") or "not modified" in str(r.get("description", "")).lower():
+            _menu_drop(cid, old); _menu_track(cid, mid); return
+    r = tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows))
+    try: new = (r.get("result") or {}).get("message_id")
+    except Exception: new = None
+    if new:
+        _seen_mid(cid, new); _menu_drop(cid, old); _menu_track(cid, new)
 def integrity_note(i):
     """Honest originality/source report for the final message (measured numbers only, with what the measure cannot cover)."""
     if not i: return "مقياس الأصالة ماتحسبش المرة دي."
@@ -272,6 +395,12 @@ SECTIONS = [
     (5, "🛠 أدوات", [(OTHER["transcribe"][0], "o:transcribe"), ("🗂 سجل أعمالي", "o:history")]),
     (6, "👤 حسابي والمساعدة", [("💳 حسابي والدفع", "cm:home"), ("💲 الأسعار", "cm:prices"), ("ℹ️ مساعدة", "m:help"), ("🐞 الإبلاغ عن مشكلة", "m:report"), ("📊 إحصائيات البوت", "m:stats")]),
 ]
+THESIS_WHATSAPP = True      # master's / PhD: shown in the lists, but the customer is sent to WhatsApp (no in-bot order). Set False to restore the old flow.
+THESIS_WA_NUMBER = "01212961683"
+def _thesis_wa(cid):
+    state.pop(cid, None)
+    ask(cid, "رسائل الماجستير والدكتوراه بنتفق عليها معاك مباشرة، لأن كل رسالة ليها تفاصيلها 🎓\n"
+             "كلمني على واتساب وابعتلي موضوعك وهرد عليك:\n\n" + THESIS_WA_NUMBER, [])
 def menu(cid):
     _state_save(cid); _MENU_SAVED.add(cid)
     state.pop(cid, None)
@@ -281,7 +410,7 @@ def menu(cid):
     HIST.pop(cid, None); CURRENT.pop(cid, None)
     _rows = [[(SECTIONS[0][1], "sec:1"), (SECTIONS[1][1], "sec:2")], [(SECTIONS[2][1], "sec:3"), (SECTIONS[3][1], "sec:4")], [(SECTIONS[4][1], "sec:5"), (SECTIONS[5][1], "sec:6")]]
     if _state_load(cid): _rows.append([("⏪ استكمال آخر خطوة", "m:resume")])
-    ask(cid, "مكتب الأستاذ — اختار القسم:", _rows, nav=False)
+    ask(cid, "مكتب الأستاذ — اختار القسم:", _rows, nav=False, fresh=True)
 def section_rows(cid, n):
     """The buttons of one main-menu section (same callbacks as before the split). Student: no thesis; account section carries payment/help/report/stats."""
     role = CU.get_role(cid) if CU.active_for(cid) else "-"
@@ -289,7 +418,7 @@ def section_rows(cid, n):
     for lab, d in SECTIONS[n - 1][2]:
         if d == "cm:home" and not CU.active_for(cid): continue
         if d == "m:stats" and cid != OWNER: continue
-        if role == "s" and d in ("t:master", "t:phd"): continue
+        if role == "s" and d in ("t:master", "t:phd") and not THESIS_WHATSAPP: continue
         rows.append((lab, d))
     return _pair(rows)
 def _pair(items):
@@ -317,17 +446,19 @@ def _queue_save(cid):
         items = QUEUE.get(cid) or []
         if items: store.put(f"queue/{cid}.json", {"cid": cid, "items": items})
         else: store.delete(f"queue/{cid}.json")
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
 HEAVY_FNS = {"job"}          # research/master/phd builds: the expensive jobs
 HEAVY_MAX = 1                # one heavy build at a time, first come first served across users (others queue)
 HEAVY_ACT = [0]
 
 
+_SEEN_USERS = set()
 def register_user(msg):
-    """Remember every user; tell the owner once when someone new starts the bot. Never raises."""
+    """Remember every user; tell the owner once when someone new starts the bot. Never raises. Users already handled this run cost no store reads."""
     try:
         if not store.ON: return
         cid = msg["chat"]["id"]; fr = msg.get("from") or {}
+        if cid in _SEEN_USERS: return
         users = store.get("users.json") or {}
         if not store.get("users_fix2.txt"):   # one-time repair: recover users from the work-history file
             try:
@@ -339,7 +470,7 @@ def register_user(msg):
                         users[str(r["cid"])] = {"name": "", "username": "", "ts": rts}
                 store.put("users.json", users)
                 store.put("users_fix2.txt", "1")
-            except Exception: traceback.print_exc()
+            except Exception: _elog()
         nm = ((fr.get("first_name") or "") + (" " + fr["last_name"] if fr.get("last_name") else "")).strip()
         ent = users.get(str(cid))
         if ent is not None:
@@ -347,14 +478,14 @@ def register_user(msg):
                 if nm: ent["name"] = nm
                 if fr.get("username"): ent["username"] = fr["username"]
                 store.put("users.json", users)
-            return
+            _SEEN_USERS.add(cid); return
         users[str(cid)] = {"name": nm, "username": fr.get("username") or "", "ts": time.time()}
-        store.put("users.json", users)
+        store.put("users.json", users); _SEEN_USERS.add(cid)
         _stats_touch(cid, new_user=True)
         if cid != OWNER:
             un = (" @" + users[str(cid)]["username"]) if users[str(cid)]["username"] else ""
             send(OWNER, f"👤 مستخدم جديد بدأ البوت: {nm or 'بدون اسم'}{un}\nإجمالي المستخدمين: {len(users)}")
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
 
 
 STAT_FEATURES = {
@@ -371,6 +502,7 @@ STAT_FEATURES = {
     "cite": "📚 توثيق المراجع",
     "grammar": "✅ تدقيق لغوي",
     "cv_build": "📄 عمل CV",
+    "cv_en": "🇬🇧 CV بالإنجليزي",
     "report": "🐞 الإبلاغ عن مشكلة",
     "tsum": "🧾 تلخيص التفريغ",
 }
@@ -391,7 +523,7 @@ def _ratings():
 def _rate_save():
     try:
         if store.ON: store.put("ratings.json", _ratings())
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
 
 def _rate_add(kind, stars):
     m = _ratings()["stars"].setdefault(kind or "other", {})
@@ -404,6 +536,7 @@ def _rate_text(kind, stars, typ, text):
     d["entries"] = d["entries"][-80:]
     _rate_save()
 
+RATED = set()   # (chat, message id) of rating prompts already answered
 def rate_ask(cid, kind):
     """Post-result 5-star prompt; the kind travels to the rate callbacks so /stats breaks ratings down per service."""
     if QUEUE.get(cid): return
@@ -411,10 +544,11 @@ def rate_ask(cid, kind):
     ask(cid, "تحب تعمل حاجة تانية؟ ولو عندك ثانية، قيّم النتيجة من 1 لـ 5 ⭐",
         [[(f"{i}⭐", f"rate:{i}") for i in (1, 2, 3)], [(f"{i}⭐", f"rate:{i}") for i in (4, 5)], [("🏠 القائمة الرئيسية", "m:menu")]])
 
-_STATE_KEYS = ("await", "job", "rw_mode", "confirmed")
+_STATE_KEYS = ("await", "job", "rw_mode", "confirmed", "batch")
 _SKIP_AWAIT = ("cv", "cv:confirm", "report", "rate_text")
 _SKIP_PREFIX = ("cve:", "rsnote:")   # sessions that cannot be re-rendered faithfully
 
+_HAS_STATE = {}
 def _state_save(cid):
     """Persist the chat's in-progress work (durable store, like jobs) so it survives restarts and can be resumed."""
     try:
@@ -429,17 +563,18 @@ def _state_save(cid):
                     if k in st: keep[k] = st[k]
         if keep:
             keep["cid"] = cid; keep["ts"] = int(time.time())
-            store.put(path, keep)
-        else:
-            store.delete(path)
-    except Exception: traceback.print_exc()
+            store.put(path, keep); _HAS_STATE[cid] = True
+        elif _HAS_STATE.get(cid, True):
+            store.delete(path); _HAS_STATE[cid] = False
+    except Exception: _elog()
 
 def _state_load(cid):
     try:
+        if _HAS_STATE.get(cid) is False: return None   # we deleted it this run and nothing saved since: no store read
         d = store.get(f"state/{cid}.json")
         if isinstance(d, dict) and d.get("ts") and time.time() - d["ts"] < 86400 and (d.get("job") or d.get("await")):
             return d
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
     return None
 
 def _states_preload():
@@ -450,7 +585,7 @@ def _states_preload():
                 cid = d["cid"]
                 if cid not in state:
                     state[cid] = {k: d[k] for k in _STATE_KEYS if k in d}
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
 
 _MENU_SAVED = set()
 _STATS_LOCK = threading.Lock(); _STATS = None; _STATS_FLUSH = [None]
@@ -473,7 +608,7 @@ def _stats():
                                                  "active": set(str(c) for c in (x.get("active") or [])),
                                                  "uses": int(x.get("uses", 0))}
                 _stats_migrate()
-            except Exception: traceback.print_exc()
+            except Exception: _elog()
     _STATS["days"].setdefault(_stats_day(), {"new": set(), "active": set(), "uses": 0})
     while len(_STATS["days"]) > 10:
         _STATS["days"].pop(min(_STATS["days"]))
@@ -501,7 +636,7 @@ def _stats_migrate():
             x["active"].add(str(r["cid"])); x["uses"] += 1
         store.put("stats_seed_v2.txt", "1")
         store.put("stats.json", _stats_data())
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
 
 def _stats_flush():
     time.sleep(5); _STATS_FLUSH[0] = None
@@ -522,7 +657,7 @@ def _stats_touch(cid=None, feature=None, new_user=False):
             if cid is not None: x["active"].add(str(cid))
         if store.ON and _STATS_FLUSH[0] is None:
             _STATS_FLUSH[0] = threading.Thread(target=_stats_flush, daemon=True); _STATS_FLUSH[0].start()
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
 
 _WD_AR = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
 
@@ -530,7 +665,7 @@ _MON_AR = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "
 _RLM = "\u200f"
 STAT_FEATURES.setdefault("other", "أخرى")
 _STAT_SECS = [("users", "👥 المستخدمين"), ("svc", "🏆 الخدمات الأكثر استخدامًا"), ("week", "📅 آخر ٧ أيام"),
-              ("prob", "⚠️ المشاكل والأخطاء"), ("rate", "⭐ التقييمات والبلاغات")]
+              ("prob", "⚠️ المشاكل والأخطاء"), ("rate", "⭐ التقييمات والبلاغات"), ("unmet", "🧩 طلبات مش موجودة")]
 
 def _ar(x):
     """Arabic-Indic digits so numbers never flip inside right-to-left lines."""
@@ -594,6 +729,25 @@ def _stats_part(sec):
             tm = time.gmtime(base - i * 86400)
             x = days.get(time.strftime("%Y-%m-%d", tm), {"active": set(), "uses": 0})
             L.append(f"{_WD_AR[tm.tm_wday]} {_ar(tm.tm_mday)} {_MON_AR[tm.tm_mon - 1]}: {_ar(len(x['active']))} نشطون، {_ar(x['uses'])} عمليات")
+    elif sec == "unmet":
+        L += ["🧩 طلبات ميزات مش موجودة عندنا (سجّلها الفهم الذكي)", ""]
+        u = _unmet_cached()
+        if u:
+            L.append(f"إجمالي الطلبات المسجلة: {_ar(len(u))}")
+            cnt = {}
+            for e in u:
+                w = " ".join(str(e.get("text") or "").split())[:40]
+                if w: cnt[w] = cnt.get(w, 0) + 1
+            top = sorted(cnt.items(), key=lambda kv: -kv[1])[:3]
+            if top and (len(top) > 1 or top[0][1] > 1):
+                L += ["", "الأكثر تكرارًا:"] + [f"• {w} ({_ar(n)})" for w, n in top]
+            L += ["", "آخر الطلبات:"]
+            for e in u[-5:]:
+                ts = e.get("ts") or 0
+                day = time.strftime("%d/%m", time.gmtime(ts + 7200)) if ts else ""
+                L.append(f"• {str(e.get('text') or '')[:70]}" + (f" ({day})" if day else ""))
+        else:
+            L.append("لا توجد طلبات مسجلة.")
     elif sec in ("prob", "rate"):
         try: d = _ratings()
         except Exception: d = {"stars": {}, "entries": []}
@@ -649,6 +803,20 @@ def _stats_part(sec):
                 L.append("🐞 لا توجد بلاغات.")
     return _rtl(L)
 
+ERRLOG = {}      # (function, error type) -> [count, last time]; only in memory, shown in the owner stats
+def _elog():
+    """Log a caught error as ONE clear line (time, where, what) plus the traceback, and count it. Must never raise."""
+    try:
+        et, ev, _tb = sys.exc_info(); fn = sys._getframe(1).f_code.co_name; k = (fn, getattr(et, "__name__", "?"))
+        e = ERRLOG.setdefault(k, [0, 0]); e[0] += 1; e[1] = time.time()
+        print("[ERR] %s %s %s: %s" % (time.strftime("%H:%M:%S", time.gmtime(time.time() + 7200)), fn, k[1], str(ev)[:160].replace("\n", " ")), flush=True)
+        traceback.print_exc()
+    except Exception: pass
+def _errs_line():
+    tot = sum(v[0] for v in ERRLOG.values())
+    if not tot: return "أخطاء اتعالجت تلقائيًا من آخر تشغيل: " + _ar(0)
+    top = sorted(ERRLOG.items(), key=lambda kv: -kv[1][0])[:3]
+    return "أخطاء اتعالجت تلقائيًا من آخر تشغيل: " + _ar(tot) + " (" + "، ".join(f"{k[0]} {_ar(v[0])}" for k, v in top) + ")"
 def _stats_home_text():
     feats, days, users = _stats_collect()
     base = time.time() + 7200
@@ -658,10 +826,12 @@ def _stats_home_text():
         x = days.get(time.strftime("%Y-%m-%d", time.gmtime(base - i * 86400)))
         if x: wk |= x["active"]
     return _rtl(["📊 إحصائيات مكتب الأستاذ", "", f"إجمالي المستخدمين: {_ar(len(users))}", f"نشطون اليوم: {_ar(len(xt['active']))}",
-                 f"نشطون هذا الأسبوع: {_ar(len(wk))}", f"إجمالي العمليات: {_ar(sum(feats.values()))}", "", "اختر القسم الذي تريد عرضه:"])
+                 f"نشطون هذا الأسبوع: {_ar(len(wk))}", f"إجمالي العمليات: {_ar(sum(feats.values()))}", _errs_line(), "", "اختر القسم الذي تريد عرضه:"])
 
 def _stats_rows():
-    return [[(t, "st:" + k)] for k, t in _STAT_SECS] + [[("🐞 البلاغات", "rp:list")], [("💾 نسخة احتياطية الآن", "bk:now")]]
+    return ([[(t, "st:" + k)] for k, t in _STAT_SECS]
+            + [[("🎁 إضافة نقاط لحساب", "cmo:give")], [("📊 نقاط الحسابات", "cmo:pstats")], [("👥 العملاء", "cmo:cu:0")],
+               [("🐞 البلاغات", "rp:list")], [("💾 نسخة احتياطية الآن", "bk:now")]])
 
 def stats_screen(cid, sec=""):
     """Owner stats: a short summary with one button per section; each section is its own screen with back."""
@@ -687,18 +857,23 @@ def _start_item(cid, item):
     threading.Thread(target=_exec_item, args=(cid, item), daemon=True).start()
 def _exec_item(cid, item):
     paid = (item.get("spec") or {}).get("_paid")
+    W = watchdog.begin(cid, item["fn"], paid)
     try:
         if paid and not CU.before(cid, paid):
             active.pop(cid, None); _pump_queue(cid); return
         CU.OUTCOME.pop(cid, None)
         BUILDERS[item["fn"]](cid, item.get("spec") or {})
-        if paid and item["fn"] != "job": CU.finish(cid, paid, CU.OUTCOME.pop(cid, False))
+        if W["dead"]: CU.OUTCOME.pop(cid, None)   # the watchdog already failed and released this request: never charge it
+        elif paid and item["fn"] != "job": CU.finish(cid, paid, CU.OUTCOME.pop(cid, False))
     except Exception:
-        traceback.print_exc(); active.pop(cid, None)
+        if W["dead"]: return
+        _elog(); active.pop(cid, None)
         if paid and item["fn"] != "job": CU.finish(cid, paid, False)
-        send(cid, "حصلت مشكلة في بدء الطلب ده" + (" من الطابور" if item.get("qid") else "") + ". لو كان فيه ملف مرفوع، ابعته تاني من فضلك.")
+        _e = _rs(cid, "error")
+        send(cid, (_e + "\n" if _e else "") + "لو كان فيه ملف مرفوع، ابعته تاني من فضلك.")
         _pump_queue(cid)
     finally:
+        watchdog.end(cid, W)
         if item["fn"] in HEAVY_FNS:
             with QLOCK: HEAVY_ACT[0] = max(0, HEAVY_ACT[0] - 1)
             _pump_all()
@@ -708,7 +883,7 @@ def _pump_all():
     """Give every queued user a chance to start: light jobs freely, the oldest heavy job when the heavy slot is free."""
     for c in list(QUEUE):
         try: _pump_queue(c)
-        except Exception: traceback.print_exc()
+        except Exception: _elog()
 def _pump_queue(cid):
     """Start the next queued request when the chat goes idle; each result is sent when done."""
     with QLOCK:
@@ -766,7 +941,7 @@ def resume_queues():
             n = len(QUEUE[cid])
             send(cid, f"♻️ البوت اتعاد تشغيله وعندك {n} طلب محفوظ في الطابور، هكمّلهم بالترتيب واحد ورا التاني.")
             _pump_queue(cid)
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
 def cv_ask(cid, st):
     """Ask the current CV question (with a skip button for optional fields), or polish when done."""
     s = st["cvs"]
@@ -779,6 +954,7 @@ def cv_ask(cid, st):
 def modE_questions(lang):
     import modE_cv as modE
     return modE.questions(lang)
+CV_LAST = {}   # cid -> last polished Arabic CV (for the English-version button)
 def _cv_files(res):
     """modE returns plain path strings; run_feature needs {path, caption} dicts."""
     res["files"] = [f if isinstance(f, dict) else {"path": f, "caption": os.path.basename(f)} for f in res.get("files") or []]
@@ -796,7 +972,7 @@ def cv_polish(cid, st):
             st["await"] = "cv:confirm"
             ask(cid, res["text"][:3700], [[("✅ تأكيد وإنشاء الملفات", "cvok")], [("✏️ تعديل حقل", "cvedit")]])
         except Exception:
-            traceback.print_exc(); state.pop(cid, None); send(cid, "حصل خطأ أثناء تجهيز البيانات، جرّب تاني من القائمة.")
+            _elog(); state.pop(cid, None); send(cid, "حصل خطأ أثناء تجهيز البيانات، جرّب تاني من القائمة.")
     threading.Thread(target=work, daemon=True).start()
 def status_text(a, t0, est):
     el = int(time.time() - t0); p = a.get("pct", 3)
@@ -817,7 +993,7 @@ def status_text(a, t0, est):
     return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | {eta}"
 def run_job(cid, job, jid=None, cache0=None, resumed=0):
     hist_begin(cid)
-    jid = jid or f"{int(time.time())}-{cid}"
+    jid = jid or f"{int(time.time())}-{cid}"; cache = None
     try:
         pages = int(job["pages"]); est = 100 + pages * 18   # rough total seconds, refined as stages finish
         t0 = time.time(); a = active[cid]; a.clear(); a.update(pct=3, stop=False, pages=pages)
@@ -848,8 +1024,9 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         waits = [30, 60, 120, 300, 300, 300, 300, 300]; nw = 0; other = 0; deadline = time.time() + 75 * 60
         while True:
             try:
+                _avoid = {"title": str(job.get("_avoid_title") or ""), "heads": [str(h) for h in (job.get("_avoid_heads") or [])][:20]} if job.get("_variant") else None
                 res = pipeline.build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
-                                     {"university": job.get("university") if job.get("university") != "-" else "", "faculty": job.get("faculty") if job.get("faculty") != "-" else "", "logo": logo_for(job.get("university")), **cover_meta(job)}, tempfile.mkdtemp(), prog, cache); break
+                                     {"university": job.get("university") if job.get("university") != "-" else "", "faculty": job.get("faculty") if job.get("faculty") != "-" else "", "logo": logo_for(job.get("university")), **cover_meta(job)}, tempfile.mkdtemp(), prog, cache, avoid=_avoid, custom=job.get("custom")); break
             except llm.LLMError as ex:
                 print("LLMError:", ex, flush=True)
                 if nw >= len(waits) or time.time() > deadline: raise
@@ -859,27 +1036,38 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
                     a["last"] = f"⏳ جاري التجهيز، لسه شوية بسيطة" + (f" (محفوظ لحد دلوقتي: {d} من {t} جزء)" if t else "")
                     time.sleep(5)
             except Exception:
-                traceback.print_exc(); other += 1
+                _elog(); other += 1
                 if other >= 3: raise
                 a["last"] = "حصلت مشكلة داخلية، هرجع أحاول من آخر نقطة محفوظة"; time.sleep(5)
         a["stop"] = True; a["pct"] = 100; a["last"] = "تم الانتهاء ✅"
         el = int(time.time() - t0)
         try:
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=f"✅ تم الانتهاء\n{'▓' * 10} 100%\nالمدة الفعلية: {el // 60}:{el % 60:02d}")
-        except Exception: traceback.print_exc()
+        except Exception: _elog()
         send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).\n" + integrity_note(res.get("integrity") or {}))
-        sendfile(cid, res["docx"], "Word"); sendfile(cid, res["pdf"], "PDF")
+        _ok = sendfile(cid, res["docx"], "Word")
+        _ok = sendfile(cid, res["pdf"], "PDF") and _ok
+        if not _ok:   # one of the two files did not reach the user: not a delivered job (no work-log entry, no charge, no rating prompt); sendfile already told them
+            _HOUT.pop(cid, None); return
         hist_commit(cid, job.get("type", "research"), res.get("title", ""))
         _record_job(cid, job, res["title"], res["pages"])
+        try:   # remember this delivery so a later plain-text 'one more on the same topic' can build a different version
+            with _LR_LOCK:
+                _LAST_RESEARCH[cid] = {"job": {k: v for k, v in job.items() if not str(k).startswith("_")}, "title": res.get("title") or "", "heads": list(res.get("heads") or []), "ts": time.time()}
+                if len(_LAST_RESEARCH) > 500: _LAST_RESEARCH.pop(next(iter(_LAST_RESEARCH)))
+        except Exception: _elog()
         CU.OUTCOME[cid] = True
         rate_ask(cid, "job")
     except llm.LLMError:
-        send(cid, "⏸️ التجهيز وقف مؤقتاً لظرف خارجي عنّا. اللي اتكتب لحد دلوقتي محفوظ، ومش هيتمسح. جرّب تاني بعد 30 دقيقة من القائمة وهيكمّل من آخر نقطة وصلتلها بشكل أسرع.")
+        send(cid, "⏸️ التجهيز وقف مؤقتاً لظرف خارجي عنّا ومقدرتش أكمّل الملف ده. ماتخصمش منك حاجة. جرّب تاني بعد شوية من القائمة، وهبدأ الطلب من الأول.")
     except Exception:
-        traceback.print_exc(); send(cid, "حصلت مشكلة فنية عندي أنا أثناء تجهيز الملف، وسجّلت تفاصيلها عشان تتصلح. ابعت الطلب تاني من القائمة من فضلك.")
+        _elog(); _e = _rs(cid, "error"); send(cid, (_e + "\n" if _e else "") + "سجّلت تفاصيل المشكلة عشان تتصلح. ابعت الطلب تاني من القائمة من فضلك.")
     finally:
         if cid in active: active[cid]["stop"] = True
         active.pop(cid, None)
+        try:
+            if cache is not None: cache.close()
+        except Exception: _elog()
         if jid: store.delete(f"jobs/{jid}.json")
         CU.finish(cid, job.get("_paid"), CU.OUTCOME.pop(cid, False))
         _pump_queue(cid)
@@ -956,7 +1144,7 @@ def run_feature(cid, title, fn, kind="", subject="", rename=True):
         res_out = res
         hist_commit(cid, kind or "other", subject or title, res.get("text") or "")
     except Exception as ex:
-        traceback.print_exc(); a["stop"] = True
+        _elog(); a["stop"] = True
         if not isinstance(ex, _DeliveryFailed):   # a failed delivery was already explained by sendfile
             send(cid, "⏳ " + ("التجهيز اتأخر شوية لظرف خارجي، جرّب تاني بعد دقائق وهيكمّل عادي." if isinstance(ex, llm.LLMError) else "الملف مش مقروء: اتأكد إنه PDF أو Word أو نص واضح، وجرّب تاني."))
         res_out = None
@@ -1038,13 +1226,13 @@ def do_translate(cid, msg, text):
         if len(out) > 3500:
             _sj = _subject_of(src); path = os.path.join(tempfile.mkdtemp(), "translation.docx"); text_docx(out, path)
             path = (_rename_for_subject([{"path": path}], _sj, "translate")[0]["path"]) if _sj else path
-            hist_begin(cid); sendfile(cid, path, "الترجمة"); hist_commit(cid, "translate", _sj or "الترجمة")
+            hist_begin(cid); sendfile(cid, path, _pol(cid, "done", "الترجمة", must=r"ترجم")); hist_commit(cid, "translate", _sj or "الترجمة")
         else:
             for chunk in _split_msg(out): send(cid, chunk)
             hist_commit(cid, "translate", _subject_of(src) or "الترجمة", out)
         rate_ask(cid, "translate")
     except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
-    except Exception: traceback.print_exc(); send(cid, "حصل خطأ، جرّب تاني.")
+    except Exception: _elog(); send(cid, "حصل خطأ، جرّب تاني.")
     finally: active.pop(cid, None)
 def do_rewrite(cid, msg, text, mode):
     import modA_similarity
@@ -1068,8 +1256,13 @@ def _format_fn(path, out, prog):
                 "text": "✅ الملف متنسق بالفعل بالتنسيق الأكاديمي، فرجعتهولك زي ما هو من غير أي تغيير. لو عايز خط أو حجم مختلف قولي.", "notes": ""}
     n = format_docx(path, out)
     prog("@w 1/1")
+    f = dict(FMT_INFO.pop(out, {}))
+    parts = [f"{f.get('paras', n)} فقرة"]
+    if f.get("tables"): parts.append(f"{f['tables']} جدول ({f.get('cells', 0)} خانة)")
     return {"files": [{"path": out, "caption": "الملف بعد التنسيق"}],
-            "text": f"✅ خلص التنسيق الأكاديمي ({n} فقرة). لو عايز خط أو حجم مختلف قولي.", "notes": ""}
+            "text": ("✅ خلص التنسيق: " + " و ".join(parts) + ".\n"
+                     "اللي اتغير: الخط (Times New Roman)، الحجم، المسافات بين السطور، المحاذاة والهوامش"
+                     + ".\nالنص نفسه ماتغيرش. لو عايز خط أو حجم مختلف قولي."), "notes": ""}
 def do_format(cid, msg):
     path, mime = get_file(msg)
     if not path or not (path.lower().endswith(".docx") or "wordprocessingml" in (mime or "")):
@@ -1117,7 +1310,7 @@ def _transcribe_audio(cid, raw, mime, prog=None):
     wd = tempfile.mkdtemp(); _TRALL.pop(cid, None)
     ch = None
     try: ch = tq.make_parts(raw, mime, wd)
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
     if ch is None:
         if len(raw) > 12 * 1048576:
             send(cid, "مقدرتش أجهّز التسجيل ده للتفريغ لأنه طويل وأداة التقسيم مش متاحة دلوقتي. ابعته على أجزاء أقصر (حوالي 10 دقايق) وهفرّغها."); return 0
@@ -1134,7 +1327,7 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         a = active.get(cid)
         if a is not None: a["last"] = f"تفريغ الجزء {i} من {len(parts)}"
         try: txt, fl, sc, _model = tq.transcribe_part(llm, part, ctx)
-        except Exception: traceback.print_exc(); txt, sc = None, 99
+        except Exception: _elog(); txt, sc = None, 99
         if not txt:
             failed.append(i); continue
         head = f"📝 الجزء {i} من {len(parts)}\n\n" if len(parts) > 1 else ""
@@ -1148,6 +1341,47 @@ def _transcribe_audio(cid, raw, mime, prog=None):
     if failed:
         send(cid, "⚠️ الأجزاء دي ماتفرّغتش لانشغال الخدمة: " + "، ".join(map(str, failed)) + ". ابعت التسجيل تاني وهكمّل، أو ابعت الأجزاء دي لوحدها." if done else "⚠️ مقدرتش أفرّغ التسجيل دلوقتي بسبب انشغال الخدمة. جرّب تاني بعد دقايق.")
     return done
+OCR_OFFER = {}   # cid -> True when the finished feature may also offer the text in chat
+OCR_DOCS = {}   # cid -> {"doc": layout doc, "ts": time}; memory only (a restart rebuilds a plain Word file from the saved text)
+def _ocr_offer(cid, doc):
+    import ocr_layout
+    text = ocr_layout.to_text(doc, handwriting_marks=True)
+    if not text.strip(): return send(cid, "مقدرتش أطلع نص واضح من الصورة، جرّب صورة أوضح وأقرب.")
+    OCR_DOCS[cid] = {"doc": doc, "ts": time.time()}
+    for k in [k for k, v in OCR_DOCS.items() if time.time() - v["ts"] > 6 * 3600]: OCR_DOCS.pop(k, None)
+    tid = tr_save(cid, text) or "0"
+    notes = []
+    if doc.get("kind") in ("handwritten", "mixed"):
+        notes.append("✍️ فيه خط يد في المستند ده. قريته بأقصى دقة، والكلمات اللي مش واضحة علّمت عليها [؟] بدل ما أخمّن.")
+    if int(doc.get("uncertain") or 0) > 0:
+        notes.append(f"فيه {_ar(int(doc['uncertain']))} مكان مش واضح علّمت عليه [؟]، راجعهم مع الأصل (خصوصاً الأرقام والأسماء).")
+    ask(cid, "✅ قريت الصورة وحافظت على ترتيب السطور والفقرات والجداول.\n" + ("\n".join(notes) + "\n" if notes else "") + "\nتحب النتيجة إزاي؟",
+        [[("💬 نص هنا في الشات (تنسخه)", f"ocr:t:{tid}")], [("📝 ملف Word بنفس تنسيق الصورة", f"ocr:w:{tid}")], [("📦 الاتنين", f"ocr:b:{tid}")], [("🏠 القائمة", "m:menu")]], push=False)
+def ocr_press(cid, mode, tid):
+    import ocr_layout
+    hist_begin(cid)
+    ent = OCR_DOCS.get(cid); doc = ent["doc"] if ent else None
+    if doc is None:
+        tr = _tr_get(cid, tid) if tid and tid != "0" else None
+        if not tr: return send(cid, "النتيجة دي اتمسحت من الذاكرة، ابعت الصورة تاني وهقراها.")
+        doc = ocr_layout.parse_doc(tr["text"])
+        if not doc: return send(cid, "مقدرتش أجهّز الملف، ابعت الصورة تاني.")
+    try:
+        if mode in ("t", "b"):
+            for chunk in _split_msg(ocr_layout.to_text(doc, handwriting_marks=True)): send(cid, chunk)
+        if mode in ("w", "b"):
+            _ttl = re.sub(r'[\\/:*?"<>|]+', " ", _hist_title_of(ocr_layout.to_text(doc, handwriting_marks=False), "قراءة صورة")).strip()[:60] or "مستند"
+            path = os.path.join(tempfile.mkdtemp(), _ttl + ".docx")
+            ocr_layout.to_docx(doc, path, highlight_uncertain=False)
+            if not sendfile(cid, path, "ملف Word بنفس ترتيب وتنسيق الصورة. راجع علامات [؟] لو موجودة."): return
+    except Exception:
+        _elog(); return send(cid, "حصل خطأ وأنا بجهّز النتيجة، جرّب تضغط تاني.")
+    try:
+        _t = ocr_layout.to_text(doc, handwriting_marks=False)
+        hist_commit(cid, "transcribe", _hist_title_of(_t, "قراءة صورة"), (_t if mode in ("t", "b") else "") or ("ملف Word من قراءة الصورة" if mode == "w" else ""))
+    except Exception: _elog()
+    if tid and tid != "0": tr_buttons(cid, tid)
+    rate_ask(cid, "transcribe")
 def do_transcribe(cid, msg):
     media = media_of(msg)
     if not media: return send(cid, "ابعتلي رسالة صوتية أو ملف صوتي (mp3, m4a, wav...) أو صورة فيها نص.")
@@ -1156,14 +1390,24 @@ def do_transcribe(cid, msg):
         if media[0].startswith("audio/"):
             n = _transcribe_audio(cid, media[1], media[0])
             full = "\n\n".join(_TRALL.pop(cid, []))
-            if n: tr_buttons(cid, tr_save(cid, full)); rate_ask(cid, "transcribe")
+            if n:
+                try: hist_begin(cid); hist_commit(cid, "transcribe", _hist_title_of(full, "تفريغ صوتي"), full)
+                except Exception: _elog()
+                tr_buttons(cid, tr_save(cid, full)); rate_ask(cid, "transcribe")
             return
+        try:   # photo of a document: layout-aware reading, then the user picks text in chat and/or a Word file
+            import ocr_layout
+            _doc = ocr_layout.extract(media[1], media[0])
+            if _doc and _doc.get("blocks"): return _ocr_offer(cid, _doc)
+        except Exception: _elog()
         j = pipeline.classify("", media)
         t = (j.get("text") or "").strip()
         if not t: return send(cid, "مقدرتش أطلع نص واضح من الملف، جرّب تسجيل أو صورة أوضح.")
         for chunk in _split_msg(t): send(cid, chunk)
+        try: hist_begin(cid); hist_commit(cid, "transcribe", _hist_title_of(t, "قراءة صورة"), t)
+        except Exception: _elog()
         tr_buttons(cid, tr_save(cid, t)); rate_ask(cid, "transcribe")
-    except Exception: traceback.print_exc(); send(cid, "حصل خطأ أثناء التفريغ، جرّب تاني.")
+    except Exception: _elog(); send(cid, "حصل خطأ أثناء التفريغ، جرّب تاني.")
     finally: active.pop(cid, None)
 def _text_source(msg, text):
     """(text, file_path) from a message: pasted text, or downloaded document to extract from."""
@@ -1201,14 +1445,14 @@ def _extract_text(path):
                     t = "\n".join(pg.get_text() for pg in doc)
                 if len(t.strip()) >= 50:
                     return _fix_diacritics(t)
-            except Exception: traceback.print_exc()
+            except Exception: _elog()
             import pdfplumber
             with pdfplumber.open(path) as pdf:
                 return _repair_visual_rtl("\n".join((pg.extract_text() or "") for pg in pdf.pages))
         if low.endswith(".docx"):
             from docx import Document
             return "\n".join(p.text for p in Document(path).paragraphs)
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
     return ""
 CONVERT_HARD_SECONDS = 720   # hard wall-clock limit for one conversion (module soft deadline is 540 s)
 _CHILD = ("import sys, json, os\n"
@@ -1259,10 +1503,19 @@ def do_convert(cid, msg, direction):
     wd = tempfile.mkdtemp()
     if direction == "p2w":
         if not path.lower().endswith(".pdf"): return send(cid, "ده مش ملف بي دي إف. ابعت ملف بي دي إف أو غيّر الاتجاه من القائمة.")
-        run_feature(cid, "تحويل من بي دي إف إلى وورد", lambda prog: _convert_hard("p2w", path, wd, prog), "convert")
+        def _p2w(prog):
+            r = _convert_hard("p2w", path, wd, prog)
+            try:
+                if isinstance(r, dict) and r.get("layout_doc"):   # scanned PDF read page by page: keep it so the user can also get the text in chat
+                    OCR_DOCS[cid] = {"doc": r.pop("layout_doc"), "ts": time.time()}; OCR_OFFER[cid] = True
+            except Exception: _elog()
+            return r
+        run_feature(cid, "تحويل من بي دي إف إلى وورد", _p2w, "convert", subject=_subject_of("", path), rename=False)
+        if OCR_OFFER.pop(cid, False) and cid in OCR_DOCS:
+            ask(cid, "تحب أبعتلك نص الملف هنا في الشات كمان (تنسخه)؟", [[("💬 نص هنا في الشات", "ocr:t:0")]])
     else:
         if not path.lower().endswith((".docx", ".doc")): return send(cid, "ده مش ملف وورد. ابعت ملف وورد (docx) أو غيّر الاتجاه من القائمة.")
-        run_feature(cid, "تحويل من وورد إلى بي دي إف", lambda prog: _convert_hard("w2p", path, wd, prog), "convert")
+        run_feature(cid, "تحويل من وورد إلى بي دي إف", lambda prog: _convert_hard("w2p", path, wd, prog), "convert", subject=_subject_of("", path), rename=False)
 def do_summarize(cid, msg, text, length):
     import modB_convert
     t, path = _text_source(msg, text)
@@ -1315,7 +1568,7 @@ def do_cite(cid, msg, text, style):
     refs = [r.strip() for r in re.split(r"\n+", t or "") if len(r.strip()) > 10]
     if not refs: return send(cid, "ابعتلي المراجع، كل مرجع في سطر لوحده.")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "توثيق المراجع (" + style.upper() + ")", lambda prog: modD.run_cite(refs, style, wd, prog), "cite")
+    run_feature(cid, "توثيق المراجع (" + style.upper() + ")", lambda prog: modD.run_cite(refs, style, wd, prog), "cite", subject=_hist_title_of("\n".join(refs), ""))
 def do_grammar(cid, msg, text):
     import modD_cite_history_grammar as modD
     t, path = _text_source(msg, text)
@@ -1325,7 +1578,7 @@ def do_grammar(cid, msg, text):
     run_feature(cid, "تدقيق لغوي", lambda prog: modD.run_grammar(t.strip(), "auto", wd, prog), "grammar", subject=_subject_of(t or "", path or ""))
 JOBS_PATH = os.path.join(tempfile.gettempdir(), "office_master_jobs.json")
 HIST_N = 10   # last jobs kept per user (Mohamed 51284232)
-HIST_TEXT_MAX = 3500
+HIST_TEXT_MAX = 12000   # was 3500: results of 3500-3900+ chars were saved cut while the user got them whole
 _HLOCK = threading.Lock()
 _AR_MON = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
 _JOBSTORE_SYNCED = [False]
@@ -1347,30 +1600,56 @@ def _record_job(cid, job, title, pages):
         if store.ON:
             store.put("jobs.json", json.load(open(JOBS_PATH, encoding="utf-8")))
         return jid
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
 
 def _hist_kind_label(kind):
     if kind in ("research", "master", "phd"): return {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "🎓 رسالة دكتوراه"}[kind]
     return STAT_FEATURES.get({"job": "job"}.get(kind, kind)) or "عمل"
 def _hist_date(ts):
-    tm = time.gmtime(ts + 7200)
-    return _ar(f"{tm.tm_mday} ") + _AR_MON[tm.tm_mon - 1] + _ar(f" {tm.tm_hour:02d}:{tm.tm_min:02d}")
+    """The one user-facing time format: Africa/Cairo (DST included), 12-hour clock with ص/م, Arabic month, Arabic-Indic digits.
+    He does not read 24-hour times, so every time he sees goes through here."""
+    import datetime as _dt
+    try:
+        from zoneinfo import ZoneInfo
+        tm = _dt.datetime.fromtimestamp(ts, ZoneInfo("Africa/Cairo"))
+        day, mon, hour, minute = tm.day, tm.month, tm.hour, tm.minute
+    except Exception:
+        tm = _dt.datetime.utcfromtimestamp(ts + 7200)
+        day, mon, hour, minute = tm.day, tm.month, tm.hour, tm.minute
+    h12 = hour % 12 or 12
+    suf = "ص" if hour < 12 else "م"
+    return _ar(f"{day} ") + _AR_MON[mon - 1] + _ar(f" {h12}:{minute:02d} ") + suf
+def _cairo(ts):
+    """The one user-facing time format: Africa/Cairo, Arabic month name, Arabic-Indic digits."""
+    return _hist_date(ts)
+def _hist_title_of(text, fallback):
+    """Topic-style name for a transcribed/read text: its first real line (not a marker), shortened."""
+    for ln in (text or "").splitlines():
+        ln = re.sub(r"^\s*(\[[^\]]*\]\s*)+", "", ln).strip(" -–|")
+        if len(ln) >= 4: return ln[:48]
+    return fallback
 def hist_begin(cid): _HOUT.pop(cid, None)
 def hist_commit(cid, kind, title="", text=""):
     """Remember a finished job for this user: type, date, the Telegram file ids that were delivered, and a short text result. Last HIST_N only."""
     try:
         files = _HOUT.pop(cid, [])
-        text = (text or "").strip()[:HIST_TEXT_MAX]
-        if not files and not text: return False
-        if not store.ON: return False
+        text = (text or "").strip()
+        if len(text) > HIST_TEXT_MAX: text = text[:HIST_TEXT_MAX].rstrip() + "\n\n… (النص كبير، اتحفظ أول جزء منه هنا)"
+        if not files and not text:
+            print("hist_commit: nothing to save", kind, flush=True); return False
+        if not title: title = ""
+        if not store.ON:
+            print("hist_commit: store off", kind, flush=True); return False
         with _HLOCK:
             d = store.get(f"hist/{cid}.json")
             items = d.get("items") if isinstance(d, dict) and isinstance(d.get("items"), list) else []
             now = time.time()
             items.append({"id": f"{int(now)}{random.randrange(100, 999)}", "kind": kind, "title": (title or "")[:80], "ts": now, "files": files[:6], "text": text})
             items = items[-HIST_N:]
-            return bool(store.put(f"hist/{cid}.json", {"items": items}))
-    except Exception: traceback.print_exc(); return False
+            ok = bool(store.put(f"hist/{cid}.json", {"items": items}))
+            if not ok: print("hist_commit: store.put failed", kind, flush=True)
+            return ok
+    except Exception: _elog(); return False
 def _hist_items(cid):
     d = store.get(f"hist/{cid}.json") if store.ON else None
     its = d.get("items") if isinstance(d, dict) else None
@@ -1383,11 +1662,11 @@ def _hist_label(x):
         if not title: return f"{kind} · {date}"
         icon = kind.split(" ", 1)[0]; room = 56 - len(icon) - len(date) - 4
         t = title if len(title) <= room else title[:max(8, room - 1)].rstrip() + "…"
-        return f"{icon} {t} · {date}"
-    if title in generic or title == kind or kind.endswith(title): return f"{kind} · {date}"
+        return f"{icon} {t} • {date}"
+    if title in generic or title == kind or kind.endswith(title): return f"{kind} • {date}"
     room = 62 - len(kind) - len(date) - 6
     t = title if len(title) <= room else title[:max(8, room - 1)].rstrip() + "…"
-    return f"{kind} · {t} · {date}"
+    return f"{kind} • {t} • {date}"
 def do_history(cid):
     items = _hist_items(cid)
     if not items:
@@ -1402,7 +1681,7 @@ def hist_resend(cid, hid):
     for f in it.get("files") or []:
         r = tg("sendDocument", chat_id=cid, document=f["fid"], caption=f.get("cap", ""))
         if not r.get("ok"): bad += 1
-    if it.get("text"): send(cid, it["text"])
+    for chunk in _split_msg(it["text"]) if it.get("text") else []: send(cid, chunk)
     if bad: send(cid, "⚠️ بعض الملفات مش متاحة دلوقتي من تيليجرام. اطلب العمل تاني من القائمة.")
     ask(cid, "تحب تعمل حاجة تانية؟", [[("🗂 سجل أعمالي", "o:history")], [("🏠 القائمة", "m:menu")]], push=False)
 COVER_FIELDS = [("c_student", "اسم الطالب", "student"), ("c_section", "السكشن", "section"), ("c_dept", "القسم", "department"), ("c_sup", "اسم الدكتور المشرف", "supervisor")]
@@ -1411,40 +1690,266 @@ def cover_meta(job):
     return {m: job[k] for k, _l, m in COVER_FIELDS if job.get(k) and job[k] != "-"}
 def cover_lines(job):
     return "".join(f"\n{l}: {job[k]}" for k, l, _m in COVER_FIELDS if job.get(k) and job[k] != "-")
+_TOPIC_STOP = re.compile(r"^(?:(?:انا|أنا|عاوز|عايز|عاوزه|عايزه|محتاج|محتاجة|ممكن|ياريت|اريد|أريد|بدي|عايزين|اعمل|اعملي|اكتب|اكتبلي|اكتبي|اعمللي|اعمل لي|اكتب لي|لي|ليا|لو سمحت|من فضلك|بحث|بحثا|رسالة|ماجستير|دكتوراه|ورقة|بحثاً|a|an|write|make|me|research|paper|about|on|i|want|need|to|please)\s+)+", re.I)
+_TOPIC_PREP = re.compile(r"^(?:عن|في|حول|بخصوص|عنوانه|بعنوان|موضوعه|موضوع)\s+")
+def _topic_guess(text):
+    """Fallback when the AI left the topic empty: whatever follows the request verbs/prepositions, if it looks like a real topic."""
+    t = " ".join((text or "").split())
+    t = re.sub(r"\s*\d+\s*(?:صفحة|صفحات|ورقة|pages?)", " ", t, flags=re.I)
+    for _ in range(3): t = _TOPIC_STOP.sub("", t.strip()); t = _TOPIC_PREP.sub("", t.strip())
+    t = t.strip(" .،,:-")
+    return t if len(t) >= 6 and len(t.split()) >= 2 else ""
+
+# ---------------- free text inside the request flow ----------------
+# Typed answers instead of taps, several fields in one message, and "I already told you" must never
+# re-ask a question or throw away what the user already gave.
+_ALREADY = re.compile(r"(?:^|\s)(?:منا|انا|أنا)\s*(?:كتبت|قولت|قلت|بعته|ارسلت|ذكرت|كلمتك)|كتبتها|قلتها|already\s+(?:told|sent|wrote|said)|i\s+(?:already\s+)?(?:told|wrote|sent)", re.I)
+_HELPISH = re.compile(r"(مش\s*فاهم|يعني\s*ايه|مش\s*عارف|مساعدة|مساعده|\bhelp\b|ازاي|ليه\s|كام\s*سؤال)", re.I)
+_NEWREQ = re.compile(r"(عاوز|عايز|محتاج|ممكن|اعمل|اعملي|اكتب|اكتبلي|ابعت|جديد|جديدة|جديده|طلب\s*جديد|من\s*الأول|من\s*الاول|ابدأ)", re.I)
+_LBL_PAT = [
+    ("c_sup", re.compile(r"(?:اسم\s*الدكتور\s*المشرف|الدكتور\s*المشرف|المشرف|\bsupervisor\b)\s*[:：\-]?\s*([^\n]{2,40})", re.I)),
+    ("c_student", re.compile(r"(?:اسم\s*الطالب|الاسم|اسمي|اسمى|\bname\b)\s*[:：\-]?\s*([^\n]{2,60})", re.I)),
+    ("c_section", re.compile(r"(?:السكشن|سكشن|\bsection\b)\s*[:：\-]?\s*([^\n]{1,20})", re.I)),
+    ("c_dept", re.compile(r"(?:القسم|\bdepartment\b|\bdept\b)\s*[:：\-]?\s*([^\n]{2,40})", re.I)),
+    ("university", re.compile(r"(?:الجامعة|جامعة|\buniversity\b)\s*[:：\-]?\s*([^\n]{2,40})", re.I)),
+    ("faculty", re.compile(r"(?:الكلية|كلية|كليه|\bfaculty\b|\bcollege\b)\s*[:：\-]?\s*([^\n]{2,40})", re.I)),
+    ("field", re.compile(r"(?:التخصص|تخصص|\bmajor\b)\s*[:：\-]?\s*([^\n]{2,40})", re.I)),
+]
+_COVER_LABEL = {"c_student": "الاسم", "c_section": "السكشن", "c_dept": "القسم", "c_sup": "المشرف"}
+_JOB_LABEL = {"topic": "الموضوع", "pages": "الصفحات", "language": "اللغة", "university": "الجامعة", "faculty": "الكلية", "field": "التخصص", "custom": "الطريقة المطلوبة"}
+_REPEAT = {
+    "pages": "عندي من كلامك: {have}.\nناقص عدد الصفحات بس: اكتب الرقم، أو اضغط من الأزرار تحت.",
+    "language": "عندي من كلامك: {have}.\nناقص اللغة بس: عربي ولا إنجليزي؟",
+    "university": "عندي من كلامك: {have}.\nناقص الجامعة بس (تظهر على الغلاف): اكتبها، أو اضغط «بدون جامعة».",
+    "faculty": "عندي من كلامك: {have}.\nناقص الكلية بس: اكتبها، أو اضغط «بدون كلية».",
+    "field": "عندي من كلامك: {have}.\nناقص التخصص بس: اكتبه، أو اختار من الأزرار.",
+    "topic": "عندي من كلامك: {have}.\nناقص موضوع البحث بس: اكتبه في سطر واحد.",
+}
+def _num_ar(t): return (t or "").translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+def _lang_of(t):
+    n = re.sub(r"[إأآ]", "ا", (t or "").lower())
+    n = re.sub(r"(^|[\s،,.])(?:لل|بال|ب)", r"\1", n)
+    if re.search(r"(?:^|[\s،,.])(?:عربي|عربى|بالعربي|عربيه|عربية|arabic|ar)(?:$|[\s،,.])", n): return "ar"
+    if re.search(r"(?:^|[\s،,.])(?:انجليزي|انجليزى|بالانجليزي|english|en)(?:$|[\s،,.])", n): return "en"
+    return ""
+def _pages_word(raw):
+    """A page count written as an Arabic number word ("عشر صفحات", "خمسين") - digits already handled by the caller."""
+    try:
+        import chatintake as _ci
+        t = _num_ar(raw or "")
+        if not t: return ""
+        if not re.search(r"(صفح|ورق|page)", t, re.I) and len(t.split()) > 3: return ""
+        return _ci._pages_words(t)
+    except Exception:
+        pass
+    return ""
+def _parse_fields(raw):
+    """Every flow field a free-text message actually states. Nothing invented: only labelled values, a bare page count, a language word, or a first line that is clearly the topic."""
+    got = {}
+    for key, pat in _LBL_PAT:
+        m = pat.search(raw or "")
+        if m:
+            v = " ".join(m.group(1).split()).strip(" .،,:-")
+            if v and v.lower() not in ("null", "none", "-"): got[key] = v[:60]
+    n = _num_ar(raw or "")
+    m = re.search(r"(\d{1,3})\s*(?:صفحة|صفحات|pages?)", n, re.I)
+    if m and 1 <= int(m.group(1)) <= 300: got["pages"] = m.group(1)
+    elif re.fullmatch(r"\s*\d{1,3}\s*", n) and 1 <= int(n.strip()) <= 300: got["pages"] = n.strip()
+    else:
+        _pw = _pages_word(raw or "")
+        if _pw: got["pages"] = _pw
+    lg = _lang_of(raw if (len((raw or "").strip()) <= 25 or re.search(r"(لغة|بالعربي|بالانجليزي)", raw or "", re.I)) else "")
+    if lg: got["language"] = lg
+    lines = [x.strip() for x in (raw or "").split("\n") if x.strip()]
+    if len(lines) >= 2 and not any(p.search(lines[0]) for _k, p in _LBL_PAT) and len(lines[0]) >= 4:
+        got["topic"] = lines[0][:200]
+    return got
+def _next_missing(job):
+    if not job.get("pages"): return "pages"
+    if not job.get("language"): return "language"
+    if not job.get("university"): return "university"
+    if not job.get("faculty") and job.get("university") != "-": return "faculty"
+    if not job.get("field"): return "field"
+    if not job.get("topic"): return "topic"
+    for key, _l, _m in COVER_FIELDS:
+        if key not in job: return "cover:" + key
+    return ""
+def _job_have(job):
+    out = []
+    for k in ("topic", "pages", "language", "university", "faculty", "field"):
+        v = job.get(k)
+        if not v: continue
+        if k == "language": v = "عربي" if v == "ar" else "English"
+        out.append(f"{_JOB_LABEL[k]}: {v}")
+    for k, lab in _COVER_LABEL.items():
+        if job.get(k): out.append(f"{lab}: {job[k]}")
+    return "، ".join(out)
+_CUSTOM_RE = re.compile(r"(?:بطريق\S*\s+(?:معين|معينة|مختلف|مختلفة|خاص|خاصة|من\s+اختيار|اللي\s+انا|غير\s+التقليد)|طريق\S*\s+من\s+اختيار|"
+                       r"علي\s+مزاجي|على\s+مزاجي|شروط\s+(?:معينة|خاصة)|بشروطي|بالطريقة\s+اللي\s+انا|بأسلوب\s+معين|باسلوب\s+معين|"
+                       r"مش\s+بالطريقة\s+التقليدية|غير\s+التقليدية|بطريقتى|بطريقتي|بطريقه\s+معينه)", re.I)
+
+
+def _clean_got(d):
+    """A field value must be a value: never a question, never two messages glued with a bar, never a question mark."""
+    import chatintake as _ci
+    out = {}
+    for k, v in (d or {}).items():
+        s = str(v or "").strip()
+        if not s: continue
+        if "|" in s or "؟" in s or "?" in s: continue
+        if _ci.is_question(s): continue
+        out[k] = s
+    return out
+
+
+def _answer_question(cid, raw, job):
+    """A question inside an unfinished request: answer it in the section he is in, never store it as a field."""
+    line = ""
+    try:
+        import chatintake as _ci
+        j = _ci.read(raw, job, RECENT_USER.get(cid, [])[-6:-1], budget=6, where=_where(cid))
+        if isinstance(j, dict):
+            s = str(j.get("say") or "").strip()
+            if s:
+                line = _ci._strip_questions(s) or (s if not _ci.is_question(s) else "")
+    except Exception:
+        _elog()
+    if not line:
+        line = "أنا معاك خطوة بخطوة، وكل التفاصيل هتوضح قبل ما نبدأ."
+    send(cid, line)
+
+
+def _bad_fields(job):
+    """Fields that cannot be what he said (a question, two messages glued): the confirmation card must never be built on them."""
+    import chatintake as _ci
+    bad = []
+    for k in ("topic", "university", "faculty", "field", "c_student", "c_section", "c_dept", "c_sup"):
+        v = job.get(k)
+        if not v or v == "-": continue
+        s = str(v)
+        if "|" in s or "؟" in s or "?" in s or _ci.is_question(s): bad.append(k)
+    return bad
+
+
+def _flow_text(cid, st, text):
+    """Free text inside an unfinished request: merge every field it carries, then continue. True when it consumed the message."""
+    job = st.get("job") or {}
+    raw = text or ""
+    import chatintake as _ciq
+    _isq = _ciq.is_question(raw)
+    got = _clean_got(_parse_fields(raw))
+    if _CUSTOM_RE.search(raw or "") and not job.get("custom"):
+        job["_wants_custom"] = True; st["job"] = job
+    if _ALREADY.search(raw):
+        for prev in RECENT_USER.get(cid, [])[-4:-1]:
+            for k, v in _clean_got(_parse_fields(prev)).items(): got.setdefault(k, v)
+    if not got and not _ALREADY.search(raw) and not re.fullmatch(r"\s*\d{1,3}\s*", _num_ar(raw)) and not _isq:
+        try:   # AI intake: one message can carry topic, pages, language, name, section, college, department, supervisor in any order
+            try: _j = pipeline.classify(raw, None, budget=25)
+            except TypeError: _j = pipeline.classify(raw, None)
+            if isinstance(_j, dict):
+                _map = {"c_student": _j.get("student_name"), "c_section": _j.get("section"), "c_dept": _j.get("department"),
+                        "c_sup": _j.get("supervisor"), "university": _j.get("university"),
+                        "faculty": _j.get("faculty") or _j.get("college"), "field": _j.get("field"),
+                        "topic": _j.get("topic"), "pages": _j.get("pages"), "language": _j.get("language")}
+                got = _clean_got({k: str(v).strip()[:200] for k, v in _map.items() if v and str(v).strip().lower() not in ("null", "none")})
+                if got.get("pages"): got["pages"] = "".join(ch for ch in str(got["pages"]) if ch.isdigit())
+                got = {k: v for k, v in got.items() if v}
+        except Exception: _elog()
+    if not got and not _ALREADY.search(raw) and not _isq:
+        nxt = _next_missing(job)
+        s = raw.strip()
+        if nxt == "language" and 0 < len(s) <= 25:
+            lg = _lang_of(s)
+            if lg: got["language"] = lg
+        elif nxt in ("university", "faculty", "field", "topic") and 2 <= len(s) <= 60 and "\n" not in s and not _HELPISH.search(s) and not _NEWREQ.search(s) and not re.match(r"^[/\U0001F3E0]", s):
+            got[nxt] = s[:60]
+    if _isq:   # a question is answered, never stored as a field; the flow then re-asks its one open question once
+        for k, v in got.items(): job[k] = v
+        st["job"] = job; st["await"] = None
+        _answer_question(cid, raw, job)
+        st["_rep_force"] = True
+        step(cid); return True
+    if not got:
+        if _ALREADY.search(raw):
+            st["_rep_force"] = True; st["await"] = None; step(cid); return True
+        return False
+    for k, v in got.items(): job[k] = v
+    st["job"] = job; st["await"] = None
+    if _ALREADY.search(raw): st["_rep_force"] = True
+    step(cid); return True
+
+def _custom_line(job):
+    """The method he dictated, shown on the confirmation card so he sees it before he pays."""
+    v = job.get("custom")
+    return f"\nالطريقة المطلوبة: {v}" if v and v != "-" else ""
+
+
 def step(cid):
-    """Ask the next missing piece with buttons, or start the job."""
+    """Ask the next missing piece with buttons, or start the job.
+    Never asks the same question twice in a row: the second time it says what it already has and asks only the missing piece."""
     st = state[cid]; job = st["job"]
     if not job.get("type"): return menu(cid)
+    _bad = _bad_fields(job)          # junk never drives a question or the card: drop it first
+    if _bad:
+        for _k in _bad: job.pop(_k, None)
+        st["job"] = job; st["_rep_force"] = True
+        send(cid, "معلش، " + " و".join(_JOB_LABEL.get(_k, _k) for _k in _bad) + " مش واضح من كلامك. خلينا نظبطه الأول.")
+    _q = _next_missing(job)
+    _same = bool(st.get("_q") == _q and _q)
+    _force = bool(st.pop("_rep_force", False))
+    _rep = _same or _force
+    st["_qn"] = 1 if _force else ((st.get("_qn", 0) + 1) if _same else 0)
+    st["_q"] = _q
+    def _a(text, rows, **kw):
+        if _rep:
+            lab = _COVER_LABEL.get(_q.split(":", 1)[-1]) or _JOB_LABEL.get(_q) or "الباقي"
+            if st["_qn"] >= 2:
+                text = (f"معلش، هسألك بطريقة تانية. {lab}: اكتبه، أو اختار من الأزرار اللي تحت، أو اضغط تخطي." if _q.startswith("cover:") else f"معلش، هسألك بطريقة تانية: {lab}؟")
+            else:
+                base = _REPEAT.get(_q) or ("عندي من كلامك: {have}.\nناقص {lab} بس (يظهر على الغلاف) — اكتبه أو اضغط تخطي. ولو القسم هو الكلية نفسها اضغط تخطي.")
+                text = base.replace("{have}", _job_have(job) or "لسه مفيش").replace("{lab}", lab)
+        if text == _LAST_Q.get(cid):
+            text = "معلش على التكرار. " + text
+        _LAST_Q[cid] = text
+        return ask(cid, text, rows, **kw)
+    if job.get("_wants_custom") and not job.get("custom"):
+        st["await"] = "custom"; st["_q"] = ""
+        return ask(cid, "تحب الشغل يبقى بالطريقة اللي في دماغك؟ قوللي بالظبط: المراجع في آخر البحث ولا في كل صفحة، المقدمة قد إيه، والصفحات كام، وأي شرط تاني — اكتبه أو ابعت صوت وأنا أمشي عليه بالحرف.",
+                   [[("المراجع في آخر البحث", "cs:refs_end"), ("مراجع في كل صفحة", "cs:refs_page")], [("⏭ تخطي", "cs:skip")]])
     if not job.get("pages"):
-        return ask(cid, "كام صفحة؟", [[(str(n), f"p:{n}") for n in (3, 5, 8, 10)], [(str(n), f"p:{n}") for n in (15, 20, 30, 50)], [("رقم تاني (اكتبه)", "x:pages")], [("🏠 القائمة", "m:menu")]])
+        return _a("كام صفحة؟", [[(str(n), f"p:{n}") for n in (3, 5, 8, 10)], [(str(n), f"p:{n}") for n in (15, 20, 30, 50)], [("رقم تاني (اكتبه)", "x:pages")], [("🏠 القائمة", "m:menu")]])
     if not job.get("language"):
-        return ask(cid, "لغة الكتابة؟", [[("🇪🇬 عربي", "l:ar"), ("🇬🇧 English", "l:en")], [("🏠 القائمة", "m:menu")]])
+        return _a("لغة الكتابة؟", [[("🇪🇬 عربي", "l:ar"), ("🇬🇧 English", "l:en")], [("🏠 القائمة", "m:menu")]])
     if not job.get("university"):
         ks = list(UNIS.items()); rows = [[(v, f"u:{k}") for k, v in ks[i:i + 2]] for i in range(0, len(ks), 2)]
-        return ask(cid, "الجامعة (تظهر على الغلاف)؟", rows + [[("جامعة تانية (اكتبها)", "x:uni"), ("بدون جامعة", "u:none")]])
+        return _a("الجامعة (تظهر على الغلاف)؟", rows + [[("جامعة تانية (اكتبها)", "x:uni"), ("بدون جامعة", "u:none")]])
     if not job.get("faculty") and job.get("university") != "-":
         ks = list(FACULTIES.items()); rows = [[(v, f"c:{k}") for k, v in ks[i:i + 2]] for i in range(0, len(ks), 2)]
-        return ask(cid, "الكلية؟", rows + [[("كلية تانية (اكتبها)", "x:fac"), ("بدون كلية", "c:none")]])
+        return _a("الكلية؟", rows + [[("كلية تانية (اكتبها)", "x:fac"), ("بدون كلية", "c:none")]])
     if not job.get("field") and job.get("faculty") not in (None, "", "-"):
         job["field"] = job["faculty"].replace("كلية ", "", 1)
     if not job.get("field"):
         ks = list(FIELDS.items()); rows = [[(v, f"f:{k}") for k, v in ks[i:i + 2]] for i in range(0, len(ks), 2)]
-        return ask(cid, "التخصص؟", rows + [[("تخصص تاني (اكتبه)", "x:field")], [("🏠 القائمة", "m:menu")]])
+        return _a("التخصص؟", rows + [[("تخصص تاني (اكتبه)", "x:field")], [("🏠 القائمة", "m:menu")]])
     if not job.get("topic"):
-        st["await"] = "topic"; return ask(cid, "اكتب موضوع البحث بالتحديد (نص، أو ابعت صوت أو صورة).", [])
+        st["await"] = "topic"; return _a("اكتب موضوع البحث بالتحديد (نص، أو ابعت صوت أو صورة).", [])
     if job.get("type") == "research":   # cover-page details, research only (Mohamed 51297775); every step can be skipped
         for key, label, _meta in COVER_FIELDS:
             if key not in job:
                 st["await"] = "cf:" + key
-                return ask(cid, f"اكتب {label} (هيظهر على الغلاف تحت العنوان)، أو اضغط تخطي.", [[("⏭ تخطي", "cf:skip")]])
+                return _a(f"اكتب {label} (هيظهر على الغلاف تحت العنوان)، أو اضغط تخطي.", [[("⏭ تخطي", "cf:skip")]])
     if not st.get("confirmed"):
+        if st.get("batch"):
+            import multijob; return multijob.next_step(cid)
         lang = "عربي" if job["language"] == "ar" else "English"
-        return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}{cover_lines(job)}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}" + CU.price_line(cid, "job", {"job": job}),
+        return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}{cover_lines(job)}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}" + _custom_line(job) + CU.price_line(cid, "job", {"job": job}),
                    [[("✅ ابدأ", "go:1"), ("❌ إلغاء", "m:menu")]])
     state.pop(cid, None)
     label = f"{TYPES[job['type']]}: «{job['topic']}» ({job['pages']} ص)"
     if start_or_queue(cid, "job", {"job": dict(job)}, label): return
-    send(cid, f"تمام، بدأت. التقدير الأولي حوالي {(60 + int(job['pages']) * 4) // 60 + 1} دقيقة وبيتحسب بدقة أكتر مع التقدم، وهتشوف شريط التقدم هنا.")
+    send(cid, _pol(cid, "received", "تمام، بدأت.", must=r"(بدأ|بدا|شغال|ماشي)") + f" التقدير الأولي حوالي {(60 + int(job['pages']) * 4) // 60 + 1} دقيقة وبيتحسب بدقة أكتر مع التقدم، وهتشوف شريط التقدم هنا.")
+
 AUDIO_EXT = (".m4a", ".mp3", ".wav", ".ogg", ".oga", ".opus", ".aac", ".flac", ".amr", ".wma", ".mp4")
 TG_MAX_BYTES = TG_MAX_MB * 1024 * 1024   # 20 MB on the public Bot API; larger only with the self-hosted server
 def _tg_size(msg):
@@ -1459,12 +1964,39 @@ def media_of(msg):
     d = msg.get("document")
     if d and d.get("mime_type", "").startswith(("image/", "audio/", "application/pdf")): return (d["mime_type"], download(d["file_id"]))
     if d and (d.get("file_name") or "").lower().endswith(AUDIO_EXT): return ("audio/" + (d["file_name"].rsplit(".", 1)[-1].lower().replace("m4a", "mp4")), download(d["file_id"]))
+def _rs(cid, kind, facts=None, user_text="", need=(), t=2.5):
+    """AI-written human reply (replystyle.compose) that never raises and never hangs the handler."""
+    try:
+        import replystyle
+        return replystyle.compose(cid, kind, facts or {}, user_text, None, timeout=t, need=need) or ""
+    except Exception:
+        return ""
+
+
+def _rw(cid, user_text=""):
+    """Warm, varied service greeting (replystyle.welcome); instant, never waits on the model."""
+    try:
+        import replystyle
+        return replystyle.welcome(cid, user_text) or ""
+    except Exception:
+        return ""
+
+
+def _pol(cid, kind, template, user_text="", must=None):
+    """Fixed template by default; the model may reword it only when replystyle.polish guards pass (max 3s)."""
+    try:
+        import replystyle
+        return replystyle.polish(cid, kind, template, None, user_text, must=must) or template
+    except Exception:
+        return template
+
+
 def busy(cid):
     """Notify once per job; re-notify only after 5 minutes of silence (repeated taps stay quiet)."""
     now = time.time()
     if now - active[cid].get("busy_ts", 0) < 300: return
     active[cid]["busy_ts"] = now
-    send(cid, "جارٍ تنفيذ طلبك الآن، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
+    send(cid, _pol(cid, "working", "جارٍ تنفيذ طلبك الآن", must=r"(شغال|جاري|جارٍ|بنفذ|بجهز|ثواني|لحظ)") + "، آخر خطوة: " + active[cid].get("last", "بدأت") + ". هبعتلك الملفات أول ما تخلص.")
 # Telegram "Menu" button: the bot's command list. Command names must be latin lowercase; the descriptions are Arabic.
 CMDS = [("menu", "القائمة الرئيسية", None), ("research", "اكتب بحث", "t:research"), ("master", "رسالة ماجستير", "t:master"), ("phd", "رسالة دكتوراه", "t:phd"),
         ("translate", "ترجمة", "o:trans"), ("rewrite", "إعادة صياغة", "o:rewrite"), ("summary", "تلخيص", "o:sum"), ("grammar", "تدقيق لغوي", "o:grammar"),
@@ -1483,7 +2015,7 @@ def setup_menu():
         print("menu setup", (r1 or {}).get("ok"), (r2 or {}).get("ok"), flush=True)
         return bool((r1 or {}).get("ok") and (r2 or {}).get("ok"))
     except Exception:
-        traceback.print_exc(); return False
+        _elog(); return False
 def run_command(cid, text):
     """/translate etc. behave exactly like the matching button. Returns True when handled."""
     m = re.match(r"/([A-Za-z_]+)(?:@\w+)?(?:\s|$)", text or "")
@@ -1492,6 +2024,8 @@ def run_command(cid, text):
     state.pop(cid, None)
     on_callback({"id": None, "message": {"chat": {"id": cid}, "message_id": 0}, "data": d})
     return True
+_DEB = {}; _DEB_L = threading.Lock()
+_INFL = set(); _INFL_L = threading.Lock()   # (chat, button) pairs whose handler is running right now
 def on_callback(cq):
     if not isinstance(cq, dict) or not isinstance((cq.get("message") or {}).get("chat"), dict): return   # not a button press on one of our messages
     cid = cq["message"]["chat"]["id"]; data = cq.get("data")
@@ -1501,6 +2035,20 @@ def on_callback(cq):
         return
     _stats_touch(cid)
     if cq.get("id"): tg("answerCallbackQuery", callback_query_id=cq["id"])
+    _dk = (cid, data, cq["message"].get("message_id")); _now = time.time()
+    with _DEB_L:
+        if _now - _DEB.get(_dk, 0) < float(os.environ.get("DEB_WIN", "0.7")): return   # same button on the same message again within 0.7 s: a double tap or a duplicated event, one action only
+        _DEB[_dk] = _now
+        if len(_DEB) > 2000:
+            for _k in [k_ for k_, t_ in _DEB.items() if _now - t_ > 5]: _DEB.pop(_k, None)
+    _ik = (cid, data)
+    with _INFL_L:
+        if _ik in _INFL: return   # the same button of this chat is still being handled (slow handler, second tap after the debounce window): one action only
+        _INFL.add(_ik)
+    try: return _on_callback_run(cid, data, cq)
+    finally:
+        with _INFL_L: _INFL.discard(_ik)
+def _on_callback_run(cid, data, cq):
     EDIT[cid] = cq["message"]["message_id"]
     k, _, v = data.partition(":")
     if k == "cm": return CU.on_cb(cid, v)
@@ -1509,6 +2057,13 @@ def on_callback(cq):
     if k == "bk": return backup_cb(cid, v)
     if k == "ts":
         m_, _, t_ = v.partition(":"); return tsum_press(cid, m_, t_)
+    if k == "ocr":
+        m_, _, t_ = v.partition(":"); return ocr_press(cid, m_, t_)
+    if k == "cs":
+        st = state.get(cid)
+        if not st or st.get("await") != "custom": return step(cid) if st else menu(cid)
+        _pre = {"refs_end": "المراجع في آخر البحث", "refs_page": "مراجع في كل صفحة (حواشي)", "skip": "-"}
+        st["job"]["custom"] = _pre.get(v, "-"); st["await"] = None; return step(cid)
     if k == "cf":
         st = state.get(cid); aw = (st or {}).get("await") or ""
         if v != "skip" or not aw.startswith("cf:"): return menu(cid) if not st else step(cid)
@@ -1543,11 +2098,18 @@ def on_callback(cq):
         if not q: return send(cid, "📋 الطابور فاضي دلوقتي.")
         rows = [[(f"❌ إلغاء رقم {i + 1}", f"qcx:{it['qid']}")] for i, it in enumerate(q)]
         return ask(cid, "📋 الطابور الحالي:\n" + "\n".join(f"{i + 1}. {it['label']}" for i, it in enumerate(q)), rows)
+    if k == "mjr":
+        import multijob; return multijob.retry(cid, v)
     if k == "rate":
-        kind = RATEPEND.pop(cid, "")
+        _rm = EDIT.get(cid)
+        if _rm and (cid, _rm) in RATED: EDIT.pop(cid, None); return   # same rating message tapped again: already counted, no second thank-you
         try: stars = int(v)
         except Exception: return menu(cid)
         if stars < 1 or stars > 5: return menu(cid)
+        if _rm:
+            RATED.add((cid, _rm))
+            if len(RATED) > 5000: RATED.clear()
+        kind = RATEPEND.pop(cid, "")
         _rate_add(kind, stars)
         if stars <= 3:
             state[cid] = {"await": "rate_text", "job": {}, "rate_kind": kind, "rate_stars": stars, "rate_type": "problem"}
@@ -1555,7 +2117,14 @@ def on_callback(cq):
         if stars == 4:
             state[cid] = {"await": "rate_text", "job": {}, "rate_kind": kind, "rate_stars": stars, "rate_type": "inquiry"}
             return ask(cid, "جميل ⭐ تحب نحسّن إيه أكتر؟ أو لو عندك أي سؤال عن النتيجة اكتبه:", [])
-        return send(cid, "🌟🌟🌟🌟🌟 شكراً جداً على تقييمك! إحنا بنطوّر البوت باستمرار عشان يخدمك أحسن كل يوم.")
+        _thx = "🌟🌟🌟🌟🌟 شكراً جداً على تقييمك! إحنا بنطوّر البوت باستمرار عشان يخدمك أحسن كل يوم."
+        _m = EDIT.pop(cid, None)
+        if _m:   # the rating message itself becomes the thank-you (stars gone), then the one main menu follows as the last message
+            try: tg("editMessageText", chat_id=cid, message_id=_m, text=_thx, reply_markup=kb([]))
+            except Exception: _elog()
+            if MENU_MID.get(cid) == _m: MENU_MID.pop(cid, None); _MM_DIRTY[0] = True
+        else: send(cid, _thx)
+        return menu(cid)
     if k == "m":
         if v == "resume":
             d = _state_load(cid)
@@ -1610,6 +2179,10 @@ def on_callback(cq):
         s = st.get("cvs")
         if not s: return menu(cid)
         return start_or_queue(cid, "cv_build", {"raw": s.raw_for_build(), "polished": s.polished, "lang": s.lang}, "📄 عمل CV (سيرة ذاتية Word + PDF)")
+    if k == "cven":
+        last = CV_LAST.get(cid)
+        if not last or time.time() - last["ts"] > 6 * 3600: return send(cid, "السيرة الذاتية اتمسحت من الذاكرة، اعملها تاني من القائمة وهطلعلك الإنجليزي معاها.")
+        return start_or_queue(cid, "cv_en", {"polished": last["polished"], "lang": "en"}, "🇬🇧 CV بالإنجليزي")
     if k == "cvpolish":
         st2 = state.get(cid)
         if not st2 or not st2.get("cvs"): return menu(cid)
@@ -1632,7 +2205,9 @@ def on_callback(cq):
         if not st.get("cvs"): return menu(cid)
         st["await"] = "cve:" + v
         return send(cid, "اكتب القيمة الجديدة:")
+    if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
     st = state.setdefault(cid, {"job": {}})
+    if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
     if k == "t": state[cid] = {"job": {"type": v}}
     elif k == "p": st["job"]["pages"] = v
     elif k == "f": st["job"]["field"] = FIELDS.get(v, v)
@@ -1643,7 +2218,21 @@ def on_callback(cq):
         _xm = {"pages": "اكتب عدد الصفحات (رقم):", "field": "اكتب التخصص:", "uni": "اكتب اسم الجامعة:", "fac": "اكتب اسم الكلية:"}
         if v not in _xm: return
         st["await"] = v; return ask(cid, _xm[v], [])
-    elif k == "go": st["confirmed"] = True
+    elif k == "go":
+        _gmid = EDIT.get(cid); _gtext = str((cq.get("message") or {}).get("text") or "").strip()
+        if v == "batch":
+            _bj = ((st.get("batch") or {}).get("jobs") or [])
+            if not _bj: state.pop(cid, None); return menu(cid)
+            state.pop(cid, None)
+            try:
+                if _gmid: CU.close_card(cid, _gmid, (_gtext + "\n\n✅ تم التأكيد · " + _cairo(time.time())).strip())
+            except Exception: _elog()
+            if start_or_queue(cid, "job", {"jobs": _bj}, f"📚 دفعة {len(_bj)} أبحاث"): return
+            return send(cid, f"تمام، بدأت الدفعة: {len(_bj)} أبحاث بالتوازي. هيتبعتلك رسالة تقدم واحدة بتوضح حالة كل بحث، وكل بحث يوصلك بملفه لوحده أول ما يخلص.")
+        st["confirmed"] = True
+        try:   # the card he tapped must not keep its buttons (Mohamed 7:55 PM)
+            if _gmid: CU.close_card(cid, _gmid, (_gtext + "\n\n✅ تم التأكيد · " + _cairo(time.time())).strip())
+        except Exception: _elog()
     elif k == "cv":
         state[cid] = {"await": "other:convert:" + v, "job": {}}
         want = "بي دي إف" if v == "p2w" else "وورد (docx)"
@@ -1709,14 +2298,14 @@ def backup_now(manual=False):
         if not ok: CU.alert("النسخة الاحتياطية اتجهزت بس مااتبعتش. هحاول تاني.")
         return bool(ok)
     except Exception:
-        traceback.print_exc(); CU.alert("فشل عمل النسخة الاحتياطية (خطأ تخزين أو قراءة). هحاول تاني."); return False
+        _elog(); CU.alert("فشل عمل النسخة الاحتياطية (خطأ تخزين أو قراءة). هحاول تاني."); return False
 def backup_tick():
     """Called from the main loop; at most one attempt per 30 minutes, once per Egypt day after BK_HOUR."""
     if not store.ON or time.time() - _BK_LAST[0] < 1800: return
     if int(time.strftime("%H", time.gmtime(time.time() + 7200))) < BK_HOUR: return
+    _BK_LAST[0] = time.time()   # at most one store read per 30 minutes, whether or not a backup is due
     st = store.get("backup_state.json", None)
     if isinstance(st, dict) and st.get("last") == _egy_day(): return
-    _BK_LAST[0] = time.time()
     backup_now()
 def restore_preview(cid, msg):
     if cid != OWNER: return menu(cid)
@@ -1746,7 +2335,7 @@ def backup_cb(cid, v):
     if act == "x": return send(cid, "اتلغى. مفيش حاجة اتغيرت.")
     if not ent or time.time() - ent[1] > 900: return send(cid, "المعاينة انتهت، ابعت الملف تاني مع /restore.")
     r = backup.restore(ent[0], overwrite=(act == "a"))
-    try: C_ = CU.C; C_.ENT.clear(); CU.SESS.clear()
+    try: C_ = CU.C; C_.ENT.clear(); CU.SESS.clear(); CU._ROLES.clear(); _SEEN_USERS.clear(); _HAS_STATE.clear()
     except Exception: pass
     send(cid, f"✅ تم الاسترجاع\nاتعمل: {_ar(r['created'])} · اتبدّل: {_ar(r['overwritten'])} · فشل: {_ar(r['failed'])} · سايبه مختلف: {_ar(r['left_different'])}" + ("\n⚠️ في ملفات فشلت، شغّل الاسترجاع تاني." if r["failed"] else ""))
 
@@ -1767,7 +2356,7 @@ def tr_save(cid, text):
             tid = f"{int(now)}{random.randrange(100, 999)}"
             items.append({"id": tid, "ts": now, "text": text[:TR_MAX_CHARS], "sums": {}}); items = items[-TR_MAX_KEEP:]
             return tid if store.put(f"tr/{cid}.json", {"items": items}) else None
-    except Exception: traceback.print_exc(); return None
+    except Exception: _elog(); return None
 def _tr_get(cid, tid):
     d = store.get(f"tr/{cid}.json") if store.ON else None
     for x in (d.get("items") if isinstance(d, dict) else []) or []:
@@ -1784,7 +2373,7 @@ def tr_sweep():
             items = [x for x in (d.get("items") if isinstance(d, dict) else []) or [] if isinstance(x, dict) and now - x.get("ts", 0) < TR_KEEP_DAYS * 86400]
             if not items: store.delete(pth); n += 1
             elif len(items) != len(d.get("items") or []): store.put(pth, {"items": items}); n += 1
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
     return n
 def _tsum_run(text, mode):
     title, inst = TSUM_MODES[mode]
@@ -1801,7 +2390,7 @@ def tsum_press(cid, mode, tid):
     if cached:
         return send(cid, f"{TSUM_MODES[mode][0]} (محفوظ):\n\n{cached}"[:4000])
     key = (cid, tid, mode)
-    if time.time() - _TSUM_RUN.get(key, 0) < 900: return send(cid, "⏳ جارٍ التلخيص دلوقتي، هيوصلك أول ما يخلص.")
+    if time.time() - _TSUM_RUN.get(key, 0) < 900: return send(cid, _pol(cid, "waiting", "⏳ جارٍ التلخيص دلوقتي، هيوصلك أول ما يخلص.", must=r"(تلخيص|لخص|ملخص)"))
     _TSUM_RUN[key] = time.time()
     if not start_or_queue(cid, "tsum", {"tid": tid, "mode": mode}, f"{TSUM_MODES[mode][0]} من التفريغ"): pass
 def do_tsum(cid, tid, mode):
@@ -1820,7 +2409,8 @@ def do_tsum(cid, tid, mode):
                     if str(x.get("id")) == str(tid): x.setdefault("sums", {})[mode] = out
                 store.put(f"tr/{cid}.json", d)
             return {"text": f"{TSUM_MODES[mode][0]}:\n\n{out}"[:3900]}
-        run_feature(cid, TSUM_MODES[mode][0], fn, "tsum")
+        _e = _tr_get(cid, tid) or {}
+        run_feature(cid, TSUM_MODES[mode][0], fn, "tsum", subject=_hist_title_of(_e.get("text", ""), ""), rename=False)
     finally: _TSUM_RUN.pop(key, None)
 
 # ------------------------------------------------------------------ owner ban/unban + per-user rate limit
@@ -1887,19 +2477,97 @@ def owner_ban(cid, text):
         send(cid, f"✅ المستخدم {target} اتوقف." + (f" واتلغى {n} طلب من طابوره." if n else "") + (" ملحوظة: الشغل اللي شغال دلوقتي هيخلص عادي." if target in active else ""))
     else: send(cid, f"✅ المستخدم {target} اتفك الإيقاف عنه.")
 
+_UNMET_CACHE = [0.0, []]      # [read ts, entries]: unmet.json read is cached 2 minutes so /stats never waits on the store more than once per open
+_LAST_RESEARCH = {}           # cid -> last delivered research {job (no _ keys), title, heads, ts}; memory only, gone on restart
+_LR_LOCK = threading.Lock()
+def _unmet_cached(ttl=120):
+    """unmet.json for the owner stats, cached; a failed read keeps the last good value. Never raises."""
+    now = time.time()
+    if now - _UNMET_CACHE[0] < ttl: return _UNMET_CACHE[1]
+    try:
+        u = store.get("unmet.json") if store.ON else None
+        _UNMET_CACHE[1] = [e for e in u if isinstance(e, dict)] if isinstance(u, list) else []
+    except Exception: pass
+    _UNMET_CACHE[0] = now
+    return _UNMET_CACHE[1]
+def _unmet_log(cid, text):
+    """Remember what people asked for that the bot does not offer (owner can read it in /stats later). Never raises."""
+    try:
+        if not store.ON: return
+        u = store.get("unmet.json") or []
+        if not isinstance(u, list): u = []
+        u.append({"ts": int(time.time()), "cid": cid, "text": (text or "")[:200]}); store.put("unmet.json", u[-300:])
+        _UNMET_CACHE[0] = 0.0   # a new entry invalidates the stats cache
+    except Exception: _elog()
+def _variant_start(cid, text):
+    """Plain-text request for another, clearly different version of the user's last delivered research (same topic).
+    Rebuilds the job from the stored one, marks it as a variant (pipeline plans a different title/structure/wording),
+    applies any cover values named in the text, and asks the remaining cover fields through the normal step() flow."""
+    try:
+        with _LR_LOCK: last = _LAST_RESEARCH.get(cid)
+        if not last or not isinstance(last.get("job"), dict): return False
+        job = dict(last["job"])
+        if job.get("type") not in ("research", "master", "phd") or not job.get("topic"): return False
+        for k, _l, _m in COVER_FIELDS: job.pop(k, None)   # asked again so the new version carries its own cover name/fields
+        job["_variant"] = True
+        job["_avoid_title"] = str(last.get("title") or "")
+        job["_avoid_heads"] = [str(h) for h in (last.get("heads") or [])][:20]
+        try:   # cover values already named in the text (e.g. a new student name) are applied, not re-asked
+            j = pipeline.classify(text)
+            for k, m in (("c_student", "student_name"), ("c_section", "section"), ("c_dept", "department"), ("c_sup", "supervisor")):
+                v = str((j or {}).get(m) or "").strip()
+                if v and v.lower() not in ("null", "none"): job[k] = v[:60]
+        except Exception: _elog()
+        state[cid] = {"job": job}
+        send(cid, "تمام، هعملك نسخة تانية مختلفة من نفس الموضوع: عنوان وهيكل وصياغة جديدة ونفس دقة المراجع. كمّل بيانات الغلاف للنسخة الجديدة (أو تخطّى):")
+        step(cid)
+        return True
+    except Exception:
+        _elog(); return False
+def _intent_catalog(cid):
+    """Every button the user could reach from the menu, minus what their role cannot use."""
+    role = CU.get_role(cid) if CU.active_for(cid) else "-"
+    out = []
+    for _n, _t, items in SECTIONS:
+        for lab, d in items:
+            if d == "cm:home" and not CU.active_for(cid): continue
+            if d == "m:stats" and cid != OWNER: continue
+            if role == "s" and d in ("t:master", "t:phd") and not THESIS_WHATSAPP: continue
+            out.append((lab, d))
+    return out
+def _where(cid):
+    """Which section he is standing in, so the chat answer stays inside it (student / merchant / main menu)."""
+    try:
+        role = CU.get_role(cid)
+    except Exception:
+        role = None
+    if role == "s": return "قسم خدمات الطلاب"
+    if role == "m": return "قسم خدمات التجار"
+    return "القائمة الرئيسية"
+
+
 def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
     if guard(cid, uid): return
+    try:   # he must see that something is happening at once, before any model call
+        tg("sendChatAction", chat_id=cid, action="typing")
+    except Exception: pass
     _t0 = (msg.get("text") or "").strip()
     if _t0.startswith("/start ref_"):
         try:
             import promo; promo.init(CU.store, CU.C)
             _u = CU.store.get("users.json") if CU.store.ON else None
             promo.capture_ref(cid, _t0.split(" ", 1)[1], isinstance(_u, dict) and str(cid) not in _u)   # only a brand-new user can be invited
-        except Exception: traceback.print_exc()
+        except Exception: _elog()
+    _seen_mid(cid, msg.get("message_id"))
     register_user(msg)
     _stats_touch(cid)
     text = (msg.get("text") or msg.get("caption") or "").strip()
+    try:
+        if text and len(text) <= 500:
+            RECENT_USER.setdefault(cid, []).append(text)
+            if len(RECENT_USER[cid]) > 6: RECENT_USER[cid] = RECENT_USER[cid][-6:]
+    except Exception: pass
     if text.startswith("/health"):
         if uid != OWNER: return menu(cid)   # admin-only
         send(cid, "⏳ فحص الخدمات...")
@@ -1925,7 +2593,9 @@ def handle(msg):
     if CU.handle_msg(msg, uid, text): return
     if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")) and run_command(cid, text): return
     if text.startswith("/start") or text.startswith("/menu"):
-        if text.startswith("/start"): send(cid, "أهلاً بك في مكتب الأستاذ 🎓\nمساعد للأبحاث والرسائل العلمية والترجمة والتلخيص والتوثيق وغيرها. اختار من القائمة تحت، ولو محتاج شرح لأي خدمة مع أمثلة اضغط «ℹ️ مساعدة».")
+        if text.startswith("/start"):
+            _w = _rw(cid)
+            send(cid, (_w + "\n" if _w else "أهلاً بك في مكتب الأستاذ 🎓\n") + "مساعد للأبحاث والرسائل العلمية والترجمة والتلخيص والتوثيق وغيرها. اختار من القائمة تحت، ولو محتاج شرح لأي خدمة مع أمثلة اضغط «ℹ️ مساعدة».")
         menu(cid)
         if cid in active: busy(cid)
         qn = len(QUEUE.get(cid) or [])
@@ -1938,6 +2608,12 @@ def handle(msg):
     try:
         aw = st.get("await") if st else None
         media = media_of(msg)
+        if (not st or not (st.get("job") or {}).get("type")) and text and not media and not text.startswith("/"):
+            try:
+                _pf = {k: v for k, v in _parse_fields(text).items() if k in ("language", "c_student", "c_section", "c_dept", "c_sup", "faculty", "university")}
+                if _pf and not _NEWREQ.search(text):
+                    PENDING[cid] = {"ts": time.time(), "f": {**((PENDING.get(cid) or {}).get("f") or {}), **_pf}}
+            except Exception: _elog()
         if aw and aw.startswith("rsnote:") and uid == OWNER:
             n = aw.split(":", 1)[1]
             if not text: return send(cid, "اكتب الملاحظة نص، أو - لو من غير ملاحظة.")
@@ -2008,11 +2684,17 @@ def handle(msg):
             t = " ".join(text.split())
             if len(t) > 60 or len(t) < 2: return send(cid, "اكتبه في سطر واحد قصير (من ٢ لحد ٦٠ حرف)، أو اضغط تخطي.")
             st["job"][aw[3:]] = t; st["await"] = None; return step(cid)
+        if st and aw == "custom" and text:
+            t = " ".join((text or "").split())
+            if len(t) < 3: return send(cid, "اكتب الطريقة اللي في دماغك في سطر أو اتنين، أو اضغط تخطي.")
+            st["job"]["custom"] = t[:400]; st["await"] = None; return step(cid)
+        if st and aw == "custom" and not text:
+            return send(cid, "اكتب الطريقة كنص، أو اضغط تخطي.")
         if st and aw in ("uni", "fac") and text:
             st["job"]["university" if aw == "uni" else "faculty"] = text; st["await"] = None; return step(cid)
         if st and aw in ("pages", "field", "topic") and (text or media):
             if aw == "pages":
-                digits = "".join(ch for ch in text if ch.isdigit())
+                digits = "".join(ch for ch in _num_ar(text) if ch.isdigit()) or _pages_word(text)
                 if not digits: return send(cid, "اكتب رقم بس، مثلاً 12.")
                 st["job"]["pages"] = digits
             elif aw == "field": st["job"]["field"] = text
@@ -2022,17 +2704,140 @@ def handle(msg):
                     if not text: return send(cid, "مقدرتش أفهم الموضوع من الملف، اكتبه نص من فضلك.")
                 st["job"]["topic"] = text
             st["await"] = None; return step(cid)
+        # free text inside an unfinished request: fill whatever it carries (typed answers, several fields in one message), never re-ask what he already gave
+        if st and (st.get("job") or {}).get("type") and not st.get("batch") and not media and text:
+            try:
+                if _flow_text(cid, st, text): return
+            except Exception: _elog()
+        # a request is already being filled in with buttons (type set, next piece missing): a typed number answers the page question, never falls out to the main menu
+        _inflow = bool(st and st.get("job") and st["job"].get("type") and not aw)
+        if _inflow and text and not media and not st["job"].get("pages"):
+            _pt = _num_ar(text).strip()
+            _pw = _pages_word(text)
+            if _pw: st["job"]["pages"] = _pw; return step(cid)
+            if _pt.isdigit():
+                _n = int(_pt)
+                if 1 <= _n <= 300: st["job"]["pages"] = str(_n); return step(cid)
+                return send(cid, "اكتب عدد صفحات من 1 لحد 300، أو اختار من الأزرار.")
+        # multi-job: several research jobs in ONE message -> batch intake (the single-job path below is untouched)
+        if not aw and text and not media:
+            try:
+                import multijob
+                if multijob.gate(text):
+                    _jobs = multijob.parse(text)
+                    if _jobs and len(_jobs) >= 2:
+                        state[cid] = {"job": {}, "batch": {"jobs": _jobs}}
+                        multijob.announce(cid, _jobs)
+                        return multijob.next_step(cid)
+            except Exception: _elog()
+        # several researches in one sentence ("50 بحث"): the batch feature is not available yet, say so warmly and keep the single-request path open
+        _mb = re.search(r"(\d+)\s*(بحث|ابحاث|أبحاث|researches|papers)", text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")), re.I) if (text and not media and not aw) else None
+        if _mb and int(_mb.group(1)) >= 2 and not MULTIJOB_ON:
+            _unmet_log(cid, text)
+            return send(cid, _pol(cid, "unsupported", "فاهمك إنك عايز أكتر من بحث مرة واحدة 👌 لسه الطلب المتعدد مش شغال عندي.", text or "", must=r"(لسه|مش (متاح|شغال|موجود)|لسه مش|مش مفعّل)") + " فخلّينا نعمل بحث واحد واحد: ابعتلي موضوع أول بحث (والصفحات لو حابب) وأبدأ فوراً، وبعدها اللي بعده.")
+        # conversational front: one AI call turns free text (typed or transcribed voice) into a service + slots + one short question.
+        # The existing handlers still do the work; money, codes, balances and payments never come from the model.
+        if not aw and text and not media and not st and not text.startswith("/"):
+            try:
+                import chatintake
+                _ci = chatintake.read(text, None, RECENT_USER.get(cid, [])[-6:-1], budget=6, where=_where(cid))
+                if _ci and _ci.get("service") in chatintake.MULTI:
+                    _job = {"type": _ci["service"]}
+                    for _k, _v in (_ci["slots"] or {}).items(): _job[_k] = _v
+                    if not _job.get("topic"): _job["topic"] = _topic_guess(text)
+                    _pend = PENDING.pop(cid, None)
+                    if _pend and time.time() - _pend.get("ts", 0) < 900:
+                        for _k, _v in (_pend.get("f") or {}).items():
+                            if _v: _job.setdefault(_k, _v)
+                    _cov = {"c_student": _job.get("student_name"), "c_section": _job.get("section"), "c_dept": _job.get("department"), "c_sup": _job.get("supervisor")}
+                    _job = {k: v for k, v in _job.items() if k in ("type", "pages", "language", "topic", "field", "university", "faculty") and v}
+                    for _k, _v in _cov.items():
+                        if _v and str(_v).strip() not in ("", "null", "None"): _job[_k] = str(_v).strip()[:60]
+                    if _ci.get("say"): send(cid, _ci["say"])
+                    state[cid] = {"job": _job}
+                    try: LASTREQ[cid] = {"ts": time.time(), "job": {k: v for k, v in _job.items() if k in ("type", "pages", "field", "language", "topic")}}
+                    except Exception: pass
+                    return step(cid)
+                if _ci and _ci.get("service") in chatintake.SERVICES:
+                    if _ci.get("say"): send(cid, _ci["say"])
+                    return _tap_button(cid, chatintake.SERVICES[_ci["service"]])
+                if _ci and _ci.get("service") == "menu" and (_ci.get("ask") or _ci.get("say")):
+                    send(cid, "\n".join(x for x in (_ci.get("say"), _ci.get("ask")) if x))
+                    if _ci.get("show_menu"):
+                        return _tap_button(cid, "m:menu")
+                    return True
+                if _ci and (_ci.get("say") or _ci.get("ask") or _ci.get("explain")):
+                    _out = "\n".join(x for x in (_ci.get("say"), _ci.get("explain"), _ci.get("ask")) if x)
+                    if _out:
+                        return send(cid, _out)
+            except Exception: _elog()
+        # smart intent: free text outside any step -> match the real menu buttons (one fast AI call; any failure keeps the old behavior)
+        if not aw and text and not media:
+            try:
+                import intent
+                if intent.gate(text):
+                    _cat = _intent_catalog(cid)
+                    with _LR_LOCK: _has_va = cid in _LAST_RESEARCH
+                    if _has_va: _cat = _cat + [("🔁 نسخة تانية مختلفة من آخر بحث اتسلّم (نفس الموضوع)", "va:again")]
+                    _r = intent.route(cid, text, _cat) or intent.local_guess(text, _cat)
+                    intent.note(cid, "user", text)
+                    if _r.get("intent") == "clarify":   # "what does that mean": explain the previous bot message in simple words, same dialect
+                        _lb = intent.last_bot(cid)
+                        return send(cid, _r.get("text") or ("طبعاً، هوضحهالك بالبساطة: " + _lb[:300] if _lb else "قولّي إنت محتاج إيه وأنا أساعدك خطوة بخطوة."))
+                    if _r.get("intent") == "answer" and _lastreq_ok(cid) and any(b[1] == "t:research" for b in _r["buttons"]):
+                        _jb = dict(LASTREQ[cid]["job"])
+                        _u = re.sub(r"^\s*(جامعة|جامعه|كلية|كليه)\s*", "", text).strip()
+                        if re.match(r"^\s*(جامعة|جامعه)", text) and _u: _jb["university"] = _u[:60]
+                        state[cid] = {"job": _jb}; return step(cid)
+                    if _r.get("intent") == "unavailable": _unmet_log(cid, text)
+                    if any(b == "va:again" for _lab, b in (_r.get("buttons") or [])) and _variant_start(cid, text): return
+                    _rb = [bt for bt in (_r["buttons"] or []) if not bt[1].startswith("va:")]
+                    if _rb and not _rb[0][1].startswith("t:"):
+                        return ask(cid, _r["text"] or "تقصد إيه من دول؟", [[bt] for bt in _rb])
+                    if _r.get("intent") == "unavailable": return send(cid, _r["text"])
+            except Exception: _elog()
         # free-form request: classify, then fill the rest with buttons
-        job = pipeline.classify(text, media)
+        try: job = pipeline.classify(text, media, budget=30)
+        except TypeError: job = pipeline.classify(text, media)   # older/stubbed classifiers without the budget argument
         job = {k: v for k, v in job.items() if v not in (None, "", [])}
+        try:
+            if job.get("type") in TYPES and text: LASTREQ[cid] = {"ts": time.time(), "job": {k: v for k, v in job.items() if v and k in ("type", "pages", "field", "language", "topic")}}
+        except Exception: pass
+        if THESIS_WHATSAPP and job.get("type") in ("master", "phd"): return _thesis_wa(cid)
         if job.get("type") in TYPES:
             for kk in ("pages", "field", "language", "topic", "type"):
                 if kk == "pages" and job.get(kk): job[kk] = "".join(ch for ch in str(job[kk]) if ch.isdigit()) or None
+            _cov = {"c_student": job.get("student_name"), "c_section": job.get("section"), "c_dept": job.get("department"), "c_sup": job.get("supervisor")}
+            _uni = job.get("university"); _fac = job.get("faculty") or job.get("college")
+            if job.get("type") in ("research", "master", "phd") and not job.get("topic"): job["topic"] = _topic_guess(text)
             job = {k: v for k, v in job.items() if v and k in ("type", "pages", "field", "language", "topic")}
+            if _uni and str(_uni).strip().lower() not in ("null", "none", ""): job["university"] = str(_uni).strip()[:60]
+            if _fac and str(_fac).strip().lower() not in ("null", "none", ""): job["faculty"] = str(_fac).strip()[:60]
+            if job.get("type") == "research": job.update({k: str(v).strip()[:60] for k, v in _cov.items() if v and str(v).strip() not in ("", "null", "None")})
+            _prev = (st or {}).get("job") or {}
+            if _prev.get("type") == job.get("type") and not (st or {}).get("batch"):
+                _merged = dict(_prev)
+                for _k, _v in job.items():
+                    if _v: _merged[_k] = _v
+                job = _merged
+            _pend = PENDING.pop(cid, None)
+            if _pend and time.time() - _pend.get("ts", 0) < 900:
+                for _k, _v in (_pend.get("f") or {}).items():
+                    if _v: job.setdefault(_k, _v)
             state[cid] = {"job": job}; return step(cid)
+        if _inflow and not media:   # unrecognized text in the middle of a request: show the same question again, keep what he already answered
+            send(cid, _pol(cid, "menu", "اختار من الأزرار اللي تحت، أو اضغط 🏠 القائمة لو عايز تبدأ حاجة تانية.", text or "", must=r"(الأزرار|القائمة|زرار)"))
+            return step(cid)
         menu(cid)
     except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
-    except Exception as _ex: traceback.print_exc(); send(cid, _err_text(_ex))
+    except Exception as _ex: _elog(); send(cid, _err_text(_ex))
+MULTIJOB_ON = False   # flipped when the batch feature is merged
+LASTREQ = {}   # cid -> the last request we understood from free text (10 min), so a short follow-up like a university name continues it
+RECENT_USER = {}   # cid -> the last few user messages, so "I already told you" can be answered from what he actually wrote
+PENDING = {}   # cid -> fields typed before the request itself (a language or a name first, the request after it)
+_LAST_Q = {}   # cid -> the last question text, so the same wording never lands twice in a row
+def _lastreq_ok(cid):
+    r = LASTREQ.get(cid); return bool(r and time.time() - r["ts"] < 600)
 _GEN_ERR = "حصل عطل غير متوقع وماقدرتش أكمل الطلب ده. مفيش حاجة ضاعت منك: جرّب تاني من القائمة /menu، ولو اتكرر ابعت بلاغ من زر 🐞 وهنصلحه."
 def _err_text(ex):
     """User-facing wording for an unexpected failure: name the cause when we know it, never a bare 'error'."""
@@ -2043,14 +2848,21 @@ def _err_text(ex):
 import hashlib
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()[:32]
 seen = set()
+def _tap_button(cid, data):
+    """Run a menu button exactly as if the user tapped it: same handlers, same state, no new code path."""
+    q = {"id": "ci", "from": {"id": cid}, "message": {"chat": {"id": cid}, "message_id": MENU_MID.get(cid, 0)}, "data": data}
+    return on_callback(q)
+
 def _run_then_save(fn, arg, cid):
     """Run the handler, then persist the session snapshot (unless menu() already saved it)."""
+    _ack_done = watchdog.ack(tg, cid, arg.get("id") if fn is on_callback and isinstance(arg, dict) else None, send=send)
     try: fn(arg)
     except Exception:
-        traceback.print_exc()
+        _elog()
         try: send(cid, _err_text(sys.exc_info()[1]))
         except Exception: pass
     finally:
+        _ack_done()
         if cid in _MENU_SAVED: _MENU_SAVED.discard(cid)
         else: _state_save(cid)
 
@@ -2128,7 +2940,7 @@ def report_open(cid, text):
             store.put("reports.json", recs)
         return num
     except Exception:
-        traceback.print_exc(); return None
+        _elog(); return None
 
 
 def _rep_status(rec):
@@ -2228,7 +3040,7 @@ def report_watch():
                 except Exception: pass
                 rec["told"] = True; rec["status"] = "solved"; rec["solved_ts"] = int(time.time()); changed = True
         if changed: store.put("reports.json", recs)
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
 
 def _remote_file(name):
     _git("fetch", "-q", "origin", "main"); return _git("show", "FETCH_HEAD:" + name)
@@ -2264,7 +3076,7 @@ def handover_check():
             if r1.status_code in (200, 204):
                 time.sleep(3); r2 = requests.post(f"https://api.github.com/repos/{repo}/actions/runs/{rid}/cancel", headers=h, timeout=30)
                 print("handover cancel", r2.status_code, flush=True); time.sleep(120)
-        except Exception: traceback.print_exc()
+        except Exception: _elog()
 def back_notice():
     """Runs at boot: tell the owner the update finished (only when an update notice was announced before)."""
     f = _flag()
@@ -2273,15 +3085,38 @@ def back_notice():
     cids = _notice_cids()
     _broadcast(cids, "✅ التحديث خلص والبوت رجع يشتغل. تقدر تكمل عادي، وأي طلب كان واقف ابعته تاني من الأول.")
     _flag_clear(); _notice_cids(clear=True); return True
+def _b_job(cid, spec):
+    if spec.get("jobs"):
+        import multijob; return multijob.run_batch(cid, spec)
+    return run_job(cid, spec["job"])
 def _b_cv_build(cid, spec):
     import modE_cv
     s = modE_cv.Session(spec.get("lang", "ar"))
     s.load_raw(spec.get("raw") or {})
     s.polished = spec.get("polished")
     wd = tempfile.mkdtemp()
-    run_feature(cid, "عمل CV", lambda prog: _cv_files(s.accept(wd, progress=prog)), "cv_build")
+    got = {}
+    def _go(prog):
+        res = _cv_files(s.accept(wd, progress=prog))
+        got["ok"] = bool(res.get("files")) and not str(res.get("text", "")).startswith("error")
+        return res
+    run_feature(cid, "عمل CV", _go, "cv_build", subject=str((spec.get("raw") or {}).get("name") or (spec.get("raw") or {}).get("target") or "")[:60], rename=False)
+    if got.get("ok") and s.lang == "ar" and s.polished:
+        CV_LAST[cid] = {"polished": s.polished, "ts": time.time()}
+        ask(cid, "تحب نفس السيرة الذاتية بالإنجليزي كمان؟ هترجمها زي ما هي بنفس الترتيب ومن غير ما أضيف أي معلومة.",
+            [[("🇬🇧 نعم، نسخة إنجليزية", "cven")]])
+def _b_cv_en(cid, spec):
+    import modE_cv
+    pol = spec.get("polished") or {}
+    def _go(prog):
+        prog("بترجم السيرة الذاتية…")
+        tr = modE_cv.translate_cv(pol, "en")
+        if tr is None:
+            return {"files": [], "text": "ماقدرتش أترجمها بدقة دلوقتي من غير ما أغيّر في المعلومات، فمعملتش حاجة ومحدش اتخصم منك. جرّب تاني بعد شوية."}
+        return _cv_files(modE_cv.make_all(tr, tempfile.mkdtemp(), "en", progress=prog))
+    run_feature(cid, "CV بالإنجليزي", _go, "cv_en", subject=str(pol.get("name") or "")[:60], rename=False)
 BUILDERS = {
-    "job": lambda cid, spec: run_job(cid, spec["job"]),
+    "job": _b_job,
     "similarity": lambda cid, spec: do_similarity(cid, spec["msg"], spec.get("text") or ""),
     "translate": lambda cid, spec: do_translate(cid, spec["msg"], spec.get("text") or ""),
     "rewrite": lambda cid, spec: do_rewrite(cid, spec["msg"], spec.get("text") or "", spec.get("mode", "paraphrase")),
@@ -2294,6 +3129,7 @@ BUILDERS = {
     "cite": lambda cid, spec: do_cite(cid, spec["msg"], spec.get("text") or "", spec.get("style", "apa")),
     "grammar": lambda cid, spec: do_grammar(cid, spec["msg"], spec.get("text") or ""),
     "cv_build": _b_cv_build,
+    "cv_en": _b_cv_en,
     "tsum": lambda cid, spec: do_tsum(cid, spec["tid"], spec["mode"]),
 }
 def resume_jobs():
@@ -2304,9 +3140,16 @@ def resume_jobs():
             if n >= 3: store.delete(f"jobs/{rec['jid']}.json"); send(cid, "حاولت أكمل شغلك المتوقف 3 مرات وماقدرتش. ابعت الطلب تاني من القائمة وآسف على التعطيل."); continue
             active[cid] = {"last": "رجعت أكمل من آخر نقطة"}
             threading.Thread(target=run_job, args=(cid, rec["job"], rec["jid"], rec.get("cache") or {}, n + 1), daemon=True).start()
-        except Exception: traceback.print_exc()
+        except Exception: _elog()
     resume_queues()
 ASTART = {}
+def _wd_release_chat(cid):
+    """Watchdog failure path: stop the hung job's status, free the chat and start the next queued request."""
+    try: active[cid]["stop"] = True
+    except Exception: pass
+    active.pop(cid, None); ASTART.pop(cid, None)
+    try: _pump_queue(cid)
+    except Exception: _elog()
 STUCK_SECS = 7200   # a job busy for 120 min is treated as hung (longest legit job is far shorter)
 def _reap_stuck():
     """Free a chat whose job thread hung, so the queue moves and idle-restart is not blocked forever."""
@@ -2323,7 +3166,7 @@ def _reap_stuck():
             try: send(cid, "⏳ الطلب ده اتأخر أكتر من اللازم فوقفته. ابعته تاني من القائمة وهيشتغل عادي.")
             except Exception: pass
             try: _pump_queue(cid)
-            except Exception: traceback.print_exc()
+            except Exception: _elog()
 CU.init(sys.modules[__name__])
 def main():
     base = os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("PUBLIC_URL")
@@ -2335,7 +3178,7 @@ def main():
     tg("deleteWebhook"); off = 0; LAST_RW = [0]
     try:   # build marker so a deploy can be verified from the store instead of guessed
         if store.ON: store.put("build.json", {"head": (HEAD0 or "")[:12], "ts": int(time.time())})
-    except Exception: traceback.print_exc()
+    except Exception: _elog()
     setup_menu()
     try:   # boot notice, throttled to once per 30 min via the store
         _noted = back_notice()
@@ -2345,13 +3188,14 @@ def main():
             if store.ON: store.put("boot.txt", str(time.time()))
     except Exception: pass
     _states_preload()
+    _menu_load(); threading.Thread(target=_menu_flusher, daemon=True).start()
     threading.Thread(target=resume_jobs, daemon=True).start()
+    threading.Thread(target=watchdog.loop, args=(send, CU.C, _wd_release_chat), daemon=True).start()
     while True:
         if HEAD0 and time.time() - LAST_CHK[0] > 90:
             LAST_CHK[0] = time.time(); rem = _git("ls-remote", "origin", "refs/heads/main").split("\t")[0]
             if not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
-                try: handover_check()
-                except Exception: traceback.print_exc()
+                watchdog.bg("handover", handover_check)
             if rem and rem != HEAD0 and not os.environ.get("NO_SELF_UPDATE") and not active and not QUEUE and time.time() - LAST_ACT[0] > 120:
                 try:   # heads-up only for a deliberate release (NOTICE file = "on" on main), never for every dev commit
                     if store.ON and _remote_file("NOTICE").strip() == "on" and _remote_file("RESTART_RUN").strip() == os.environ.get("RUN_VER", "").strip():
@@ -2360,16 +3204,14 @@ def main():
                 except Exception: pass
                 print("new version on main, restarting idle bot", flush=True); os._exit(0)
         try: _reap_stuck()
-        except Exception: traceback.print_exc()
-        try: backup_tick()
-        except Exception: traceback.print_exc()
+        except Exception: _elog()
+        watchdog.bg("backup", backup_tick)
         try:
             if store.ON and time.time() - _TRSW[0] > 86400: _TRSW[0] = time.time(); tr_sweep()
-        except Exception: traceback.print_exc()
+        except Exception: _elog()
         if time.time() - LAST_RW[0] > 300:
             LAST_RW[0] = time.time()
-            try: report_watch()
-            except Exception: traceback.print_exc()
+            watchdog.bg("report_watch", report_watch)
         if time.time() - START > 19200 and not active and not QUEUE: os._exit(0)   # ~5h20m: restart cleanly when idle, never mid-job
         if time.time() - START > 20700: os._exit(0)
         try:

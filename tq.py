@@ -184,6 +184,11 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
         txt = cleanup(txt)
         if sc < best[2] or best[0] is None: best = (txt, fl, sc, m)
         if sc == 0: break
+    if best[0] is None and hasattr(llm, "audio_fallback"):    # every main audio model failed: try the free speech-to-text providers
+        try: ftxt = llm.audio_fallback((part["mime"], raw), timeout)
+        except Exception: ftxt = None
+        if ftxt:
+            ftxt = _strip_repeat(ftxt, ctx); fl, sc = check(ftxt, dur); best = (cleanup(ftxt), fl, sc, "fallback")
     txt, fl, sc, m = best
     if txt and ("translit" in fl or _low_latin(txt)):
         new, repl = relatinize(llm, txt)

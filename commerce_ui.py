@@ -8,10 +8,28 @@ import store
 B = None            # the bot module (set by init)
 PENDING = {}        # cid -> {fn, spec, label}: a request waiting for the price confirmation
 SESS = {}           # cid -> merchant account number (cache; the account record in the store is the truth)
-OUTCOME = {}        # cid -> True when the last job delivered its result
+class _ThreadOutcome:
+    """cid -> True when the job RUNNING IN THIS THREAD delivered its result. Keyed by (cid, thread) so that the next queued job of the same
+    chat, started by another thread the moment this one ends, can never clear or overwrite this job's outcome (that race printed a
+    'request did not finish' message after a successful delivery)."""
+    def __init__(self): self._d = {}; self._l = __import__("threading").Lock()
+    def _k(self, cid): return (cid, __import__("threading").get_ident())
+    def __setitem__(self, cid, v):
+        with self._l: self._d[self._k(cid)] = v
+    def __getitem__(self, cid):
+        with self._l: return self._d[self._k(cid)]
+    def get(self, cid, default=None):
+        with self._l: return self._d.get(self._k(cid), default)
+    def pop(self, cid, *default):
+        with self._l: return self._d.pop(self._k(cid), *default)
+    def __contains__(self, cid):
+        with self._l: return self._k(cid) in self._d
+OUTCOME = _ThreadOutcome()   # see class doc
 LOWSENT = {}        # acct -> True while the low-balance alert was already sent
-SERVICE = {"cv_build": "cv", "translate": "translate", "summarize": "summarize", "rewrite": "rewrite", "pptx": "pptx", "format": "format", "cite": "cite", "quiz": "quiz"}
-NAMES = {"research": "بحث", "cv": "سيرة ذاتية", "translate": "ترجمة", "summarize": "تلخيص", "rewrite": "إعادة صياغة", "pptx": "عرض تقديمي", "format": "تنسيق", "cite": "توثيق مراجع", "quiz": "أسئلة مراجعة"}
+SERVICE = {"cv_build": "cv", "translate": "translate", "summarize": "summarize", "rewrite": "rewrite", "pptx": "pptx", "format": "format", "cite": "cite", "quiz": "quiz",
+           "transcribe": "transcribe", "convert": "convert", "similarity": "similarity", "grammar": "grammar", "cv_en": "cv_en", "tsum": "tsum"}
+NAMES = {"research": "بحث", "cv": "سيرة ذاتية", "translate": "ترجمة", "summarize": "تلخيص", "rewrite": "إعادة صياغة", "pptx": "عرض تقديمي", "format": "تنسيق", "cite": "توثيق مراجع", "quiz": "أسئلة مراجعة",
+         "transcribe": "تفريغ صوت أو صورة", "convert": "تحويل ملف", "similarity": "فحص تشابه", "grammar": "تدقيق لغوي", "cv_en": "سيرة ذاتية إنجليزي", "tsum": "تلخيص ملف"}
 LOW_BALANCE = 100
 
 
@@ -69,15 +87,24 @@ def alert(text):
 
 
 def say(cid, text): B.send(cid, text)
+def _pol(cid, kind, template, must=None): return B._pol(cid, kind, template, "", must)
 
 
 # ------------------------------------------------------------------ roles
+_ROLES = {}
 def get_role(cid):
+    if cid in _ROLES: return _ROLES[cid]
     r = store.get(f"roles/{cid}.json", None)
-    return r.get("role") if isinstance(r, dict) else None
+    v = r.get("role") if isinstance(r, dict) else None
+    if store.ON: _ROLES[cid] = v
+    return v
 
 
-def set_role(cid, role): return store.put(f"roles/{cid}.json", {"role": role, "ts": time.time()})
+def set_role(cid, role):
+    ok = store.put(f"roles/{cid}.json", {"role": role, "ts": time.time()})
+    if ok: _ROLES[cid] = role
+    else: _ROLES.pop(cid, None)
+    return ok
 
 
 def acct_of(cid):
@@ -95,6 +122,9 @@ def acct_of(cid):
 # ------------------------------------------------------------------ pricing
 def units_of(fn, spec):
     if fn == "job":
+        if spec.get("jobs"):
+            try: return max(1, sum(int(j.get("pages") or 1) for j in spec["jobs"]))
+            except Exception: return 1
         try: return int((spec.get("job") or {}).get("pages") or 1)
         except Exception: return 1
     if fn in ("translate", "summarize", "rewrite"):
@@ -106,6 +136,8 @@ def units_of(fn, spec):
 
 def service_of(fn, spec):
     if fn == "job":
+        if spec.get("jobs"):
+            return "research" if spec["jobs"] and all(j.get("type") == "research" for j in spec["jobs"]) else None
         return "research" if (spec.get("job") or {}).get("type") == "research" else None
     return SERVICE.get(fn)
 
@@ -126,13 +158,22 @@ def pay_numbers():
 def gate(cid, fn, spec, label):
     """True = this request was taken over (price screen etc.); False = go on as usual (free)."""
     try:
-        if not active_for(cid) or spec.get("_paid"): return False
+        if not store.ON or spec.get("_paid"): return False     # no store, nothing to charge against (offline)
         svc = service_of(fn, spec)
+        if fn == "job" and ((spec.get("job") or {}).get("type") in ("master", "phd")
+           or any(j.get("type") in ("master", "phd") for j in (spec.get("jobs") or []))):
+            # priced by design outside the bot: master/PhD work goes through WhatsApp
+            if cid == B.OWNER: return False
+            say(cid, "رسائل الماجستير والدكتوراه بتتعمل على واتساب: 01212961683. كلّم الأستاذ هناك وهو يقولك التفاصيل والسعر.")
+            return True
+        if not svc or not C.cfg()["prices"].get(svc):   # a service with no price entry never runs free
+            if cid == B.OWNER: return False
+            say(cid, "الخدمة دي لسه سعرها مش متحدد عندنا، فمش هينفع أنفذها دلوقتي عشان محدش يتحاسب بالغلط.\nكلّمني وأنا أقولك السعر وأفعّلها لك.")
+            return True
+        # a merchant who paid for a balance is charged even while owner-test mode keeps everyone else free
+        if not active_for(cid) and not (get_role(cid) == "m" and acct_of(cid)): return False
         if get_role(cid) == "m" and not acct_of(cid):
             PENDING[cid] = {"fn": fn, "spec": spec, "label": label}; merchant_entry(cid); return True
-        if fn == "job" and (spec.get("job") or {}).get("type") in ("master", "phd") and get_role(cid) == "s":
-            say(cid, "رسائل الماجستير والدكتوراه مش متاحة في حساب الطالب."); return True
-        if not svc: return False
         role = get_role(cid)
         PENDING[cid] = {"fn": fn, "spec": spec, "label": label}
         if role is None: first_screen(cid); return True
@@ -148,11 +189,18 @@ def gate(cid, fn, spec, label):
 
 
 def first_screen(cid):
-    B.ask(cid, "أهلاً بيك في مكتب الأستاذ 🎓\nإنت مين؟", [[("🎓 طالب / شخصي", "cm:role:s")], [("🏪 تاجر (خصم 40%)", "cm:role:m")]], nav=False)
+    B.ask(cid, _welcome_text(cid), [[("🎓 خدمات الطلاب", "cm:role:s")], [("🏪 خدمات التجار (خصم 40%)", "cm:role:m")], [("💡 بيتحاسب إزاي؟", "cm:how")]], nav=False)
 
 
+def _welcome_text(cid):
+    """Warm AI-written welcome (replystyle.py); never blocks the screen: falls back to a fixed warm line."""
+    try:
+        import replystyle
+        return replystyle.welcome(cid)
+    except Exception:
+        return "أهلاً بيك في مكتب الأستاذ 🎓\nتحب أخدمك في إيه النهاردة؟"
 def merchant_entry(cid):
-    B.ask(cid, "حساب التاجر:", [[("🔑 دخول بحسابي", "cm:login")], [("🆕 طلب حساب تاجر", "cm:req")]])
+    B.ask(cid, "حساب التاجر:", [[("🔑 دخول بحسابي", "cm:login"), ("🔁 نسيت الرقم السري", "cm:forgot")], [("🆕 طلب حساب تاجر", "cm:req")]])
 
 
 def price_screen(cid):
@@ -186,15 +234,36 @@ def price_screen(cid):
 
 # ------------------------------------------------------------------ start with a paid reference
 def _start(cid, p, paid):
-    spec = dict(p["spec"]); spec["_paid"] = paid
-    if p["fn"] == "job":
+    spec = dict(p["spec"])
+    if p["fn"] == "job" and spec.get("jobs"):   # feat-multijob: split the total into per-job parts
+        pages = [max(1, int(j.get("pages") or 1)) for j in spec["jobs"]]
+        tot = sum(pages); pts = paid[2]
+        parts = [pts * w // tot for w in pages]; parts[-1] += pts - sum(parts)
+        jobs = []
+        for i, j in enumerate(spec["jobs"]):
+            j = dict(j); j["_paid"] = [paid[0], paid[1], parts[i], f"{paid[3]}-{i}"]; jobs.append(j)
+        spec["jobs"] = jobs
+        paid = list(paid) + [parts]
+    spec["_paid"] = paid
+    if p["fn"] == "job" and spec.get("job"):
         j = dict(spec["job"]); j["_paid"] = paid; spec["job"] = j
     B.start_or_queue(cid, p["fn"], spec, p["label"])
 
 
+_CARD = {}   # cid -> message id of the card whose button is being handled right now (B.EDIT is cleared by any send)
+def _close_price(cid, p):
+    """The price card was accepted: remove its buttons and show the result + time. Called BEFORE the next message goes out, so that message stays the last one."""
+    close_card(cid, _CARD.pop(cid, None), f"{_price_card_text(p)}\n\n✅ تمت الموافقة\n{B._cairo(time.time())}")
+
+
+def _price_card_text(p):
+    try: return f"{NAMES[service_of(p['fn'], p['spec'])]}"
+    except Exception: return "الطلب"
+
+
 def go(cid):
     p = PENDING.get(cid)
-    if not p: return B.menu(cid)
+    if not p: _CARD.pop(cid, None); return B.menu(cid)
     fn, spec = p["fn"], p["spec"]; svc = service_of(fn, spec); u = units_of(fn, spec); role = get_role(cid)
     hid = f"j{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
     if role == "m":
@@ -202,46 +271,95 @@ def go(cid):
         if not no: return merchant_entry(cid)
         pts = C.points_for(svc, u, True)
         if C.balance(no) < pts: return price_screen(cid)
-        PENDING.pop(cid, None); return _start(cid, p, ["m", no, pts, hid])
+        PENDING.pop(cid, None); _close_price(cid, p); return _start(cid, p, ["m", no, pts, hid])
     egp = C.student_price(svc, u); acct = f"s{cid}"
     if C.balance(acct) >= egp:
-        PENDING.pop(cid, None); return _start(cid, p, ["s", acct, egp, hid])
+        PENDING.pop(cid, None); _close_price(cid, p); return _start(cid, p, ["s", acct, egp, hid])
     P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
     rec = {"id": P, "cid": cid, "kind": "job", "fn": fn, "spec": spec, "label": p["label"], "egp": egp, "status": "await_shot", "ts": time.time()}
     if not store.put(f"pay/{P}.json", rec):
         alert("فشل حفظ طلب دفع، الطلب اتوقف.")
         return say(cid, "حصلت مشكلة مؤقتة عندي، جرّب تاني بعد شوية.")
-    PENDING.pop(cid, None)
+    PENDING.pop(cid, None); _close_price(cid, p)
     B.state[cid] = {"await": f"cm:shot:{P}"}
     say(cid, f"المبلغ المطلوب: {egp} جنيه\nحوّل على أي رقم من دول:\n{pay_numbers()}\n\nبعد التحويل ابعتلي صورة التحويل هنا (سكرين شوت). هنراجعها وأول ما تتأكد الشغل يبدأ.")
 
 
 # ------------------------------------------------------------------ payment screenshot -> owner review
+def _code(P):
+    """A short request code that cannot be mistaken for the chat id."""
+    return "#" + str(P).lstrip("p").split("-")[0][-6:]
+
+
 def _what(rec):
     return {"job": f"طلب: {rec.get('label', '')}", "merch": f"حساب تاجر جديد، باقة {rec.get('pack')} باسم {rec.get('name', '')}", "recharge": f"شحن رصيد حساب {rec.get('acct')} باقة {rec.get('pack')}"}.get(rec.get("kind"), "")
+RECENT_SHOT = {}      # cid -> (payment id, when the screenshot was accepted): a second image is answered, not re-processed
+
+
 def on_shot(msg, cid, P):
     rec = store.get(f"pay/{P}.json", None)
+    if isinstance(rec, dict) and rec.get("status") == "review":
+        B.state.pop(cid, None)
+        return say(cid, "الصورة وصلت قبل كده ✅ وبنراجعها، هبلغك أول ما تتفعل.")
     if not isinstance(rec, dict) or rec.get("status") != "await_shot":
         B.state.pop(cid, None); return say(cid, "الطلب ده خلص أو اتلغى. ابدأ من القائمة.")
     if not (msg.get("photo") or (msg.get("document") or {}).get("mime_type", "").startswith("image/")):
-        return say(cid, "ابعت صورة التحويل (سكرين شوت) من فضلك.")
+        return say(cid, "لسه مستني صورة التحويل (سكرين شوت) من فضلك. لو حوّلت خلاص، ابعت الصورة هنا على طول.")
     rec["status"] = "review"; rec["shot_msg"] = msg.get("message_id")
     if not store.put(f"pay/{P}.json", rec):
         alert("فشل حفظ حالة دفع، لسه مراجعتها مش مسجلة.")
         return say(cid, "مقدرتش أسجّل الصورة دلوقتي، ابعتها تاني بعد شوية.")
     B.state.pop(cid, None)
-    B.tg("copyMessage", chat_id=B.OWNER, from_chat_id=cid, message_id=msg["message_id"])
+    RECENT_SHOT[cid] = (P, time.time())
+    sent = False
+    try:   # the owner sees the transfer itself, forwarded, then the decision card
+        r = B.tg("copyMessage", chat_id=B.OWNER, from_chat_id=cid, message_id=msg["message_id"])
+        sent = bool((r or {}).get("ok", True))
+    except Exception: traceback.print_exc()
     what = _what(rec)
-    B.ask(B.OWNER, f"💳 صورة التحويل وصلت #{P[-9:]}\n{what}\nالمبلغ: {rec['egp']} جنيه\nمن شات: {cid}", [[("✅ موافقة", f"cmo:ok:{P}"), ("❌ رفض", f"cmo:no:{P}")]], push=False, nav=False)
-    say(cid, "وصلت الصورة ✅ بنراجعها وهنبلغك فورًا.")
+    head = "💳 صورة التحويل وصلت" if sent else "💳 صورة التحويل وصلت (مقدرتش أحوّلها هنا، شوفها في شات العميل)"
+    B.ask(B.OWNER, f"{head} {_code(P)}\n{what}\nالمبلغ: {rec['egp']} جنيه\nمن شات: {cid}", [[("✅ موافقة", f"cmo:ok:{P}"), ("❌ رفض", f"cmo:no:{P}")]], push=False, nav=False)
+    say(cid, _pol(cid, "payment_wait", "وصلت الصورة ✅ بنراجعها وهنبلغك فورًا.", must=r"(راجع|هنبلغ|هبلغ|هرد|هنرد)"))
 
 
 _PLOCKS = {}; _PL_GUARD = __import__("threading").Lock()
+def close_card(cid, mid, text):
+    """Take the buttons off a decision card and rewrite it with the outcome. mid is the card's message id, read from B.EDIT BEFORE the
+    action ran (any send in between clears B.EDIT). Never raises: a failed edit must not undo or repeat the action that was just done."""
+    try:
+        if not mid: return False
+        ok = False
+        try:
+            r = B.tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=B.kb([]))
+            ok = bool((r or {}).get("ok")) or "not modified" in str((r or {}).get("description", "")).lower()
+        except Exception: traceback.print_exc()
+        if not ok:   # the text edit failed: at least remove the buttons
+            try: B.tg("editMessageReplyMarkup", chat_id=cid, message_id=mid, reply_markup=B.kb([]))
+            except Exception: traceback.print_exc()
+        
+        if B.EDIT.get(cid) == mid: B.EDIT.pop(cid, None)
+        return True
+    except Exception:
+        traceback.print_exc(); return False
+
+
+def _pay_card_text(P, rec, result):
+    return f"💳 طلب دفع {_code(P)}\n{_what(rec)}\nالمبلغ: {rec.get('egp')} جنيه\nمن شات: {rec.get('cid')}\n\n{result}\n{B._cairo(time.time())}"
+
+
 def owner_decide(cq_cid, act, P):
-    """One decision per payment at a time: a double tap or two simultaneous taps are handled one after the other, and the second sees the first one's result."""
+    """One decision per payment at a time: a double tap or two simultaneous taps are handled one after the other, and the second sees the first one's result.
+    After the decision the card loses its buttons and shows the result and the time."""
     if cq_cid != B.OWNER: return
+    mid = B.EDIT.get(cq_cid)
     with _PL_GUARD: lk = _PLOCKS.setdefault(str(P), __import__("threading").Lock())
-    with lk: return _owner_decide(cq_cid, act, P)
+    with lk:
+        out = _owner_decide(cq_cid, act, P)
+        rec = store.get(f"pay/{P}.json", None)
+        if isinstance(rec, dict):
+            res = {"approved": "✅ اتوافق عليه", "rejected": "❌ اترفض", "needs_name": "⚠️ اتقبل، مستني اسم حساب جديد من التاجر"}.get(rec.get("status"))
+            if res: close_card(cq_cid, mid, _pay_card_text(P, rec, res))
+        return out
 def _owner_decide(cq_cid, act, P):
     rec = store.get(f"pay/{P}.json", None)
     if not isinstance(rec, dict): return say(B.OWNER, "الدفع ده مش لاقيه.")
@@ -260,7 +378,7 @@ def _owner_decide(cq_cid, act, P):
             say(cid, "✅ التحويل اتأكد. بدأت شغلك.")
             _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", f"s{cid}", rec["egp"], f"j{P}"]); promo_paid(cid)
         elif kind == "merch":
-            try: no, pin = C.create_account(rec.get("name") or "", tg_id=cid)
+            try: no, pin = C.create_account(rec.get("name") or "", tg_id=cid, phone=rec.get("phone"), pin_rec=rec.get("pin"))
             except C.Refused as ex:
                 if not ex.why.startswith("name_"): raise
                 rec["status"] = "needs_name"; store.put(f"pay/{P}.json", rec)
@@ -269,7 +387,7 @@ def _owner_decide(cq_cid, act, P):
                 return say(B.OWNER, "الاسم اتاخد قبل التفعيل، طلبت من التاجر اسم تاني.")
             C.topup(no, rec["pack"], P, note="activated")
             rec["status"] = "approved"; rec["acct"] = no; store.put(f"pay/{P}.json", rec); SESS[cid] = no; set_role(cid, "m")
-            say(cid, f"✅ تم تفعيل حسابك كتاجر.\nاسم الحساب: {rec.get('name')}\nالرقم السري: {pin}\nاحفظهم دلوقتي، الرقم السري مش هيتعرض تاني. رصيدك: {C.balance(no)} نقطة.")
+            say(cid, f"✅ تم تفعيل حسابك كتاجر.\nاسم الحساب: {rec.get('name')}\nادخل بالرقم السري اللي اخترته انت. رصيدك: {C.balance(no)} نقطة.")
             B.menu(cid); promo_paid(cid)
         elif kind == "recharge":
             C.topup(rec["acct"], rec["pack"], P)
@@ -277,7 +395,7 @@ def _owner_decide(cq_cid, act, P):
             say(cid, f"✅ تم الشحن. رصيدك دلوقتي: {C.balance(rec['acct'])} نقطة."); promo_paid(cid)
         say(B.OWNER, "اتوافق عليه ✅")
     except Exception as ex:
-        traceback.print_exc(); alert(f"فشل تنفيذ موافقة الدفع #{P[-9:]} ({type(ex).__name__}). مفيش خصم ولا شغل بدأ، جرّب الموافقة تاني بعد شوية.")
+        traceback.print_exc(); alert(f"فشل تنفيذ موافقة الدفع {_code(P)} ({type(ex).__name__}). مفيش خصم ولا شغل بدأ، جرّب الموافقة تاني بعد شوية.")
 
 
 # ------------------------------------------------------------------ merchant login / request / balance
@@ -289,11 +407,11 @@ def _del(msg):
 def on_login_no(cid, text):
     name = (text or "").strip()[:40]
     if not C.norm_name(name): return say(cid, "اكتب اسم الحساب (حروف وأرقام).")
-    B.state[cid] = {"await": f"cm:pin:{name}"}; say(cid, "اكتب الرقم السري (8 أرقام). هامسح رسالتك بعدها.")
+    B.state[cid] = {"await": f"cm:pin:{name}"}; say(cid, "اكتب الرقم السري (8 حروف أو أرقام إنجليزي). هامسح رسالتك بعدها.")
 
 
 def on_login_pin(msg, cid, no):
-    pin = re.sub(r"\D", "", msg.get("text") or ""); _del(msg); B.state.pop(cid, None)
+    pin = (msg.get("text") or "").strip()[:40]; _del(msg); B.state.pop(cid, None)   # the PIN is letters or digits: never strip it down to digits
     r = C.login(no, pin, cid)
     if r[0] == "ok":
         SESS[cid] = r[1]; set_role(cid, "m")
@@ -319,7 +437,167 @@ def on_login_pin(msg, cid, no):
 def name_error(why):
     return {"length": "الاسم لازم يكون من 3 لـ 24 حرف. اكتب اسم تاني.", "chars": "الاسم حروف وأرقام ومسافة بس (من غير رموز). اكتب اسم تاني.",
             "letters": "الاسم لازم يكون فيه حروف مش أرقام بس. اكتب اسم تاني.",
-            "taken": "الاسم ده أو اسم شبهه جدًا مستخدم. اختار اسم تاني مختلف."}.get(why, "اكتب اسم تاني.")
+            "taken": "الاسم ده أو اسم شبهه جدًا مستخدم. اختار اسم تاني مختلف، أو ادخل بحسابك لو عندك حساب."}.get(why, "اكتب اسم تاني.")
+
+
+PINPEND = {}        # cid -> {"salt", "h", "P"}: the first PIN entry, hashed at once (the plain PIN is never kept)
+def pin_error_text(why):
+    """One short line per problem, in his dialect. Arabic input is explained, never silently converted."""
+    return {"length": "الرقم السري لازم 8 خانات بالظبط. اكتبه تاني.",
+            "ar_digits": "الأرقام العربي مش هتشتغل هنا. حوّل الكيبورد للإنجليزي واكتب 8 حروف أو أرقام إنجليزي.",
+            "ar_letters": "الحروف العربي مش هتشتغل هنا. حوّل الكيبورد للإنجليزي واكتب 8 حروف أو أرقام إنجليزي.",
+            "space": "من غير مسافات. 8 حروف أو أرقام إنجليزي بس.",
+            "symbol": "من غير رموز أو إيموجي. 8 حروف أو أرقام إنجليزي بس.",
+            "weak": "الرقم ده سهل جدًا على التخمين. اختار حاجة أصعب شوية.",
+            "pin_mismatch": "الرقمين مش متطابقين. نبدأ من الأول: اكتب الرقم السري اللي عايزه.",
+            "pin_taken": "الاسم ده أو اسم شبهه جدًا مستخدم. اختار اسم تاني مختلف، أو ادخل بحسابك لو عندك حساب.",
+            }.get(why, "الرقم السري مش مقبول. اكتب 8 حروف أو أرقام إنجليزي.")
+
+
+def _contact_kb():
+    return json.dumps({"keyboard": [[{"text": "📱 مشاركة رقمي", "request_contact": True}]], "resize_keyboard": True, "one_time_keyboard": True}, ensure_ascii=False)
+
+
+def ask_phone(cid, P):
+    """Registration step 2: his own verified Telegram contact, which carries his phone number."""
+    B.state[cid] = {"await": f"cm:phone:{P}"}
+    return B.tg("sendMessage", chat_id=cid, reply_markup=_contact_kb(),
+                text="هنحتاج رقمك عشان تقدر تسترجع الرقم السري لو نسيته. اضغط الزرار اللي تحت وابعت رقمك (رقمك انت بس، من نفس الحساب).")
+
+
+def ask_pin(cid, P, first=True):
+    """Registration step 3 and 4: the PIN he chooses himself, typed twice."""
+    B.state[cid] = {"await": f"cm:pin1:{P}" if first else f"cm:pin2:{P}"}
+    if first:
+        return say(cid, "اختار رقم سري للحساب: 8 خانات بالظبط، حروف أو أرقام إنجليزي بس (A-Z 0-9). اكتبه هنا، ومش هيظهر تاني.")
+    return say(cid, "اكتب نفس الرقم السري تاني للتأكيد.")
+
+
+def on_phone(msg, cid, P):
+    ct = msg.get("contact") or {}
+    rec = store.get(f"pay/{P}.json", None)
+    if not isinstance(rec, dict):
+        B.state.pop(cid, None); return say(cid, "الطلب ده مش لاقيه. ابدأ من الأول.")
+    if ct.get("user_id") != cid:
+        return say(cid, "ابعت رقمك انت نفسه من الزرار، مش رقم حد تاني.")
+    ph = ct.get("phone_number") or ""
+    if not C.valid_phone(ph):
+        return say(cid, "الرقم اللي في حسابك تيليجرام مش رقم موبايل مصري صحيح. عدّله في تيليجرام وابعتلي تاني.")
+    if C.phone_taken(ph):
+        alert(f"محاولة تسجيل برقم موبايل مستخدم قبل كده (شات {cid}).")
+        return say(cid, "الرقم ده متسجل على حساب تاني. لو ده رقمك ومحتاج مساعدة كلم الإدارة.")
+    rec["phone"] = C.norm_phone(ph); store.put(f"pay/{P}.json", rec)
+    _del(msg)                      # the contact message carries his number: remove it after reading
+    return ask_pin(cid, P)
+
+
+def on_pin1(msg, cid, P, text):
+    rec = store.get(f"pay/{P}.json", None)
+    if not isinstance(rec, dict):
+        B.state.pop(cid, None); return say(cid, "الطلب ده مش لاقيه. ابدأ من الأول.")
+    e = C.pin_error(text or "")
+    _del(msg)                      # never leave the PIN in the chat
+    if e:
+        say(cid, pin_error_text(e)); return ask_pin(cid, P)
+    salt = secrets.token_hex(16)
+    PINPEND[cid] = {"salt": salt, "h": C._hash(text, salt), "P": P}
+    return ask_pin(cid, P, first=False)
+
+
+def on_pin2(msg, cid, P, text):
+    pv = PINPEND.pop(cid, None)
+    _del(msg)
+    if not pv or pv.get("P") != P:
+        say(cid, "نبدأ من الأول."); return ask_pin(cid, P)
+    if C._hash(text or "", pv["salt"]) != pv["h"]:
+        say(cid, pin_error_text("pin_mismatch")); return ask_pin(cid, P)
+    rec = store.get(f"pay/{P}.json", None)
+    if not isinstance(rec, dict):
+        B.state.pop(cid, None); return say(cid, "الطلب ده مش لاقيه. ابدأ من الأول.")
+    rec["pin"] = {"salt": pv["salt"], "h": pv["h"]}; rec["status"] = "await_shot"
+    store.put(f"pay/{P}.json", rec)
+    say(cid, "تمام، الرقم السري اتسجل ✅")
+    return ask_shot(cid, rec)
+
+
+def forgot_start(cid):
+    B.state[cid] = {"await": "cm:fgno"}
+    return say(cid, "اكتب اسم حسابك أو رقم الموبايل اللي سجلته، ولو الرقم موثّق على الحساب هبعتلك كود هنا في الشات.")
+
+
+def forgot_issue(cid, text):
+    a = C.resolve((text or "").strip()[:40])
+    if not a:
+        return say(cid, "مفيش حساب بالبيانات دي. راجع الاسم أو الرقم وجرب تاني.")
+    no = a["no"]
+    code, st = C.issue_reset_code(no)
+    if st == "no_phone":
+        alert(f"طلب استرجاع لحساب {no} من غير رقم موثّق (شات {cid}).")
+        return say(cid, "الحساب ده مش متسجل عليه رقم موبايل موثّق. كلم الإدارة عشان نساعدك.")
+    if st == "rate":
+        return say(cid, "طلبت أكواد كتير في وقت قصير. استنى شوية وجرب تاني.")
+    if st != "ok":
+        return say(cid, "حصلت مشكلة مؤقتة. جرب تاني بعد شوية.")
+    chat = a.get("tg") or cid
+    r = {}
+    try:
+        r = B.tg("sendMessage", chat_id=chat, text=f"كود استرجاع الرقم السري: {code}\nصالح 5 دقايق ولمرة واحدة. لو مش انت اللي طلبته، متعملش حاجة.")
+    except Exception:
+        traceback.print_exc(); r = {}
+    if not bool((r or {}).get("ok")):
+        C.cancel_reset_code(no)    # the code never reached him: it must not stay live or count
+        alert(f"فشل إرسال كود استرجاع للحساب {no}: {str((r or {}).get('description'))[:120]}")
+        return say(cid, "مقدرتش أبعت الكود دلوقتي. جرب تاني بعد شوية، أو كلم الإدارة.")
+    B.state[cid] = {"await": f"cm:fgcode:{no}"}
+    return say(cid, "بعتلك كود على الشات المسجل للحساب. اكتبه هنا (صالح 5 دقايق):")
+
+
+def on_fgcode(cid, no, text):
+    st = C.verify_reset_code(no, (text or "").strip())
+    if st == "ok":
+        B.state[cid] = {"await": f"cm:npin1:{no}"}
+        return say(cid, "تمام ✅ اختار رقم سري جديد: 8 خانات، حروف أو أرقام إنجليزي بس.")
+    return say(cid, {"bad": "الكود مش صح. جرب تاني.", "expired": "الكود انتهت مدته (5 دقايق). اطلب كود جديد.",
+                     "used": "الكود ده استخدم قبل كده. اطلب كود جديد.", "attempts": "عدد المحاولات خلص. اطلب كود جديد.",
+                     "none": "مفيش كود شغال للحساب ده. اطلب كود جديد."}.get(st, "حصلت مشكلة، جرب تاني."))
+
+
+def on_npin1(msg, cid, no, text):
+    e = C.pin_error(text or "")
+    _del(msg)
+    if e:
+        say(cid, pin_error_text(e)); B.state[cid] = {"await": f"cm:npin1:{no}"}; return
+    salt = secrets.token_hex(16)
+    PINPEND[cid] = {"salt": salt, "h": C._hash(text, salt), "P": "reset:" + str(no)}
+    B.state[cid] = {"await": f"cm:npin2:{no}"}
+    return say(cid, "اكتب نفس الرقم السري تاني للتأكيد.")
+
+
+def on_npin2(msg, cid, no, text):
+    pv = PINPEND.pop(cid, None)
+    _del(msg)
+    if not pv or pv.get("P") != "reset:" + str(no):
+        B.state[cid] = {"await": f"cm:npin1:{no}"}; return say(cid, "نبدأ من الأول: اكتب الرقم السري الجديد.")
+    if C._hash(text or "", pv["salt"]) != pv["h"]:
+        say(cid, pin_error_text("pin_mismatch")); B.state[cid] = {"await": f"cm:npin1:{no}"}; return
+    try:
+        C.set_pin(no, text, text)
+    except Exception:
+        traceback.print_exc(); B.state.pop(cid, None)
+        return say(cid, "حصلت مشكلة مؤقتة. جرب تاني بعد شوية.")
+    B.state.pop(cid, None)
+    alert(f"الحساب {no} غيّر رقمه السري بكود استرجاع (شات {cid}).")
+    say(cid, "تم ✅ الرقم السري اتغير. ادخل بيه من «دخول بحسابي».")
+    return merchant_entry(cid)
+
+
+def name_error_screen(cid, why):
+    """A refused name: say why in one line, and give him both ways out (another name, or his existing account)."""
+    msg = name_error(why)
+    try:
+        return B.ask(cid, msg, [[("🔑 دخول بحسابي", "cm:login")]])
+    except Exception:
+        return say(cid, msg)
 
 
 def resume_pending(cid):
@@ -338,10 +616,8 @@ def ask_shot(cid, rec):
     if not store.put(f"pay/{P}.json", rec):
         alert("فشل حفظ طلب دفع."); return say(cid, "حصلت مشكلة مؤقتة، جرّب تاني بعد شوية.")
     B.state[cid] = {"await": f"cm:shot:{P}"}
-    say(cid, f"المبلغ: {rec['egp']} جنيه\nحوّل على:\n{pay_numbers()}\n\nوابعت صورة التحويل هنا.")
-    try:   # instant heads-up to the owner with the decision buttons (the screenshot follows as a second message when it arrives)
-        B.ask(B.OWNER, f"🔔 طلب دفع جديد #{P[-9:]} (لسه منتظر صورة التحويل)\n{_what(rec)}\nالمبلغ: {rec['egp']} جنيه\nمن شات: {cid}", [[("✅ موافقة", f"cmo:ok:{P}"), ("❌ رفض", f"cmo:no:{P}")]], push=False, nav=False)
-    except Exception: traceback.print_exc()
+    say(cid, f"المبلغ: {rec['egp']} جنيه\nحوّل على:\n{pay_numbers()}\n\nوابعت صورة التحويل هنا، والطلب محفوظ لحد ما تبعت الصورة.")
+    # The owner is notified exactly once: when the screenshot actually arrives (on_shot). No heads-up before that.
 
 
 def show_balance(cid):
@@ -350,22 +626,22 @@ def show_balance(cid):
     ents = C.entries(no); c = C.compute(ents)
     lines = [f"رصيدك المتاح: {c['available']} نقطة", f"محجوز لطلبات شغالة: {c['held']} نقطة"]
     exps = [b for b in c["buckets"] if b.get("exp") and b["rem"] > 0]
-    if exps: lines.append("ينتهي: " + time.strftime("%Y-%m-%d", time.localtime(min(b["exp"] for b in exps))))
+    if exps: lines.append("ينتهي: " + B._cairo(min(b["exp"] for b in exps)))
     lines.append("\nآخر العمليات:")
     kinds = {"topup": "شحن", "hold": "حجز", "settle": "تأكيد خصم", "release": "إلغاء حجز", "refund": "استرجاع", "adjust": "تعديل", "expiry": "انتهاء", "charge": "خصم"}
     for e in ents[-10:][::-1]:
-        lines.append(f"• {kinds.get(e['type'], e['type'])} {e.get('amt', 0) or ''} — {time.strftime('%m-%d %H:%M', time.localtime(e['ts']))}")
+        lines.append(f"• {kinds.get(e['type'], e['type'])} {e.get('amt', 0) or ''} — {B._cairo(e['ts'])}")
     B.ask(cid, "\n".join(lines), [[("📄 كشف حساب", "cm:stmt"), ("➕ شحن رصيد", "cm:recharge")], [("🚪 تسجيل خروج", "cm:logout")]])
 
 
-def _egy(ts): return B._ar(time.strftime("%d-%m %H:%M", time.gmtime(ts + 7200)))
+def _egy(ts): return B._cairo(ts)
 def statement_text(acct, who=""):
     ents = C.entries(acct); c = C.compute(ents)
     byid = {e["id"]: e for e in ents}
     L = [f"📄 كشف حساب {who}".strip(), "", f"الرصيد المتاح: {B._ar(c['available'])} نقطة"]
     if c["held"]: L.append(f"محجوز لطلبات شغالة: {B._ar(c['held'])} نقطة")
     exps = [b for b in c["buckets"] if b.get("exp") and b["rem"] > 0]
-    if exps: L.append("ينتهي في: " + B._ar(time.strftime("%Y-%m-%d", time.gmtime(min(b["exp"] for b in exps) + 7200))))
+    if exps: L.append("ينتهي في: " + B._cairo(min(b["exp"] for b in exps)))
     resolved = {e.get("hold") for e in ents if e["type"] in ("settle", "release")}
     lines = []; tot_in = tot_out = 0
     for e in ents:
@@ -421,6 +697,21 @@ def prices(cid):
     if not active_for(cid): return B.ask(cid, "الخدمات كلها مجانية دلوقتي، مفيش أسعار.", [])
     if get_role(cid) is None: return first_screen(cid)
     B.ask(cid, prices_text(cid), [])
+def how_billing_text():
+    L = ["💡 الحساب بيمشي إزاي؟", "",
+         "🎓 خدمات الطلاب",
+         "• كل طلب ليه سعره، وبيظهرلك قبل ما يبدأ.",
+         "• مفيش حاجة بتتخصم غير لما توافق على السعر.",
+         "• لو الطلب ماخلصش أو حصلت مشكلة، مفيش خصم، والجزء اللي ماتسلمش مش بتدفع فيه.",
+         "• الطلب الكبير اللي فيه كذا ملف أو بحث بيتحاسب على الجزء اللي اتسلم بس.",
+         "", "🏪 خدمات التجار",
+         "• التاجر بيدخل بحسابه وبيشحن رصيد، والطلبات بتتخصم من الرصيد بسعر أقل من سعر الطلاب.",
+         "• فيه باقة ليها مدة وباقة من غير مدة، وبتختار اللي يناسبك.",
+         "• نفس القاعدة: السعر بيظهر قبل ما تبدأ، ولو الطلب ماكملش الرصيد بيرجع.",
+         "", "ولو ماحبيتش تكمل في أي لحظة، ارجع للقائمة."]
+    return "\n".join((B._RLM + l) if l else "" for l in L)
+def how_billing(cid):
+    B.ask(cid, how_billing_text(), [[("🎓 خدمات الطلاب", "cm:role:s")], [("🏪 خدمات التجار (خصم 40%)", "cm:role:m")]])
 def home(cid):
     role = get_role(cid)
     if role is None: return first_screen(cid)
@@ -437,23 +728,26 @@ def on_cb(cid, v):
     if k == "role":
         set_role(cid, rest); return (merchant_entry(cid) if rest == "m" and not acct_of(cid) else resume_pending(cid))
     if k == "home": return home(cid)
-    if k == "switch": store.put(f"roles/{cid}.json", {"role": None}); return first_screen(cid)
-    if k == "go": return go(cid)
-    if k == "no": PENDING.pop(cid, None); return B.menu(cid)
-    if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب اسم الحساب.")
+    if k == "how": return how_billing(cid)
+    if k == "switch": store.put(f"roles/{cid}.json", {"role": None}); _ROLES[cid] = None; return first_screen(cid)
+    if k == "go": _CARD[cid] = B.EDIT.get(cid); return go(cid)
+    if k == "no": PENDING.pop(cid, None); return B.menu(cid)   # the menu replaces the price card in place, so no buttons are left behind
+    if k == "forgot": return forgot_start(cid)
+    if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب اسم حسابك أو رقم الموبايل اللي سجلته.")
     if k == "logout":
         try: C.unlink_tg(cid)
         except Exception:
             traceback.print_exc(); alert("فشل تسجيل خروج تاجر (خطأ تخزين)."); return say(cid, "مقدرتش أسجّل الخروج دلوقتي، جرّب تاني بعد شوية.")
         SESS.pop(cid, None); PENDING.pop(cid, None); B.state.pop(cid, None)
-        store.put(f"roles/{cid}.json", {"role": None}); say(cid, "تم تسجيل الخروج."); return first_screen(cid)
+        store.put(f"roles/{cid}.json", {"role": None}); _ROLES[cid] = None; say(cid, _pol(cid, "bye", "تم تسجيل الخروج.", must=r"(خروج|خرج)")); return first_screen(cid)
     if k == "bal": return show_balance(cid)
     if k == "stmt": return statement(cid)
     if k == "prices": return prices(cid)
     if k == "invite": return invite(cid)
     if k == "code":
         if get_role(cid) is None: return first_screen(cid)
-        B.state[cid] = {"await": "cm:code"}; return say(cid, "اكتب الكود (حروف إنجليزي وأرقام).")
+        B.state[cid] = {"await": "cm:code"}
+        return B.ask(cid, "🎟 عندك كود؟\nلو واحد صاحبك بعتلك كود دعوة، أو معاك كود خصم أو هدية من الإدارة، اكتبه هنا (حروف إنجليزي وأرقام) وهيتضاف على حسابك.\nمعندكش كود؟ اضغط رجوع.", [])
     if k == "req": return packs_screen(cid, "rq")
     if k == "rq":
         B.state[cid] = {"await": f"cm:name:{rest}"}; return say(cid, "اختار اسم لحسابك (حروف وأرقام، عربي أو إنجليزي، من 3 لـ 24 حرف). هتدخل بيه كل مرة.")
@@ -467,9 +761,242 @@ def on_cb(cid, v):
         return ask_shot(cid, {"id": P, "cid": cid, "kind": "recharge", "acct": no, "pack": rest, "egp": C.cfg()["packs"][rest]["egp"], "status": "await_shot", "ts": time.time()})
 
 
+# ------------------------------------------------------------------ owner: give points + per-account points stats
+GIVE_PAGE = 8
+_GIVE = {}          # owner chat -> {key, amt, token, done}: one grant waiting for the owner's confirmation
+
+
+def _all_accounts():
+    """Every account the owner can act on: merchant accounts first, then student wallets (chats that are not merchants).
+    Each row carries its ledger key, its role label and the chat that should hear about it."""
+    out = []; merch_tg = set()
+    try:
+        for a in C.reconcile():
+            no = a.get("no")
+            if not no: continue
+            rec = C.get_account(no) or {}
+            tg = rec.get("tg")
+            if tg:
+                try: merch_tg.add(int(tg))
+                except Exception: pass
+            out.append({"key": str(no), "no": str(no), "role": "m", "name": a.get("name") or "", "tg": tg, "status": a.get("status") or "active", "reg": rec.get("created")})
+    except Exception:
+        traceback.print_exc()
+    try:
+        users = store.get("users.json") or {}
+        for cid_s, u in (users or {}).items():
+            try: cid_i = int(cid_s)
+            except Exception: continue
+            if cid_i == B.OWNER or cid_i in merch_tg: continue
+            try:
+                if C.account_of_tg(cid_i): continue
+            except Exception: pass
+            u = u or {}
+            out.append({"key": f"s{cid_i}", "no": None, "role": "s", "name": u.get("name") or "",
+                        "tg": cid_i, "username": u.get("username") or "", "status": "active", "reg": u.get("ts")})
+    except Exception:
+        traceback.print_exc()
+    out.sort(key=lambda x: (x["role"] != "m", str(x.get("no") or ""), str(x.get("name") or "")))
+    return out
+
+
+def _acct_label(a):
+    if a["role"] == "m":
+        return f"🏪 تاجر · {a['name'] or 'بدون اسم'} (#{a['no']})"
+    nm = a["name"] or "بدون اسم"
+    return f"🎓 طالب · {nm}"
+
+
+def _find_acct(key):
+    for a in _all_accounts():
+        if a["key"] == str(key): return a
+    return None
+
+
+def owner_give(cid, page=0):
+    """Owner panel: pick the account that should get points. Paged, each row labelled merchant or student."""
+    if cid != B.OWNER: return B.menu(cid)
+    try: rows = _all_accounts()
+    except Exception:
+        traceback.print_exc(); return say(cid, "مقدرتش أجيب قائمة الحسابات دلوقتي، جرّب تاني.")
+    if not rows: return say(cid, "مفيش حسابات لسه.")
+    per = GIVE_PAGE; pages = max(1, (len(rows) + per - 1) // per); page = max(0, min(int(page or 0), pages - 1))
+    chunk = rows[page * per:(page + 1) * per]
+    kb = [[(_acct_label(a), f"cmo:gv:{a['key']}")] for a in chunk]
+    nav = []
+    if page > 0: nav.append(("⬅️ السابق", f"cmo:givep:{page - 1}"))
+    if page < pages - 1: nav.append(("التالي ➡️", f"cmo:givep:{page + 1}"))
+    if nav: kb.append(nav)
+    kb.append([("↩️ رجوع", "st:home")])
+    head = f"🎁 إضافة نقاط لحساب\nاختار الحساب (تاجر أو طالب) — صفحة {B._ar(page + 1)} من {B._ar(pages)}"
+    return B.ask(cid, head, kb, push=False)
+
+
+def owner_give_ask(cid, key):
+    """Ask for the amount, one question only."""
+    if cid != B.OWNER: return B.menu(cid)
+    a = _find_acct(key)
+    if not a: return say(cid, "الحساب ده مش موجود دلوقتي، اختار من القائمة تاني.")
+    B.state[cid] = {"await": "cm:giveamt:" + str(key)}
+    return B.ask(cid, f"{_acct_label(a)}\n\nهتضيف كام نقطة؟ اكتب الرقم بس (من ١ لـ ١٠٠٠٠٠).", [[("↩️ إلغاء", "cmo:give")]], push=False)
+
+
+def _parse_amount(text):
+    """A points amount from what the owner typed: Arabic-Indic digits, spaces and commas allowed; anything else is refused."""
+    t = (text or "").strip().translate(C._DIG)
+    t = t.replace(",", "").replace("٬", "").replace(" ", "").replace("\u200f", "")
+    for w in ("نقطة", "نقطه", "نقاط", "points", "point", "pts"):
+        t = t.replace(w, "")
+    if not t.isdigit(): return None
+    n = int(t)
+    if n <= 0 or n > C.GRANT_MAX: return None
+    return n
+
+
+def on_give_amount(cid, key, text):
+    """The amount he typed: validate, then show the confirmation. A bad number never silently continues."""
+    if cid != B.OWNER: return B.menu(cid)
+    if (text or "").strip() in ("الغاء", "إلغاء", "cancel", "رجوع"):
+        B.state.pop(cid, None); return owner_give(cid, 0)
+    amt = _parse_amount(text)
+    if amt is None:
+        B.state[cid] = {"await": "cm:giveamt:" + str(key)}
+        return B.ask(cid, "الرقم مش مقبول. اكتب عدد صحيح من ١ لـ ١٠٠٠٠٠ نقطة، رقم بس.", [[("↩️ إلغاء", "cmo:give")]], push=False)
+    B.state.pop(cid, None)
+    a = _find_acct(key)
+    if not a: return say(cid, "الحساب ده مش موجود دلوقتي، اختار من القائمة تاني.")
+    tok = secrets.token_hex(4)
+    _GIVE[cid] = {"key": str(key), "amt": amt, "token": tok, "done": False}
+    return B.ask(cid, f"هتضيف {B._ar(amt)} نقطة لـ {_acct_label(a)}.\n\nمتأكد؟",
+                  [[("✅ أيوه، ضيف", f"cmo:gy:{tok}"), ("❌ إلغاء", "cmo:give")]], push=False)
+
+
+def owner_give_apply(cid, tok):
+    if cid != B.OWNER: return B.menu(cid)
+    _CARD[cid] = B.EDIT.get(cid)
+    try: return _give_apply(cid, tok)
+    finally: _CARD.pop(cid, None)
+
+
+def _close_give(cid, g, res):
+    """Confirmation card: buttons off, result and time on. Runs before the result message so that message stays the last one."""
+    try:
+        a = _find_acct(g.get("key")) if g else None
+        who = _acct_label(a) if a else "الحساب"
+        close_card(cid, _CARD.get(cid), f"{who}\nالنقاط: {B._ar(g.get('amt', 0)) if g else ''}\n\n{res}\n{B._cairo(time.time())}")
+    except Exception: traceback.print_exc()
+
+
+def _give_apply(cid, tok):
+    """Apply the confirmed grant exactly once: ledger entry marked as an owner grant, then the account is told and the owner sees the new balance."""
+    if cid != B.OWNER: return B.menu(cid)
+    g = _GIVE.get(cid) or {}
+    if not g or g.get("token") != tok or g.get("done"):
+        _GIVE.pop(cid, None); _close_give(cid, g, "⚠️ الطلب ده اتنفذ خلاص أو انتهى")
+        return say(cid, "الطلب ده اتنفذ خلاص أو انتهى، ابدأ من الأول لو لسه عايز تضيف.")
+    g["done"] = True
+    key, amt = g["key"], g["amt"]
+    a = _find_acct(key)
+    try:
+        C.grant(key, amt, ref=f"own-{tok}", note="owner grant")
+    except C.Refused as ex:
+        _GIVE.pop(cid, None); _close_give(cid, g, "❌ ماتمتش الإضافة"); return say(cid, "مرفوض: الرقم مش مناسب." if str(ex) == "amount" else f"مرفوض: {ex}")
+    except Exception:
+        traceback.print_exc(); _GIVE.pop(cid, None); _close_give(cid, g, "❌ ماتمتش الإضافة")
+        return say(cid, "حصلت مشكلة وأنا بضيف النقاط، مفيش حاجة اتسجلت. جرّب تاني.")
+    try: s = C.summary(key)
+    except Exception:
+        traceback.print_exc(); s = {"total": 0, "available": 0, "held": 0, "spent": 0}
+    who = _acct_label(a) if a else str(key)
+    told = ""
+    tgt = (a or {}).get("tg")
+    if tgt:
+        try:
+            say(int(tgt), f"🎁 تمت إضافة {B._ar(amt)} نقطة لحسابك.\nرصيدك الحالي: {B._ar(s['available'])} نقطة.\n{B._cairo(time.time())}")
+        except Exception:
+            traceback.print_exc(); told = "\n⚠️ النقاط اتضافت، بس مقدرتش أبعت رسالة للحساب."
+    elif a and a["role"] == "m":
+        told = "\n⚠️ الحساب مش مربوط بحساب تليجرام، فمفيش رسالة اتبعتت له."
+    _GIVE.pop(cid, None); _close_give(cid, g, "✅ تمت الإضافة")
+    return say(cid, f"تم ✅\n{who}\nالنقاط المضافة: {B._ar(amt)}\nالرصيد الحالي: {B._ar(s['total'])} نقطة (متاح {B._ar(s['available'])})" + told)
+
+
+def owner_pstats(cid, page=0):
+    """Owner stats: per account — role, current balance, points remaining, points consumed. Paged."""
+    if cid != B.OWNER: return B.menu(cid)
+    try: rows = _all_accounts()
+    except Exception:
+        traceback.print_exc(); return say(cid, "مقدرتش أجيب الحسابات دلوقتي، جرّب تاني.")
+    if not rows: return say(cid, "مفيش حسابات لسه.")
+    per = GIVE_PAGE; pages = max(1, (len(rows) + per - 1) // per); page = max(0, min(int(page or 0), pages - 1))
+    chunk = rows[page * per:(page + 1) * per]
+    L = [f"📊 نقاط الحسابات — صفحة {B._ar(page + 1)} من {B._ar(pages)}", ""]
+    tot_bal = tot_rem = tot_sp = 0
+    for a in chunk:
+        try: s = C.summary(a["key"])
+        except Exception:
+            traceback.print_exc(); s = {"total": 0, "available": 0, "held": 0, "spent": 0, "last": None}
+        tot_bal += s["total"]; tot_rem += s["available"]; tot_sp += s["spent"]
+        last = f" · آخر حركة {B._cairo(s['last'])}" if s.get("last") else ""
+        L.append(f"{_acct_label(a)}\nالرصيد {B._ar(s['total'])} · متبقي {B._ar(s['available'])} · استهلك {B._ar(s['spent'])}" + last)
+    L += ["", f"إجمالي الصفحة: رصيد {B._ar(tot_bal)} · متبقي {B._ar(tot_rem)} · استهلك {B._ar(tot_sp)}"]
+    nav = []
+    if page > 0: nav.append(("⬅️ السابق", f"cmo:psp:{page - 1}"))
+    if page < pages - 1: nav.append(("التالي ➡️", f"cmo:psp:{page + 1}"))
+    kb = ([nav] if nav else []) + [[("🔄 تحديث", f"cmo:psp:{page}")], [("↩️ رجوع", "st:home")]]
+    return B.ask(cid, "\n".join(L), kb, push=False)
+
+
+def _cust_stats(key):
+    """Per account facts from the ledger only: top-ups (count, EGP), jobs done (settled holds), grants. Pure reads."""
+    ents = C.entries(key); tops = [e for e in ents if e.get("type") == "topup"]
+    return {"topups": len(tops), "egp": sum((e.get("egp") or 0) for e in tops if isinstance(e.get("egp"), (int, float))),
+            "jobs": sum(1 for e in ents if e.get("type") == "settle")}
+
+
+CUST_PAGE = 5
+def owner_customers(cid, page=0):
+    """Owner-only customers list (merchants and students): role, name/handle, registration date, top-ups, jobs done, balance, consumed.
+    Personal data (name, @handle) is read from the private store, shown only here to the owner, and never printed to logs."""
+    if cid != B.OWNER: return B.menu(cid)
+    try: rows = _all_accounts()
+    except Exception:
+        traceback.print_exc(); return say(cid, "مقدرتش أجيب قائمة العملاء دلوقتي، جرّب تاني.")
+    if not rows: return say(cid, "مفيش عملاء لسه.")
+    data = []
+    for a in rows:
+        try: s = C.summary(a["key"]); x = _cust_stats(a["key"])
+        except Exception:
+            traceback.print_exc(); s = {"total": 0, "available": 0, "spent": 0}; x = {"topups": 0, "egp": 0, "jobs": 0}
+        data.append((a, s, x))
+    used = sum(1 for _a, _s, x in data if x["jobs"] > 0); topped = sum(1 for _a, _s, x in data if x["topups"] > 0)
+    per = CUST_PAGE; pages = max(1, (len(data) + per - 1) // per); page = max(0, min(int(page or 0), pages - 1))
+    L = [f"👥 العملاء — صفحة {B._ar(page + 1)} من {B._ar(pages)}",
+         f"الإجمالي {B._ar(len(data))} · استخدموا الخدمات {B._ar(used)} · شحنوا {B._ar(topped)}",
+         "(البيانات دي ليك أنت بس)", ""]
+    for a, s, x in data[page * per:(page + 1) * per]:
+        who = a["name"] or "بدون اسم"
+        if a["role"] == "m": head = f"🏪 تاجر · {who} (#{a['no']})"
+        else: head = f"🎓 طالب · {who}" + (f" @{a['username']}" if a.get("username") else "")
+        reg = f"تسجيل {B._cairo(a['reg'])}" if a.get("reg") else "تسجيل: غير معروف"
+        L.append(f"{head}\n{reg}\nشحن {B._ar(x['topups'])} مرة ({B._ar(int(x['egp']))} جنيه) · شغل منفذ {B._ar(x['jobs'])}\nالرصيد {B._ar(s['total'])} · استهلك {B._ar(s['spent'])}\n")
+    nav = []
+    if page > 0: nav.append(("⬅️ السابق", f"cmo:cu:{page - 1}"))
+    if page < pages - 1: nav.append(("التالي ➡️", f"cmo:cu:{page + 1}"))
+    kb = ([nav] if nav else []) + [[("🔄 تحديث", f"cmo:cu:{page}")], [("↩️ رجوع", "st:home")]]
+    return B.ask(cid, "\n".join(L).rstrip(), kb, push=False)
+
+
 def on_owner_cb(cid, v):
     act, _, P = v.partition(":")
-    if act in ("ok", "no"): owner_decide(cid, act, P)
+    if act in ("ok", "no"): return owner_decide(cid, act, P)
+    if act == "give": return owner_give(cid, 0)
+    if act == "givep": return owner_give(cid, int(P) if str(P).isdigit() else 0)
+    if act == "gv": return owner_give_ask(cid, P)
+    if act == "gy": return owner_give_apply(cid, P)
+    if act == "cu": return owner_customers(cid, int(P) if str(P).isdigit() else 0)
+    if act == "pstats": return owner_pstats(cid, 0)
+    if act == "psp": return owner_pstats(cid, int(P) if str(P).isdigit() else 0)
 
 
 # ------------------------------------------------------------------ messages
@@ -478,9 +1005,32 @@ def handle_msg(msg, uid, text):
     try:
         cid = msg["chat"]["id"]
         if uid == B.OWNER and text.startswith("/") and owner_command(cid, text): return True
+        _rs = RECENT_SHOT.get(cid)
+        if _rs and (msg.get("photo") or (msg.get("document") or {}).get("mime_type", "").startswith("image/")) and time.time() - _rs[1] < 900:
+            _r = store.get(f"pay/{_rs[0]}.json", None)
+            if isinstance(_r, dict) and _r.get("status") == "review":
+                say(cid, "الصورة وصلت قبل كده ✅ وبنراجعها، هبلغك أول ما تتفعل.")
+                return True
+            RECENT_SHOT.pop(cid, None)
         st = B.state.get(cid); aw = (st or {}).get("await") or ""
+        if aw.startswith("cm:phone:"):
+            if msg.get("contact"): on_phone(msg, cid, aw.split(":", 2)[2]); return True
+            return False
+        if aw.startswith("cm:pin1:"):
+            on_pin1(msg, cid, aw.split(":", 2)[2], text); return True
+        if aw.startswith("cm:pin2:"):
+            on_pin2(msg, cid, aw.split(":", 2)[2], text); return True
+        if aw == "cm:fgno":
+            forgot_issue(cid, text); return True
+        if aw.startswith("cm:fgcode:"):
+            on_fgcode(cid, aw.split(":", 2)[2], text); return True
+        if aw.startswith("cm:npin1:"):
+            on_npin1(msg, cid, aw.split(":", 2)[2], text); return True
+        if aw.startswith("cm:npin2:"):
+            on_npin2(msg, cid, aw.split(":", 2)[2], text); return True
         if not aw.startswith("cm:") or text.startswith(("/start", "/menu")): return False
         if aw == "cm:code": redeem_code(cid, text); return True
+        if aw.startswith("cm:giveamt:"): on_give_amount(cid, aw.split(":", 2)[2], text); return True
         if aw == "cm:no": on_login_no(cid, text); return True
         if aw.startswith("cm:pin:"): on_login_pin(msg, cid, aw.split(":", 2)[2]); return True
         if aw.startswith("cm:shot:"): on_shot(msg, cid, aw.split(":", 2)[2]); return True
@@ -488,15 +1038,18 @@ def handle_msg(msg, uid, text):
             P = aw.split(":", 2)[2]; rec = store.get(f"pay/{P}.json", None); name = (text or "").strip()
             if not isinstance(rec, dict) or rec.get("status") != "needs_name": B.state.pop(cid, None); return True
             okn, why = C.check_name(name)
-            if not okn: say(cid, name_error(why)); return True
+            if not okn: name_error_screen(cid, why); return True
             rec["name"] = name; rec["status"] = "review"; store.put(f"pay/{P}.json", rec); B.state.pop(cid, None)
-            say(cid, "تمام، بنفعّل الحساب."); owner_decide(B.OWNER, "ok", P); return True
+            say(cid, _pol(cid, "payment_wait", "تمام، بنفعّل الحساب.", must=r"(فعّل|فعل|تفعيل)")); owner_decide(B.OWNER, "ok", P); return True
         if aw.startswith("cm:name:"):
             pack = aw.split(":", 2)[2]; name = (text or "").strip()
             okn, why = C.check_name(name)
-            if not okn: say(cid, name_error(why)); return True
+            if not okn: name_error_screen(cid, why); return True
             P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
-            ask_shot(cid, {"id": P, "cid": cid, "kind": "merch", "pack": pack, "name": name, "egp": C.cfg()["packs"][pack]["egp"], "status": "await_shot", "ts": time.time()}); return True
+            rec = {"id": P, "cid": cid, "kind": "merch", "pack": pack, "name": name, "egp": C.cfg()["packs"][pack]["egp"], "status": "await_phone", "ts": time.time()}
+            if not store.put(f"pay/{P}.json", rec):
+                alert("فشل حفظ طلب حساب تاجر."); return say(cid, "حصلت مشكلة مؤقتة، جرّب تاني بعد شوية.")
+            ask_phone(cid, P); return True
     except Exception:
         traceback.print_exc(); alert("خطأ في نظام الدفع أثناء معالجة رسالة."); say(msg["chat"]["id"], "حصلت مشكلة مؤقتة، جرّب تاني بعد شوية.")
         return True
@@ -528,7 +1081,21 @@ def owner_command(cid, text):
         if cmd == "/resetpin" and len(p) >= 2:
             a = C.find(p[1])
             if not a: return say(cid, "الحساب مش موجود.") or True
-            pin = C.owner_reset_pin(a["no"]); say(cid, f"الرقم السري الجديد لحساب {a['name']}: {pin}"); return True
+            no = a["no"]
+            with __import__("threading").Lock():
+                acc = C.get_account(no)
+                if not acc: return say(cid, "الحساب مش موجود.") or True
+                acc.update({"h": "", "fails": 0, "lock_until": 0})
+                if acc.get("status") == "frozen": acc["status"] = "active"
+                C._save_account(acc)
+            tgc = acc.get("tg")
+            if not tgc:
+                return say(cid, f"الحساب {acc.get('name')} مش مربوط بشات تاجر، فمش هينفع يختار رقم سري بنفسه. اربطه من حسابه الأول.") or True
+            B.state[tgc] = {"await": f"cm:npin1:{no}"}
+            try: B.tg("sendMessage", chat_id=tgc, text="الإدارة طلبت تغيير رقمك السري. اختار رقم سري جديد: 8 خانات، حروف أو أرقام إنجليزي بس، واكتبه مرتين.")
+            except Exception: traceback.print_exc()
+            alert(f"الإدارة طلبت تغيير الرقم السري للحساب {no}.")
+            return say(cid, f"طلبت من {acc.get('name')} يختار رقم سري جديد من الشات بتاعه. مفيش رقم سري هيتعرض هنا.") or True
         if cmd in ("/freeze", "/unfreeze") and len(p) >= 2:
             a = C.find(p[1])
             if not a: return say(cid, "الحساب مش موجود.") or True
@@ -545,11 +1112,21 @@ def owner_command(cid, text):
 
 # ------------------------------------------------------------------ job hooks
 def before(cid, paid, label=""):
-    """Hold the points. Returns True when the job may run. A store failure refuses the job and alerts the owner."""
-    kind, acct, pts, hid = paid
+    """Hold the points (one hold per job part when a batch carries parts). Returns True when the job may run. A store failure refuses the job and alerts the owner."""
+    kind, acct, pts, hid = paid[:4]
+    parts = paid[4] if len(paid) > 4 else None
+    held = []
     try:
+        if parts:
+            for i, p_ in enumerate(parts):
+                if not p_: continue
+                C.hold(acct, f"{hid}-{i}", p_); held.append(f"{hid}-{i}")
+            return True
         C.hold(acct, hid, pts); return True
     except C.Refused:
+        for h in held:   # a batch that cannot be held in full keeps nothing
+            try: C.release(acct, h, why="batch hold incomplete")
+            except Exception: pass
         say(cid, "رصيدك مش كفاية للطلب ده دلوقتي. مفيش حاجة اتخصمت."); return False
     except Exception as ex:
         traceback.print_exc(); alert(f"فشل حجز نقاط ({acct}, {pts}) بسبب خطأ تخزين ({type(ex).__name__}). الطلب اتوقف بدون خصم.")
@@ -573,6 +1150,8 @@ def finish(cid, paid, ok):
         else:
             C.release(acct, hid, why="job failed")
             say(cid, "الطلب ماخلصش، فمفيش حاجة اتخصمت" + (" ورصيدك محفوظ." if kind == "m" else ". لو دفعت، المبلغ محفوظ كرصيد ليك في طلبك الجاي، أو اطلب استرجاع."))
+    except C.Refused as ex:
+        if getattr(ex, "why", "") != "released": traceback.print_exc()   # settle after a watchdog release is a no-charge, not an error
     except Exception as ex:
         traceback.print_exc(); alert(f"فشل تسجيل {'خصم' if ok else 'إلغاء حجز'} ({acct}, {pts}, {hid}) ({type(ex).__name__}). الحجز لسه مفتوح ومحتاج مراجعة /acct.")
 

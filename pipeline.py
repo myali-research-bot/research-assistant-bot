@@ -2,11 +2,13 @@ import integrity, re, os, json, time
 import llm, refs, docgen
 SYS_AR = "أنت باحث أكاديمي محترف. تكتب بلغة عربية فصحى سليمة وأسلوب أكاديمي دقيق. لا تخترع مراجع ولا أرقام ولا اقتباسات. لا تستخدم الماركداون ولا النجوم ولا الرموز، فقط فقرات نثرية."
 SYS_EN = "You are a professional academic researcher. You write in clear, precise academic English. Never invent references, numbers or quotations. No markdown, no asterisks or symbols, only plain prose paragraphs."
-def classify(text, media=None):
+def classify(text, media=None, budget=None):
     p = ("حلل طلب المستخدم وأعد JSON فقط بالمفاتيح: type (research|master|phd|translation|formatting|transcription|rewrite|other) - master لرسالة الماجستير و phd لرسالة الدكتوراه, "
          "topic, pages (رقم أو null), field (التخصص أو null), language (ar|en|null), text (لو الطلب فيه نص للترجمة/التفريغ/التنسيق/إعادة الصياغة ضعه كاملاً، أو ملخص الصورة/الصوت)، "
-         "missing (قائمة أسماء المفاتيح الناقصة من: pages, field, language). الطلب:\n" + (text or "(انظر الملف المرفق: لو صوت فرّغه، لو صورة استخرج نصها)"))
-    j = llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1)
+         "student_name, section, department, supervisor (اسم الطالب/السكشن/القسم/اسم الدكتور المشرف لو ذكرها المستخدم صراحة وإلا null)، "
+         "university, faculty, college (الجامعة/الكلية لو ذكرها المستخدم صراحة وإلا null)، "
+         "missing (قائمة أسماء المفاتيح الناقصة من: pages, field, language). لا تترك topic فارغاً لو المستخدم ذكر موضوعاً ولو بإيجاز. الطلب:\n" + (text or "(انظر الملف المرفق: لو صوت فرّغه، لو صورة استخرج نصها)"))
+    j = llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1, budget=budget)
     if isinstance(j, list): j = j[0] if j and isinstance(j[0], dict) else {}
     if not isinstance(j, dict): j = {}
     return j
@@ -17,23 +19,38 @@ STRUCT_AR = {"phd": " - يجب أن تتضمن المباحث: مراجعة ال
 STRUCT_EN = {"phd": " - the chapters must include: a literature review, a theoretical framework, methodology, the original contribution, and limitations",
              "master": " - standard master's structure (background, literature, methodology, results and discussion)"}
 _PREFIX_RE = re.compile(r"^(المبحث|المطلب|الفصل|القسم|chapter|section|part)\s+[\w\u0621-\u064a]{1,12}\s*[:：\-–.]?\s*", re.IGNORECASE)
+_METHOD_PARA_RE = re.compile(r"^\s*(?:المراجع|المصادر|references|sources)\s*[:：]", re.IGNORECASE)
+def _is_method_para(t):
+    """A paragraph the customer's method requires (its own reference line under a section): trimming must never touch it."""
+    return bool(_METHOD_PARA_RE.match(t or ""))
 def strip_prefix(h):
     return _PREFIX_RE.sub("", h).strip() or h
-def plan(topic, field, kind, pages, lang):
+def _avoid_text(avoid, lang):
+    """Variant instruction for plan(): a second version of the same topic must not reuse the earlier title or chapters."""
+    if not avoid or not ((avoid.get("title") or "").strip() or avoid.get("heads")): return ""
+    h = "، ".join(str(x) for x in (avoid.get("heads") or [])[:20])
+    if lang == "en":
+        return (f"\nAn earlier version of this paper already exists, titled \"{avoid.get('title')}\" with these chapters: {h}. "
+                "This request is for a clearly DIFFERENT new version of the same topic: a different title, a different chapter structure, "
+                "and different angles and emphasis. Do not reuse the earlier title or any of its chapter headings.")
+    return (f"\nيوجد إصدار سابق من هذا البحث بعنوان «{avoid.get('title')}» ومباحثه: {h}. "
+            "المطلوب نسخة جديدة مختلفة بوضوح عن نفس الموضوع: عنوان مختلف وبنية مباحث مختلفة وزوايا وتركيز مختلفان. "
+            "لا تستخدم العنوان السابق ولا أيًا من عناوين مباحثه.")
+def plan(topic, field, kind, pages, lang, avoid=None):
     nsec = max(2, min(12, round((pages - 3) / (1.1 if kind == "phd" else 1.4))))
     if lang == "en":
-        p = (f"Plan a {KIND_EN.get(kind, 'research paper')} on: {topic}\nField: {field}\nRequired pages: {pages}\n"
+        p = (f"Plan a {KIND_EN.get(kind, 'research paper')} on: {topic}\nField: {field}\nRequired pages: {pages}\n" + _avoid_text(avoid, lang) + "\n"
              f"Return JSON with keys: title (short main title only, no subtitle, no colon), sections (list of {nsec} plain English chapter headings{STRUCT_EN.get(kind, '')} - each heading is ONLY the chapter topic, no numbering, no 'Chapter One' or 'Section 1' style prefixes), "
              "queries (4 short English search phrases to find prior studies), arabic_queries ([]).")
         pl = llm.ask(p, SYS_EN, json_mode=True, temperature=0.3)
     else:
-        p = (f"ضع خطة {KIND_AR.get(kind, 'بحث')} في موضوع: {topic}\nالتخصص: {field}\nعدد الصفحات المطلوب: {pages}\n"
+        p = (f"ضع خطة {KIND_AR.get(kind, 'بحث')} في موضوع: {topic}\nالتخصص: {field}\nعدد الصفحات المطلوب: {pages}\n" + _avoid_text(avoid, lang) + "\n"
              f"أعد JSON بالمفاتيح: title (عنوان رئيسي قصير فقط، بدون عنوان فرعي وبدون نقطتين), sections (قائمة من {nsec} عناوين مباحث عربية{STRUCT_AR.get(kind, '')} - كل عنوان هو موضوع المبحث فقط، بدون أي ترقيم وبدون كلمات مثل 'المبحث الأول' إطلاقاً), "
              "queries (4 عبارات بحث إنجليزية قصيرة للعثور على دراسات سابقة), arabic_queries (4 عبارات بحث عربية قصيرة).")
         pl = llm.ask(p, SYS_AR, json_mode=True, temperature=0.3)
     pl["sections"] = [strip_prefix(h) for h in pl["sections"]]
     return pl
-def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="ar"):
+def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="ar", extra=""):
     def _cl(r):
         ab = integrity.abstract_of(r)[:450]
         note = (f"Abstract (the ONLY facts you may attribute to this study; paraphrase in your own words, never copy phrases): {ab}" if ab
@@ -44,10 +61,12 @@ def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="a
         p = (f"Write the {kind} of a research paper titled \"{title}\" (topic: {topic}), about {words} words.\n"
              "Cite EACH of these verified studies at least once, in-text as (Surname, year) with the surname in Latin letters exactly as given, and mention no other study. Everything must be original wording: never copy sentences or phrases from the abstracts, and attribute to a study only what its abstract states:\n" + cites +
              f"\nOther parts of the paper: {', '.join(prev_heads)}. Separate paragraphs with a blank line. No sub-headings. Start directly with the prose: do NOT write the heading itself, and no 'Chapter'/'Section' labels or numbering in the output." + (f" Write exactly {paras} paragraphs, each about {words // paras} words, no more." if paras else ""))
+        p += extra
         return llm.ask(p, SYS_EN, temperature=0.7).replace("*", "").replace("#", "").strip()
     p = (f"اكتب {kind} في بحث عنوانه «{title}» (الموضوع: {topic}) بطول حوالي {words} كلمة.\n"
          "استشهد بكل دراسة من هذه الدراسات الموثقة مرة واحدة على الأقل داخل النص بصيغة (اسم العائلة، السنة) واكتب اسم العائلة بالحروف اللاتينية كما هو مذكور بالضبط، ولا تذكر أي دراسة غيرها. كل الصياغة لازم تكون أصلية: ممنوع نسخ جمل أو عبارات من الملخصات، ولا تنسب لأي دراسة إلا ما يذكره ملخصها صراحة:\n" + cites +
          f"\nالأجزاء الأخرى في البحث: {', '.join(prev_heads)}. افصل الفقرات بسطر فارغ. بدون عناوين فرعية. ابدأ بالنص مباشرة: لا تكتب العنوان نفسه ولا كلمة 'المبحث' ولا أي ترقيم في بداية النص أو داخله." + (f" اكتب {paras} فقرات بالضبط، كل فقرة حوالي {words // paras} كلمة، ولا تزد." if paras else ""))
+    p += extra
     return llm.ask(p, SYS_AR, temperature=0.7).replace("*", "").replace("#", "").strip()
 def pad_words(pages): return int(pages * 230)  # ~230 words/page at 14pt, 1.5 spacing, A4
 def keep_relevant(topic, cands):
@@ -85,8 +104,12 @@ def titled_paths(docx, pdf, title):
     except Exception:
         return docx, pdf
 
-def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None):
+def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None, avoid=None, custom=None):
+    import custommethod
+    _cm = custommethod.parse(custom); _cx = custommethod.clause(_cm, lang)
+    if _cm.get("max_pages"): pages = max(1, min(int(pages), _cm["max_pages"]))
     cache = {} if cache is None else cache
+    _pref = llm.get_pref()   # feat-multijob: pool threads use the build thread's provider rotation
     cnt = {"d": 0, "t": 0}
     def memo(key, fn):
         if key not in cache:
@@ -98,7 +121,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         return cache[key]
     os.makedirs(workdir, exist_ok=True)
     progress("أضع الخطة...")
-    pl = memo('plan', lambda: plan(topic, field, kind, pages, lang))
+    pl = memo('plan', lambda: plan(topic, field, kind, pages, lang, avoid))
     progress("أبحث عن المراجع وأتحقق من كل DOI...")
     want = max(8, pages)
     def get_refs():
@@ -136,9 +159,9 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     pl["title"] = re.split(r"[:：]", pl["title"])[0].strip() or pl["title"]
     heads = pl["sections"]
     refs_pages = max(1, -(-len(ordered) // 9))   # refs render at 1.15 spacing: ~9 entries per page
-    avail = max(1.0, pages - 2 - refs_pages)             # pages left for topics + conclusion
+    avail = max(1.0, pages - 3 - refs_pages)   # cover + intro page + conclusion page + refs pages are taken; the rest is body
     concl_w = int(230 * 0.45); intro_w = 300
-    body_pages = max(0.6, avail - 0.45 - 0.12 * len(heads))
+    body_pages = max(0.6, avail - 0.12 * len(heads))
     body_w = int(230 * body_pages / len(heads))
     paras = 2 if body_w < 330 else 3
     from concurrent.futures import ThreadPoolExecutor
@@ -149,7 +172,8 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     intro_refs = ordered_live[:4]
     def wp(kind, title_, topic_, words_, rl, heads_, paras_, lang_):
         """write a part, then enforce originality (n-gram vs retrieved abstracts) and citation integrity on it."""
-        t = write_part(kind, title_, topic_, words_, rl, heads_, paras_, lang_)
+        llm.set_pref(_pref)
+        t = write_part(kind, title_, topic_, words_, rl, heads_, paras_, lang_, extra=_cx)
         try: return integrity.process(t, ordered_live, lang_, stats)
         except Exception: import traceback; traceback.print_exc(); return t
     cnt["t"] = len(heads) + 2; cnt["d"] = 0
@@ -217,8 +241,9 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         docgen.build_docx(path, meta, intro, secs, concl, fmt, logo=meta.get("logo"), lang=lang)
         pdf = docgen.to_pdf(path); return pdf, docgen.pdf_pages(pdf)
     def trim_last_sentence(t):
-        parts = [s for s in re.split(r"(?<=[.。؟!])\s+", t.strip()) if s]
-        return " ".join(parts[:-1]) if len(parts) > 2 else t
+        ss = docgen.split_sentences(t)
+        out = " ".join(ss[:-1])
+        return out if len(ss) > 1 and out else t
     pdf, n = render()
     def lines(k): return len(docgen.page_text(pdf, k).split())   # words on page k
     # intro: fill its own page (grow if clearly short, trim if it spills onto page 3)
@@ -243,11 +268,22 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         nonlocal secs, concl
         units = len(secs) + 1; per = max(15, int(total / units) + 1)
         def cut_text(t):
-            ps = t.split("\n\n"); words = ps[-1].split()
-            if len(words) <= 25: return t
-            keep = max(25, len(words) - per); last = " ".join(words[:keep])
-            if keep < len(words): last = trim_last_sentence(last) if len(last.split()) > 25 else last
-            ps[-1] = last; return "\n\n".join(ps)
+            # drop trailing sentences (whole ones only) until `per` words are gone; a paragraph keeps
+            # at least one full sentence, and a lone-sentence paragraph is dropped whole or not at all.
+            # a paragraph that carries the customer's method (its own reference line) is never cut.
+            ps = [x for x in t.split("\n\n") if x.strip()]; left = per
+            while left > 0 and ps:
+                k = len(ps) - 1
+                while k >= 0 and _is_method_para(ps[k]): k -= 1
+                if k < 0: break
+                ss = docgen.split_sentences(ps[k])
+                if len(ss) > 1:
+                    left -= len(ss[-1].split()); ps[k] = " ".join(ss[:-1])
+                elif len(ps) > 1:
+                    left -= len(ps[k].split()); ps.pop(k)
+                else:
+                    break   # one lone sentence left: never cut inside it
+            return "\n\n".join(ps)
         before = sum(len(t.split()) for _, t in secs) + len(concl.split())
         secs = [(h, cut_text(t)) for h, t in secs]; concl = cut_text(concl)
         removed = before - (sum(len(t.split()) for _, t in secs) + len(concl.split()))
@@ -303,6 +339,21 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             else: trim_units(60)
             pdf, n = render()
         except Exception: break
+    # conclusion floor: the conclusion has a page to itself, so a stub conclusion reads as a broken file.
+    # grow it once to a readable length, and keep the growth only if the ordered page count still holds.
+    try:
+        floor_w = 110 if pages >= 4 else 70
+        if len(concl.split()) < floor_w:
+            need = floor_w - len(concl.split())
+            more = wp(K_GROW, pl["title"], topic, max(45, int(need * 1.3)), [], heads, 1, lang).strip()
+            if more:
+                _old, _oldn = concl, n
+                ps = concl.split("\n\n"); ps[-1] = (ps[-1] + " " + more).strip(); concl = "\n\n".join(ps)
+                pdf, n = render()
+                if n > pages:   # page count is what he ordered: keep the short conclusion rather than add a page
+                    concl = _old; pdf, n = render()
+    except Exception:
+        import traceback; traceback.print_exc()
     try:   # final guard: growth/trim text never re-entered citation checks, so re-check the assembled text
         def _guard(t):
             out = []
@@ -332,5 +383,26 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         rep_i.update({k: v for k, v in stats.items() if k != "_lock"})
     except Exception:
         import traceback; traceback.print_exc(); rep_i = {}
+    if _cm:   # custom method: enforce mechanically, then verify the output against it before delivery
+        try:
+            def _rl(t):
+                u = integrity.used_indices(t, ordered_live)
+                return [refs.fmt_apa(ordered_live[i]) for i in sorted(u)]
+            intro, secs, concl = custommethod.enforce(_cm, intro, secs, concl, _rl)
+            _no_end_refs = (_cm.get("refs") == "every_page")
+            pdf, n = render()
+            floor_pages = 3 + refs_pages   # cover, introduction, conclusion and the reference pages each take their own page
+            for _it in range(3):   # the method's own text (a reference line under every section) can push the paper past the page
+                if n <= pages or pages < floor_pages: break   # target unreachable: reported, never faked by gutting the text
+                _snap = (list(secs), concl, n)
+                trim_units(int((n - pages) * 1.15 * 230))       # trim the prose back; method paragraphs are protected
+                pdf, n = render()
+                if n >= _snap[2]:   # trimming bought no page: restore the full text and stop, never gut a paper for nothing
+                    secs, concl = _snap[0], _snap[1]; pdf, n = render(); break
+            _viol = custommethod.check(_cm, intro, secs, concl, n)
+            if _viol: print("[custom] violations after enforce:", _viol, flush=True)
+        except Exception:
+            import traceback; traceback.print_exc(); _viol = ["enforce_failed"]
+    else: _viol = []
     path, pdf = titled_paths(path, pdf, pl["title"])
-    return dict(integrity=rep_i, docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"])
+    return dict(integrity=rep_i, docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"], heads=list(heads), custom_violations=_viol)

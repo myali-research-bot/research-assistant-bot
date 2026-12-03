@@ -1035,7 +1035,7 @@ def _rules(lang):
             def rep(m, right=right):
                 w = m.group(0)
                 return right.capitalize() if w[:1].isupper() else right
-            R.append(("dict", "spelling", "Spelling correction (تصحيح إملائي)", rx, rep))
+            R.append(("dict", "spelling", "تصحيح إملائي", rx, rep))
         R.append(("p", "spacing", "حذف المسافة قبل علامة الترقيم", re.compile(r"(?<=\w)[ \t]+(?=[,.;:!?])(?!\.\.)(?![\d])"), ""))
         R.append(("p", "spacing", "إضافة مسافة بعد الفاصلة", re.compile(r"(?<=[A-Za-z])([,;:])(?=[A-Za-z])"), r"\1 "))
         R.append(("p", "spacing", "إضافة مسافة بعد النقطة", re.compile(r"(?<=[a-z]{2})\.(?=[A-Z][a-z])"), ". "))
@@ -1347,7 +1347,7 @@ def run_grammar(text, lang="auto", workdir=".", progress=lambda msg: None):
     os.makedirs(workdir, exist_ok=True)
     r = grammar_check(text, lang, progress, workdir=workdir)
     n = len(r["changes"])
-    preview = "\n".join("• %s ← %s (%s)" % (c["after"], c["before"], c["type"]) for c in r["changes"][:12])
+    preview = "\n".join("• %s ← %s (%s)" % (c["before"], c["after"], c["type"]) for c in r["changes"][:12])
     msg = ("✅ انتهى التدقيق اللغوي: %d تعديل.\n%s" % (n, preview)) if n else "✅ لم أجد أخطاء تستحق التصحيح."
     if n > 12:
         msg += "\n... والبقية في ملف Word."
@@ -1358,7 +1358,7 @@ def run_grammar(text, lang="auto", workdir=".", progress=lambda msg: None):
 def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None):
     os.makedirs(workdir, exist_ok=True)
     progress("📚 أنسق المراجع...")
-    names = {"apa": "APA 7", "mla": "MLA 9", "harvard": "Harvard", "ieee": "IEEE", "chicago": "Chicago (المؤلف والتاريخ)"}
+    names = {"apa": "APA 7", "mla": "MLA 9", "harvard": "Harvard", "ieee": "IEEE", "chicago": "Chicago"}
     d = _new_doc()
     rtl = any(_prep(r).ar for r in refs) if refs else True
     _add_par(d, [("المراجع - " + names[_style(style)], False)], True, size=18, bold=True, center=True)

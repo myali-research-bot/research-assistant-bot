@@ -21,6 +21,13 @@ DEFAULT_CFG = {
         "cv": [[1, 60]],
         "translate": [[5, 20], [15, 40]], "summarize": [[5, 20], [15, 40]], "rewrite": [[5, 20], [15, 40]],
         "pptx": [[1, 50]], "format": [[1, 25]], "cite": [[1, 25]], "quiz": [[1, 15]],
+        # Fill a price here (list of [max_units, student_egp]) and the service goes live. Empty = not priced yet:
+        # the bot refuses the order for everyone except the owner and quotes no number. Master/PhD is priced by design
+        # on WhatsApp, so it is not in this table at all.
+        # owner-approved prices (7:06 PM): transcribe 20, convert 15, similarity 20, grammar 20, cv_en 60,
+        # tsum 20 up to 5 pages and 40 up to 15. Merchants pay 60% of these, as with every other row.
+        "transcribe": [[1, 20]], "convert": [[1, 15]], "similarity": [[1, 20]], "grammar": [[1, 20]],
+        "cv_en": [[1, 60]], "tsum": [[5, 20], [15, 40]],
     },
 }
 _cfg = {"v": None, "ts": 0}
@@ -53,7 +60,12 @@ def points_for(service, units, merchant):
 
 # ---------------------------------------------------------------- ledger
 ENT = {}   # acct -> list of entries (cache; the files are the truth)
-def _safe(s): return re.sub(r"[^A-Za-z0-9_.-]", "_", str(s))[:80]
+def _safe(s):
+    """File-safe id part. Plain keys stay as they are; anything that needed cleaning or cutting gets a hash of the raw value so two different refs never share an id."""
+    import hashlib
+    s = str(s); clean = re.sub(r"[^A-Za-z0-9_.-]", "_", s)
+    if clean == s and len(s) <= 80: return s
+    return clean[:60] + "-" + hashlib.sha1(s.encode("utf-8", "replace")).hexdigest()[:12]
 def load_account_ledger(acct):
     with LOCK: ENT[acct] = sorted([e for e in S.listdir(f"ledger/{acct}") if isinstance(e, dict)], key=lambda e: (e.get("ts", 0), e.get("id", "")))
 def entries(acct):
@@ -101,6 +113,9 @@ def compute(ents, now=None):
         elif t == "adjust":
             if e["amt"] >= 0: buckets.append({"rem": e["amt"], "exp": None, "pack": "adj"})
             else: _consume(buckets, -e["amt"], ts, ignore_exp=True)
+        elif t == "grant":     # owner gives points: a bucket that never expires, marked so the ledger shows where it came from
+            if e["amt"] >= 0: buckets.append({"rem": e["amt"], "exp": None, "pack": "grant"})
+            else: _consume(buckets, -e["amt"], ts, ignore_exp=True)
         elif t == "hold":
             if e["id"] in released: continue
             _consume(buckets, e["amt"], ts)
@@ -133,7 +148,9 @@ def hold(acct, job_key, points, now=None):
     if not _valid_amount(points): raise Refused("price")
     with LOCK:
         for e in entries(acct):
-            if e["id"] == "e-" + _safe("hold-" + job_key): return e   # replay after restart: same hold
+            if e["id"] == "e-" + _safe("hold-" + job_key):
+                if any(x["type"] == "release" and x.get("hold") == e["id"] for x in entries(acct)): raise Refused("released")   # a given-back hold never covers new work
+                return e   # replay after restart: same open hold
         if points <= 0: raise Refused("price")
         if balance(acct, now) < points: raise Refused("insufficient")
         return append(acct, "hold", points, key="hold-" + job_key, now=now, job=job_key)
@@ -161,6 +178,31 @@ def refund(acct, points, ref, now=None, note=""):
     if balance(acct, now) < points: raise Refused("insufficient")
     return append(acct, "refund", points, key=f"refund-{ref}", now=now, egp_back=egp, fee=cfg()["refund_fee_egp"], note=note)
 
+GRANT_MAX = 100000
+
+def grant(acct, points, ref, now=None, note="", by="owner"):
+    """Owner gives points to an account (merchant number or student wallet). Append-only, idempotent by ref, marked as an owner grant."""
+    if not _valid_amount(points) or points <= 0 or points > GRANT_MAX: raise Refused("amount")
+    now = now or time.time()
+    return append(acct, "grant", points, key=f"grant-{ref}", now=now, by=by, note=note)
+
+def spent(acct, now=None):
+    """Total points consumed: settled holds (the real spend) plus direct charges and manual refunds."""
+    ents = entries(acct); byid = {e["id"]: e for e in ents}; tot = 0
+    for e in ents:
+        if e["type"] == "settle": tot += (byid.get(e.get("hold")) or {}).get("amt", 0) or 0
+        elif e["type"] in ("charge", "refund"): tot += e.get("amt", 0) or 0
+    return tot
+
+def granted(acct):
+    return sum(e.get("amt", 0) or 0 for e in entries(acct) if e["type"] == "grant")
+
+def summary(acct, now=None):
+    """Owner view of one account: total balance (available + held), remaining, consumed, granted, last movement."""
+    ents = entries(acct); c = compute(ents, now)
+    return {"total": c["available"] + c["held"], "available": c["available"], "held": c["held"],
+            "spent": spent(acct, now), "granted": granted(acct), "last": (ents[-1].get("ts") if ents else None), "count": len(ents)}
+
 def reconcile(now=None):
     """Owner report: per merchant available, held, open holds, stale holds, last 5 entries, cache-vs-files mismatch."""
     out = []
@@ -177,11 +219,101 @@ def reconcile(now=None):
 # ---------------------------------------------------------------- accounts / PIN
 def _pepper(): return (os.environ.get("PIN_PEPPER") or hashlib.sha256(("pin:" + os.environ.get("TELEGRAM_TOKEN", "")).encode()).hexdigest()).encode()
 def _hash(pin, salt): return hashlib.scrypt(pin.encode(), salt=bytes.fromhex(salt) + _pepper(), n=2 ** 14, r=8, p=1, dklen=32).hex()
-def valid_pin(pin): return bool(re.fullmatch(r"\d{8}", pin or "")) and len(set(pin)) > 2 and pin not in ("12345678", "87654321", "01234567")
+_AR_LETTERS = re.compile(r"[\u0621-\u064A\uFB50-\uFDFF\uFE70-\uFEFF]")
+_AR_DIGITS = re.compile(r"[\u0660-\u0669\u06F0-\u06F9]")
+_WEAK_PINS = ("12345678", "87654321", "01234567", "abcdefgh", "aaaaaaaa", "password")
+def pin_error(pin):
+    """Why an 8-character PIN is refused: "" when it is fine. A PIN is English letters and digits only, exactly
+    8 characters; Arabic letters, Arabic-Indic digits, spaces, symbols and emoji each get their own code so the bot
+    can explain the problem instead of silently converting what he typed."""
+    p = pin if isinstance(pin, str) else ""
+    if len(p) != 8: return "length"
+    if _AR_DIGITS.search(p): return "ar_digits"
+    if _AR_LETTERS.search(p): return "ar_letters"
+    if any(ch.isspace() for ch in p): return "space"
+    if any(not ("a" <= ch.lower() <= "z" or "0" <= ch <= "9") for ch in p): return "symbol"
+    if len(set(p.lower())) < 3 or p.lower() in _WEAK_PINS: return "weak"
+    return ""
+def valid_pin(pin): return pin_error(pin) == ""
+def pin_record(pin1, pin2):
+    """The stored form of a PIN the merchant typed twice: {salt, h}. Raises Refused with a code. The plain PIN is never kept."""
+    e = pin_error(pin1)
+    if e: raise Refused("pin_" + e)
+    if (pin1 or "") != (pin2 or ""): raise Refused("pin_mismatch")
+    salt = secrets.token_hex(16)
+    return {"salt": salt, "h": _hash(pin1, salt)}
+def set_pin(no, pin1, pin2):
+    """Set or replace a merchant PIN from two typed entries. Never returns or stores the PIN itself."""
+    rec = pin_record(pin1, pin2)
+    with LOCK:
+        a = get_account(no)
+        if not a: raise Refused("none")
+        a.update(rec); a["fails"] = 0; a["lock_until"] = 0
+        _save_account(a); return True
 def gen_pin():
     while True:
-        p = "".join(str(secrets.randbelow(10)) for _ in range(8))
+        p = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
         if valid_pin(p): return p
+# ---- merchant phone: the verified Telegram contact number, the recovery identity. Stored only in the private store.
+def norm_phone(p):
+    """An Egyptian mobile in local form (01xxxxxxxxx) however it was typed: +20…, 0020…, 20…, 1xxxxxxxxx, with spaces, dashes or brackets."""
+    d = re.sub(r"\D", "", str(p or "").translate(_DIG))
+    if d.startswith("00"): d = d[2:]
+    if d.startswith("20"): d = "0" + d[2:]
+    elif len(d) == 10 and d.startswith("1"): d = "0" + d
+    return d
+def valid_phone(p): return bool(re.fullmatch(r"01[0125]\d{8}", norm_phone(p)))
+def phone_taken(p):
+    n = norm_phone(p)
+    for a in list(S.listdir("accounts")) + list(S.listdir("accounts_revoked")):
+        if isinstance(a, dict) and a.get("phone") and norm_phone(a["phone"]) == n: return True
+    return False
+def set_phone(no, phone):
+    """Attach a verified phone to an account. Refused when it is not a valid Egyptian mobile or already used by another account."""
+    n = norm_phone(phone)
+    if not valid_phone(n): raise Refused("phone_invalid")
+    with LOCK:
+        a = get_account(no)
+        if not a: raise Refused("none")
+        for o in list(S.listdir("accounts")) + list(S.listdir("accounts_revoked")):
+            if isinstance(o, dict) and o.get("no") != no and o.get("phone") and norm_phone(o["phone"]) == n: raise Refused("phone_taken")
+        a["phone"] = n
+        _save_account(a); return n
+# ---- one-time reset codes: sent inside Telegram, 5 minutes, 5 tries, 3 per hour, single use. Only a hash is stored.
+CODE_TTL, CODE_TRIES, CODE_PER_HOUR = 300, 5, 3
+def _code_hash(no, code): return hmac.new(_pepper(), (str(no) + ":" + str(code)).encode(), hashlib.sha256).hexdigest()
+def issue_reset_code(no, now=None):
+    """(code, status) with status ok | no_phone | rate | none | store. The caller sends the code to the linked chat and
+    may only then say it was sent; if the send fails it must call cancel_reset_code so no live code is left behind."""
+    now = now or time.time()
+    a = get_account(no)
+    if not a: return None, "none"
+    if not a.get("phone"): return None, "no_phone"
+    rec = S.get(f"resets/{no}.json", {}) or {}
+    issued = [t for t in (rec.get("issued") or []) if now - t < 3600]
+    if len(issued) >= CODE_PER_HOUR: return None, "rate"
+    code = "%06d" % secrets.randbelow(10 ** 6)
+    issued.append(now)
+    if not S.put(f"resets/{no}.json", {"h": _code_hash(no, code), "exp": now + CODE_TTL, "tries": 0, "used": False, "issued": issued}):
+        return None, "store"
+    return code, "ok"
+def cancel_reset_code(no):
+    """The code never reached him: drop it so it is neither live nor counted."""
+    rec = S.get(f"resets/{no}.json", {}) or {}
+    rec["used"] = True; rec["h"] = ""
+    S.put(f"resets/{no}.json", rec)
+def verify_reset_code(no, code, now=None):
+    """ok | bad | expired | used | attempts | none."""
+    now = now or time.time()
+    rec = S.get(f"resets/{no}.json", None)
+    if not isinstance(rec, dict) or not rec.get("h"): return "none"
+    if rec.get("used"): return "used"
+    if now > float(rec.get("exp") or 0): return "expired"
+    if int(rec.get("tries") or 0) >= CODE_TRIES: return "attempts"
+    if hmac.compare_digest(rec["h"], _code_hash(no, str(code or "").strip())):
+        rec["used"] = True; S.put(f"resets/{no}.json", rec); return "ok"
+    rec["tries"] = int(rec.get("tries") or 0) + 1; S.put(f"resets/{no}.json", rec)
+    return "bad"
 # ---- account names: the login identifier. Unique after normalizing; similar names are refused.
 _AR = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه", "ؤ": "و", "ئ": "ي", "ء": "", "ـ": ""})
 _DIG = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
@@ -222,7 +354,11 @@ def check_name(name):
         if isinstance(a, dict) and a.get("key") and names_similar(k, a["key"]): return False, "taken"
     return True, ""
 def resolve(ident):
-    """The account record for a login name, or None. Only the name works as a login identifier."""
+    """The account record for a login identifier, or None. The verified phone or the account name both work."""
+    if valid_phone(ident):
+        n = norm_phone(ident)
+        for a in list(S.listdir("accounts")) + list(S.listdir("accounts_revoked")):
+            if isinstance(a, dict) and a.get("phone") and norm_phone(a["phone"]) == n: return a
     k = norm_name(ident)
     if not k: return None
     idx = S.get(f"names/{_name_key(k)}.json", None)
@@ -232,10 +368,15 @@ def find(ref):
     ref = str(ref or "").strip()
     a = get_account(ref) if re.fullmatch(r"\d{4}", ref) else None
     return a or resolve(ref)
-def create_account(name, tg_id=None):
-    """Owner approval creates a merchant under a chosen, unique name. Returns (account_id, pin): the id is internal (ledger key); the PIN is shown once and only its hash is stored."""
+def create_account(name, tg_id=None, phone=None, pin_rec=None):
+    """Owner approval creates a merchant under a chosen, unique name. Returns (account_id, pin): the id is internal
+    (the ledger key). With pin_rec (the merchant typed his own PIN twice) no PIN is generated and the returned pin is
+    None; only salt and hash are stored either way."""
     ok, why = check_name(name)
     if not ok: raise Refused("name_" + why)
+    if phone:
+        if not valid_phone(phone): raise Refused("phone_invalid")
+        if phone_taken(phone): raise Refused("phone_taken")
     k = norm_name(name)
     with LOCK:
         taken = {a.get("no") for a in S.listdir("accounts")} | {a.get("no") for a in S.listdir("accounts_revoked")}
@@ -246,8 +387,12 @@ def create_account(name, tg_id=None):
         r = S.create(f"names/{_name_key(k)}.json", {"no": no, "name": name.strip()})
         if r == "exists": raise Refused("name_taken")
         if r is not True: raise StoreError("name reserve failed")
-        pin = gen_pin(); salt = secrets.token_hex(16)
-        rec = {"no": no, "name": name.strip(), "key": k, "salt": salt, "h": _hash(pin, salt), "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time()}
+        if pin_rec:
+            pin, salt, h = None, pin_rec["salt"], pin_rec["h"]
+        else:
+            pin = gen_pin(); salt = secrets.token_hex(16); h = _hash(pin, salt)
+        rec = {"no": no, "name": name.strip(), "key": k, "salt": salt, "h": h, "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time()}
+        if phone: rec["phone"] = norm_phone(phone)
         if S.create(f"accounts/{no}.json", rec) is not True:
             try: S.delete(f"names/{_name_key(k)}.json")   # give the name back
             except Exception: pass
@@ -273,7 +418,8 @@ def login(no, pin, tg_id, now=None):
         a = get_account(a["no"])
         if a["status"] == "frozen" or a["status"] == "revoked": return ("frozen",)
         if a.get("lock_until", 0) > now: return ("locked", int(a["lock_until"] - now))
-        ok = bool(re.fullmatch(r"\d{8}", pin or "")) and hmac.compare_digest(_hash(pin, a["salt"]), a["h"])
+        # any stored PIN stays usable: a rule added later must never lock out an account that already has one
+        ok = (pin_error(pin) in ("", "weak")) and hmac.compare_digest(_hash(pin, a["salt"]), a["h"])
         if not ok:
             a["fails"] = a.get("fails", 0) + 1
             if a["fails"] >= c["freeze"]: a["status"] = "frozen"

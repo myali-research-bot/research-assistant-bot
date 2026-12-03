@@ -51,7 +51,37 @@ def _page_number_footer(section):
             e = OxmlElement("w:instrText"); e.set(qn("xml:space"), "preserve"); e.text = txt
         r._r.append(e)
     _font(r, 12)
-def _para(doc, text, size=14, bold=False, align=WD_ALIGN_PARAGRAPH.JUSTIFY, spacing=1.5, indent=True):
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+LRM = "\u200e"
+def _clean(t):
+    """Text that Word can always store: None becomes empty, control characters from pasted text are dropped."""
+    return _CTRL.sub("", "" if t is None else str(t))
+_SENT_SPLIT = re.compile(r"(?<=[.!؟?…。])\s+")
+def split_sentences(t):
+    """Whole sentences of a paragraph: split only after terminal punctuation followed by whitespace,
+    so abbreviations and decimals inside a sentence are never split points."""
+    return [s for s in _SENT_SPLIT.split((t or "").strip()) if s.strip()]
+_END_OK = re.compile(r"[.!؟?…。]+[\"'«»“”’)\]]*$")
+_SENT_END = re.compile(r"[.!؟?…。]+[\"'«»“”’)\]]*\s+")
+def finish_sentence(t):
+    """A prose paragraph never ends mid-sentence: cut back to the last complete sentence; a single
+    unfinished sentence is closed with a period, never left dangling without terminal punctuation."""
+    t = (t or "").rstrip()
+    if not t or _END_OK.search(t): return t
+    ends = [m.end() for m in _SENT_END.finditer(t)]
+    if ends: return t[:ends[-1]].rstrip()
+    return t + "."
+_CITE = re.compile(r"\([^()\u0600-\u06FF]*[A-Za-z][^()\u0600-\u06FF]*\)")
+def _bidi_fix(t, arabic_ref=False):
+    """Latin citations inside Arabic text stay on one line (no-break spaces) and keep their own direction (LRM marks); in Arabic reference entries links and page ranges keep left-to-right order."""
+    if not re.search(r"[\u0600-\u06FF]", t) or _EN[0]: return t
+    t = _CITE.sub(lambda m: LRM + m.group(0).replace(" ", "\u00a0") + LRM, t)
+    if arabic_ref:
+        t = re.sub(r"https?://\S+", lambda m: LRM + m.group(0) + LRM, t)
+        t = re.sub(r"\d+[\u2013-]\d+", lambda m: LRM + m.group(0) + LRM, t)
+    return t
+def _para(doc, text, size=14, bold=False, align=WD_ALIGN_PARAGRAPH.JUSTIFY, spacing=1.5, indent=True, arabic_ref=False):
+    text = _bidi_fix(_clean(text), arabic_ref)
     p = doc.add_paragraph(); _rtl(p, align)
     pf = p.paragraph_format; pf.line_spacing = spacing
     if indent and align == WD_ALIGN_PARAGRAPH.JUSTIFY: pf.first_line_indent = Cm(1)
@@ -93,6 +123,9 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     """meta: title, university, faculty, student, supervisor, year. sections: [(heading, body)]"""
     from docx.enum.section import WD_SECTION
     _EN[0] = (lang == "en")
+    meta = dict(meta or {}); meta["title"] = _clean(meta.get("title")) or ("Untitled" if _EN[0] else "بدون عنوان")
+    intro = _clean(intro); conclusion = _clean(conclusion); refs_text = [_clean(r) for r in (refs_text or []) if _clean(r).strip()]
+    sections = [(_clean(h), _clean(t)) for h, t in (sections or [])]
     d = Document()
     s = d.sections[0]
     s.page_height, s.page_width = Cm(29.7), Cm(21.0)
@@ -126,18 +159,20 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     _border(d.sections[0])
     body.footer.is_linked_to_previous = False
     _page_number_footer(body)
+    # layout rule: cover, introduction, body, conclusion and references never share a page.
+    # (the intro follows a section break, so it is already at the top of its own page)
     _heading(d, "Introduction" if _EN[0] else "مقدمة")
-    for t in intro.split("\n\n"): _para(d, t.strip())
+    for t in intro.split("\n\n"): _para(d, finish_sentence(t.strip()))
     first = True
     for h, txt in sections:
         _heading(d, h, 16, WD_ALIGN_PARAGRAPH.LEFT if _EN[0] else WD_ALIGN_PARAGRAPH.RIGHT, break_before=first); first = False
-        for t in txt.split("\n\n"): _para(d, t.strip())
-    _heading(d, "Conclusion" if _EN[0] else "خاتمة")
-    for t in conclusion.split("\n\n"): _para(d, t.strip())
+        for t in txt.split("\n\n"): _para(d, finish_sentence(t.strip()))
+    _heading(d, "Conclusion" if _EN[0] else "خاتمة", break_before=True)
+    for t in conclusion.split("\n\n"): _para(d, finish_sentence(t.strip()))
     _heading(d, "References" if _EN[0] else "قائمة المراجع", break_before=True)
     for r in refs_text:
         is_ar = (not _EN[0]) and bool(re.search(r"[\u0600-\u06FF]", r))
-        p = _para(d, r, 14, False, WD_ALIGN_PARAGRAPH.RIGHT if is_ar else WD_ALIGN_PARAGRAPH.LEFT, 1.15, False)
+        p = _para(d, r, 14, False, WD_ALIGN_PARAGRAPH.RIGHT if is_ar else WD_ALIGN_PARAGRAPH.LEFT, 1.15, False, arabic_ref=is_ar)
         if not is_ar and not _EN[0]:  # foreign refs LTR inside Arabic doc
             bidi = p._p.pPr.find(qn("w:bidi"))
             if bidi is not None: p._p.pPr.remove(bidi)

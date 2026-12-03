@@ -1,4 +1,13 @@
-import os, json, time, base64, re, requests
+import os, json, time, base64, re, requests, threading
+_tls = threading.local()
+def set_pref(i):
+    """Rotate which model/provider this thread tries FIRST (parallel batches spread over the free capacity). 0 = the default order."""
+    _tls.off = int(i or 0)
+def get_pref():
+    return int(getattr(_tls, "off", 0) or 0)
+def _rot(seq):
+    o = get_pref() % (len(seq) or 1)
+    return list(seq[o:]) + list(seq[:o])
 KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 MODELS = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3.5-flash"]
 class LLMError(Exception): pass
@@ -34,18 +43,27 @@ def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=6
 # max_chars guards per-minute token caps (Groq free: 8K TPM). Text only: requests with media never leave Gemini.
 PROVIDERS = [
     {"name": "groq", "env": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions",
-     "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"], "max_chars": 12000, "extra": {"reasoning_effort": "low", "max_completion_tokens": 3500}},
-    {"name": "mistral", "env": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions",
-     "models": ["mistral-large-latest", "mistral-small-latest"], "max_chars": 200000, "extra": {}},
+     "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"], "vision": ["meta-llama/llama-4-scout-17b-16e-instruct"], "max_chars": 12000, "extra": {"reasoning_effort": "low", "max_completion_tokens": 3500}},
+    {"name": "mistral", "off": True, "env": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions",
+     "models": ["mistral-large-latest", "mistral-small-latest"], "vision": ["mistral-small-latest"], "max_chars": 200000, "extra": {}},
     {"name": "openrouter", "env": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions",
-     "models": ["openai/gpt-oss-120b:free"], "max_chars": 60000, "extra": {}},
+     "models": ["nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free"], "vision": ["nvidia/nemotron-3.5-super-vl:free"], "max_chars": 60000, "extra": {}},
+    {"name": "nvidia", "env": "NVIDIA_API_KEY", "url": "https://integrate.api.nvidia.com/v1/chat/completions",
+     "models": ["openai/gpt-oss-120b", "meta/llama-3.3-70b-instruct"], "vision": ["meta/llama-3.2-90b-vision-instruct"], "max_chars": 60000, "extra": {}},
+    {"name": "cloudflare", "env": "CF_API_TOKEN", "env2": "CF_ACCOUNT_ID", "url": "https://api.cloudflare.com/client/v4/accounts/{acct}/ai/v1/chat/completions",
+     "models": ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], "vision": [], "max_chars": 30000, "extra": {}},
 ]
 PFAIL = {}          # (provider, model) -> retry-after timestamp
 last_provider = [None]
 
 
 def _provider_key(p):
-    return os.environ.get(p["env"], "").strip()
+    if p.get("off"): return ""      # dropped provider: never called (no paid plan; Mohamed 12/3)
+    k = os.environ.get(p["env"], "").strip()
+    if p.get("env2") and not os.environ.get(p["env2"], "").strip(): return ""   # needs both values
+    return k
+def _provider_url(p):
+    return p["url"].replace("{acct}", os.environ.get(p.get("env2") or "", "").strip())
 
 
 def active_providers():
@@ -67,26 +85,33 @@ def _json_loose(t):
 
 def _fallback(prompt, system, json_mode, media, temperature, timeout):
     """Try each configured free provider once per model. Returns text/json, or None when nothing answered."""
-    if media: return None
-    for p in PROVIDERS:
+    img = None
+    if media:
+        if not str(media[0]).startswith("image/"): return None    # audio / documents stay on the main service
+        img = "data:%s;base64,%s" % (media[0], base64.b64encode(media[1]).decode())
+    for p in _rot(PROVIDERS):
         key = _provider_key(p)
         if not key: continue
         if len(prompt) + len(system or "") > p["max_chars"]: continue
-        for model in p["models"]:
+        for model in (p.get("vision", []) if img else p["models"]):
             if PFAIL.get((p["name"], model), 0) > time.time(): continue
             sysm = (system or "")
             if re.search(r"[\u0600-\u06FF]", prompt): sysm += ("\n" if sysm else "") + "Write in pure Arabic script only: do not insert English or other Latin-script words into Arabic sentences (use the Arabic term). Keep citations and DOIs exactly as given."
-            msgs = ([{"role": "system", "content": sysm}] if sysm else []) + [{"role": "user", "content": prompt}]
+            umsg = [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": img}}] if img else prompt
+            msgs = ([{"role": "system", "content": sysm}] if sysm else []) + [{"role": "user", "content": umsg}]
             body = {"model": model, "messages": msgs, "temperature": temperature}
             body.update(p["extra"])
-            if json_mode: body["messages"][-1]["content"] += "\n\nReturn ONLY valid JSON, no markdown fences."
+            if json_mode:
+                if img: body["messages"][-1]["content"][0]["text"] += "\n\nReturn ONLY valid JSON, no markdown fences."
+                else: body["messages"][-1]["content"] += "\n\nReturn ONLY valid JSON, no markdown fences."
             try:
-                r = requests.post(p["url"], headers={"Authorization": f"Bearer {key}"}, json=body, timeout=(10, timeout))
+                r = requests.post(_provider_url(p), headers={"Authorization": f"Bearer {key}"}, json=body, timeout=(10, timeout))
             except requests.exceptions.RequestException:
                 PFAIL[(p["name"], model)] = time.time() + 90; continue
             if r.status_code == 200:
                 try:
-                    t = r.json()["choices"][0]["message"]["content"] or ""
+                    ch = r.json()["choices"][0]; t = ch["message"]["content"] or ""
+                    if ch.get("finish_reason") == "length": continue   # cut off at the token cap: never hand a truncated text on as finished, try the next model
                     out = _json_loose(t) if json_mode else t
                     if json_mode or t.strip():
                         last_provider[0] = f"{p['name']}:{model}"
@@ -132,15 +157,15 @@ def text_try(model, prompt, timeout=120, temperature=0.0):
         break
     raise LLMError(f"{model} {r.status_code if r is not None else 'none'}")
 
-def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60):
+def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None):
     parts = [{"text": prompt}]
     if media: parts.append({"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}})
-    last = None; t0 = time.time()
+    last = None; t0 = time.time(); _budget = budget or 480
     for rnd in range(5):
-        order = [m for m in MODELS if FAIL.get(m, 0) < time.time()] or MODELS
+        order = _rot([m for m in MODELS if FAIL.get(m, 0) < time.time()] or MODELS)
         for model in order:
             for attempt in range(2):
-                if time.time() - t0 > 480: raise LLMError(last or "timeout")
+                if time.time() - t0 > _budget: raise LLMError(last or "timeout")
                 try: r = _call(model, parts, system, json_mode, temperature, timeout)
                 except requests.exceptions.RequestException as e:
                     last = f"{model} timeout"; FAIL[model] = time.time() + 90; break   # slow model: move to the next one
@@ -150,13 +175,47 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
                         return json.loads(t) if json_mode else t
                     except Exception as e: last = f"parse {e}"; break
                 last = f"{model} {r.status_code}"
+                quick = bool(active_providers())   # another provider is ready: move on at once instead of waiting here
                 if r.status_code == 429:
-                    if "per day" in r.text.lower() or "PerDay" in r.text: break
+                    if "per day" in r.text.lower() or "PerDay" in r.text: FAIL[model] = time.time() + 3600; break
+                    if quick: FAIL[model] = time.time() + 45; break
                     _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (attempt + 1)); continue
-                if r.status_code >= 500: _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(4 * (attempt + 1)); FAIL[model] = time.time() + 20; continue
+                if r.status_code >= 500:
+                    FAIL[model] = time.time() + 20
+                    if quick: break
+                    _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(4 * (attempt + 1)); continue
                 FAIL[model] = time.time() + 600; break
-        if rnd >= 1:
+        if True:   # every Gemini model failed this round: ask the other providers right away
             got = _fallback(prompt, system, json_mode, media, temperature, timeout)
             if got is not None: return got
         _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (rnd + 1))
     raise LLMError(last)
+
+
+# ---------------------------------------------------------------- audio fallback (speech to text), used only when every Gemini audio model failed
+AUDIO_PROVIDERS = [
+    {"name": "groq", "env": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/audio/transcriptions", "models": ["whisper-large-v3", "whisper-large-v3-turbo"]},
+    {"name": "mistral", "off": True, "env": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/audio/transcriptions", "models": ["voxtral-mini-latest"]},
+]
+def audio_fallback(media, timeout=150):
+    """Transcribe audio on a free provider. Returns the text, or None when no provider is set up or none answered. Never raises."""
+    mime, raw = media[0], media[1]
+    ext = {"audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/wav": "wav", "audio/x-wav": "wav", "audio/ogg": "ogg", "audio/webm": "webm", "audio/flac": "flac"}.get(str(mime).split(";")[0], "mp3")
+    for p in AUDIO_PROVIDERS:
+        key = os.environ.get(p["env"], "").strip()
+        if not key: continue
+        for model in p["models"]:
+            if PFAIL.get(("audio-" + p["name"], model), 0) > time.time(): continue
+            try:
+                r = requests.post(p["url"], headers={"Authorization": f"Bearer {key}"}, data={"model": model, "response_format": "json"},
+                                  files={"file": (f"audio.{ext}", raw, mime)}, timeout=(10, timeout))
+            except requests.exceptions.RequestException:
+                PFAIL[("audio-" + p["name"], model)] = time.time() + 90; continue
+            if r.status_code == 200:
+                try:
+                    t = (r.json().get("text") or "").strip()
+                    if t: last_provider[0] = f"{p['name']}:{model}"; return t
+                except Exception: pass
+                PFAIL[("audio-" + p["name"], model)] = time.time() + 60; continue
+            PFAIL[("audio-" + p["name"], model)] = time.time() + (120 if r.status_code == 429 else 600 if r.status_code < 500 else 30)
+    return None

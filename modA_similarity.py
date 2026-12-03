@@ -67,7 +67,7 @@ CHUNKS_TARGET = 40
 SHINGLE_N = 5
 MATCH_THRESHOLD = 0.25
 MAX_CANDIDATES = 8
-MAX_TEXT_CHARS = 120_000
+MAX_TEXT_CHARS = int(os.environ.get("SIM_MAX_CHARS", "3000000"))   # no more cutting a long thesis to its first third: passages are sampled over the WHOLE text
 
 # ويكيميديا تردّ 429 على أي User-Agent بلا وسيلة تواصل. يُفضّل أن يضبط المُجمِّع
 # MODA_CONTACT ببريد المالك أو رابط مستودعه.
@@ -1104,7 +1104,7 @@ def check_similarity(src: dict, workdir: str, progress=lambda msg: None) -> dict
         raise ValueError("النص قصير جدًا لفحص التشابه (أقل من 30 كلمة بعد التنظيف).")
 
     lang_hint = "ar" if len(re.findall(r"[\u0600-\u06ff]", text)) > len(text) * 0.15 else "en"
-    chunks_all = sample_chunks(text)
+    chunks_all = sample_chunks(text, target=(CHUNKS_TARGET if len(words) < 20000 else int(os.environ.get("SIM_TARGET_LONG", "60"))))
     chunks = [c for c in chunks_all if _chunk_usable(c["text"])] or chunks_all
     total = len(chunks)
 
@@ -1197,6 +1197,13 @@ def check_similarity(src: dict, workdir: str, progress=lambda msg: None) -> dict
         notes.append(f"فُحص {len(evaluated)} مقطعًا من {total} بسبب حد الوقت "
                      f"({DEADLINE_SIM / 60:.0f} دقائق).")
 
+    # honest coverage: how much of the text was really looked at, and whether an empty result can mean anything
+    cov_words = len(evaluated) * CHUNK_WORDS
+    cov_pct = round(min(100.0, 100.0 * cov_words / max(1, len(words))), 1)
+    answered = [r for r in evaluated if r.get("cands", 0) > 0]
+    partial = (cov_pct < 10.0) or (lang_hint == "ar" and len(answered) < max(3, int(0.5 * len(evaluated))))
+    notes.append(f"التغطية: فُحص {len(evaluated)} مقطعًا (حوالي {cov_words:,} كلمة من {len(words):,}) موزّعة على كل الملف = نحو {cov_pct:.1f}% من الكلمات. "
+                 f"المقاطع التي وجدنا لها مصادر للمقارنة: {len(answered)}.")
     off = [_SRC_NAMES[k] for k in _SRC_NAMES if _src_off(k)]
     if off:
         notes.append("تعذّر إكمال البحث في: " + "، ".join(off) +
@@ -1207,7 +1214,7 @@ def check_similarity(src: dict, workdir: str, progress=lambda msg: None) -> dict
     result = {
         "percent": pct,
         "valid": valid,
-        "verdict": _verdict(pct),
+        "verdict": _verdict(pct), "coverage_pct": cov_pct, "partial": partial, "answered": len(answered),
         "sources": sources,
         "chunks": results,
         "matched_chunks": [{"text": r["text"], "overlap_pct": round(r["overlap"] * 100, 1),
@@ -1248,6 +1255,7 @@ def check_similarity(src: dict, workdir: str, progress=lambda msg: None) -> dict
         notes_en.append("Search could not be completed in: " +
                         ", ".join(_SRC_NAMES_EN[k] for k in _SRC_NAMES if _src_off(k)) +
                         " (rate limit or outage); the percentage may be lower than the real one.")
+    notes_en.append(f"Coverage: {len(evaluated)} passages (about {cov_words:,} of {len(words):,} words) spread over the whole file = about {cov_pct:.1f}% of the words; {len(answered)} passages had sources to compare against.")
     notes_en.append("This is an approximate estimate against open sources only; it is not "
                     "a replacement for Turnitin or any official check, and a low number "
                     "does not prove originality.")
@@ -1263,9 +1271,13 @@ def check_similarity(src: dict, workdir: str, progress=lambda msg: None) -> dict
         notes_en.append("The report could not be converted to PDF (libreoffice).")
 
     # نص المحادثة
-    lines = [f"🔍 نتيجة فحص التشابه التقديري: {pct:.1f}% — {_verdict(pct)}",
-             f"المقاطع المطابقة: {len(matched)} من {len(evaluated)} مقطعًا "
-             f"({len(words):,} كلمة مفحوصة)."]
+    if partial and not matched:
+        lines = ["🔍 لم يظهر أي تطابق في المصادر المفتوحة اللي قدرنا نبحث فيها (فحص جزئي).",
+                 "⚠️ ده مش معناه إن النص أصلي: المصادر دي أغلبها أبحاث إنجليزية وعدد قليل من النصوص العربية الكاملة، فالنتيجة الفاضية هنا مش مقياس موثوق."]
+    else:
+        lines = [f"🔍 نتيجة فحص التشابه التقديري: {pct:.1f}% — {_verdict(pct)}"]
+    lines += [f"المقاطع المطابقة: {len(matched)} من {len(evaluated)} مقطعًا.",
+              f"التغطية: فحصنا حوالي {cov_words:,} كلمة من {len(words):,} ({cov_pct:.1f}% من الكلمات)، موزّعة على كل الملف مش على أوله بس. المقاطع اللي لقينا لها مصادر نقارن بيها: {len(answered)}."]
     if not valid:
         lines = ["⚠️ تعذّر إتمام الفحص: لم نصل إلى قواعد البيانات المفتوحة. "
                  "النتيجة غير صالحة، أعد المحاولة.", ""]

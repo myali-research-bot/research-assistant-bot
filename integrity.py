@@ -117,22 +117,41 @@ def _sentence_span(text, pos):
 
 def check_citations(text, refs):
     """Strip citations that point to no listed reference. Returns (clean_text, stats).
-    A bad parenthetical citation loses just its bracket; a bad narrative citation loses its
-    whole sentence, so text never ends in a fragment like "...سعت دراسة M."""
+    A bad parenthetical citation loses just its bracket; inside a multi bracket "(A, 2020; B, 2021)"
+    only the unmatched parts are dropped and the bracket is rebuilt around the verified ones, so a bad
+    part can never survive next to a good one; a bad narrative citation loses its whole sentence,
+    so text never ends in a fragment like "...سعت دراسة M."""
     cites = find_citations(text)
     ok, bad, used = 0, 0, set()
-    spans = []
+    dels, edits, brackets = [], [], {}
     for c in cites:
         i = _match(c["name"], c["year"], refs)
         if i is None:
             bad += 1
             if c["multi"]:
-                continue  # one part of "(A, 2020; B, 2021)" is bad: removing the bracket would kill the good cite too
-            spans.append(c["span"] if c["paren"] else _sentence_span(text, c["span"][0]))
+                brackets.setdefault(c["span"], True)
+            else:
+                dels.append(c["span"] if c["paren"] else _sentence_span(text, c["span"][0]))
         else:
             ok += 1; used.add(i)
-    for s, e in sorted(set(spans), reverse=True):
-        text = text[:s] + text[e:]
+    for span in brackets:
+        s, e = span
+        inner = text[s + 1:e - 1]
+        kept = []
+        for p in re.split(r"[;؛]", inner):
+            y = re.search(r"(" + _YEAR + r")", p)
+            if y and _match(p[:y.start()].strip(" ,،"), y.group(1), refs) is not None:
+                kept.append(p.strip())
+        if not kept:
+            dels.append(span)            # every part of the bracket is bogus: the bracket goes
+        elif len(kept) < len([p for p in re.split(r"[;؛]", inner) if re.search(_YEAR, p)]):
+            sep = "؛ " if re.search(r"[\u0600-\u06FF]", inner) else "; "
+            edits.append((s, e, "(" + sep.join(kept) + ")"))
+    dels = sorted(set(dels))
+    edits = [ed for ed in edits if not any(s <= ed[0] and ed[1] <= e for s, e in dels)]
+    ops = [(s, e, None) for s, e in dels] + edits
+    for s, e, r in sorted(ops, key=lambda o: -o[0]):
+        text = text[:s] + ("" if r is None else r) + text[e:]
     text = re.sub(r"\s+([.,،؛:])", r"\1", re.sub(r"[ \t]{2,}", " ", text))
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text, {"found": len(cites), "matched": ok, "removed": bad, "used": used}

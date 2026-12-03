@@ -118,14 +118,57 @@ def _set_par_text(p, new, rtl):
         for e in rPr.findall(qn("w:rtl")): rPr.remove(e)
         if rtl: rPr.append(OxmlElement("w:rtl"))
     if rtl: pPr.append(OxmlElement("w:bidi"))
+_URLISH = None
+def _urlish(t):
+    import re as _re
+    t = (t or "").strip()
+    return bool(t) and " " not in t and bool(_re.fullmatch(r"(https?://\S+|www\.\S+|\S+@\S+\.\S+|[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+(/\S*)?)", t))
+def _all_runs(p):
+    from docx.oxml.ns import qn
+    from docx.text.run import Run
+    return [Run(r, p) for r in p._p.xpath(".//w:r") if r.findall(qn("w:t"))]
+def _fmt_key(r):
+    f = r.font
+    col = None
+    try: col = f.color.rgb if f.color is not None and f.color.type is not None else None
+    except Exception: col = None
+    return (bool(f.bold), bool(f.italic), f.underline and str(f.underline), str(col), f.size and int(f.size), f.name)
+def _is_mixed(p, runs):
+    from docx.oxml.ns import qn
+    if len(runs) <= 1: return False
+    if p._p.findall(qn("w:hyperlink")): return True
+    return len({_fmt_key(r) for r in runs}) > 1
+def _rtl_flags(p, runs, rtl):
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    pPr = p._p.get_or_add_pPr()
+    for e in pPr.findall(qn("w:bidi")): pPr.remove(e)
+    for r in runs:
+        rPr = r._r.get_or_add_rPr()
+        for e in rPr.findall(qn("w:rtl")): rPr.remove(e)
+        if rtl: rPr.append(OxmlElement("w:rtl"))
+    if rtl: pPr.append(OxmlElement("w:bidi"))
 def translate_docx(src, out, tr):
+    """Whole-paragraph translation when the paragraph has one style. When styles differ inside a paragraph (bold/underline/italic/colour
+    or hyperlinks) each run is translated on its own so every part keeps its own style and nothing is doubled; links that are just an address stay as they are."""
     import docx
-    d = docx.Document(src); pars = list(_w_paragraphs(d))
-    tr.translate_all([p.text for p in pars if p.text.strip()])
-    rtl = _rtl(tr.lang); n = 0
+    d = docx.Document(src); pars = list(_w_paragraphs(d)); plan = []; strings = []
     for p in pars:
-        if p.text.strip() and _has_letters(p.text):
-            _set_par_text(p, tr.get(p.text), rtl); n += 1
+        runs = _all_runs(p); text = "".join(r.text for r in runs) if runs else p.text
+        if not text.strip() or not _has_letters(text): continue
+        if _is_mixed(p, runs):
+            parts = [r for r in runs if r.text.strip() and _has_letters(r.text) and not _urlish(r.text)]
+            plan.append(("mixed", p, runs, parts)); strings += [r.text for r in parts]
+        else:
+            plan.append(("whole", p, runs, None)); strings.append(p.text)
+    tr.translate_all(strings)
+    rtl = _rtl(tr.lang); n = 0
+    for kind, p, runs, parts in plan:
+        if kind == "whole": _set_par_text(p, tr.get(p.text), rtl)
+        else:
+            for r in parts: r.text = tr.get(r.text)
+            _rtl_flags(p, runs, rtl)
+        n += 1
     d.save(out); return n
 
 # ------------------------------------------------------------------ pptx

@@ -243,6 +243,41 @@ def _pdftotext(pdf, page, bbox=None, timeout=60):
         return ""
 
 
+def _mu_lines(pdf, page, bbox=None):
+    """Visual lines of one page in LOGICAL order (MuPDF gets Arabic/English runs and digits in the right order; pdftotext
+    returns visual chunks). None when MuPDF is not available or fails, so the caller falls back to pdftotext."""
+    try:
+        import pymupdf
+    except Exception:
+        try:
+            import fitz as pymupdf
+        except Exception:
+            return None
+    try:
+        doc = pymupdf.open(pdf)
+        try:
+            pg = doc[page - 1]
+            clip = pymupdf.Rect(*bbox) if bbox else None
+            d = pg.get_text("dict", clip=clip)
+            lines = []
+            for b in d.get("blocks", []):
+                for l in b.get("lines", []):
+                    t = "".join(sp.get("text", "") for sp in l.get("spans", []))
+                    if t.strip():
+                        lines.append((l["bbox"][1], l["bbox"][0], t))
+        finally:
+            doc.close()
+        lines.sort(key=lambda x: (round(x[0] / 3), x[1]))
+        txt = "\n".join(t for _y, _x, t in lines) + "\n"
+        # MuPDF drops the space glyph between a run of one script and the next (Arabic|digits|Latin): put it back
+        ar = "\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF"
+        txt = re.sub(r"([%s])([A-Za-z0-9])" % ar, r"\1 \2", txt)
+        txt = re.sub(r"([A-Za-z0-9])([%s])" % ar, r"\1 \2", txt)
+        return txt
+    except Exception:
+        return None
+
+
 def _page_lines_style(page, y0, y1):
     """Visual lines (top, bottom, size, bold) between y0 and y1 from pdfplumber chars."""
     chars = [c for c in page.chars if c["top"] >= y0 - 1 and c["bottom"] <= y1 + 1
@@ -264,6 +299,20 @@ def _page_lines_style(page, y0, y1):
         out.append({"top": L["top"], "bottom": L["bottom"], "size": size,
                     "bold": nb > 0.7 * len(L["chars"])})
     return out
+
+
+def _script(s):
+    """'ar' / 'en' when one script clearly dominates the letters of s, else None (mixed)."""
+    ar = sum(1 for c in s if _AR_RE.match(c)); la = sum(1 for c in s if c.isascii() and c.isalpha())
+    if ar + la < 3: return None
+    if ar >= 0.85 * (ar + la): return "ar"
+    if la >= 0.85 * (ar + la): return "en"
+    return None
+
+def _dir_flip(prev, line):
+    """A wrapped paragraph keeps its language; a line that is purely Arabic after a purely English one (or the reverse) starts a new paragraph."""
+    a, b = _script(prev[-120:]), _script(line)
+    return bool(a and b and a != b)
 
 
 def _segment_paragraphs(raw, styles, body_size):
@@ -294,6 +343,8 @@ def _segment_paragraphs(raw, styles, body_size):
             kind = "h2"
         new = cur is None or pending_break or kind != "p" or cur["kind"] != "p"
         if not new and _BULLET_RE.match(t):
+            new = True
+        if not new and _dir_flip(cur["text"], t):
             new = True
         if not new and st and leading and prev_top is not None and st["top"] - prev_top > leading * 1.3:
             new = True
@@ -346,6 +397,10 @@ def _extract_page(pdf, plumber_page, pno):
             raw = _pdftotext(pdf, pno, (0, y0, W, y1)) if tables else _pdftotext(pdf, pno)
             if not _clean(raw):
                 continue
+            if _AR_RE.search(raw):          # Arabic or mixed text: take the lines in logical order from MuPDF
+                mu = _mu_lines(pdf, pno, (0, y0, W, y1) if tables else None)
+                if mu and _clean(mu):
+                    raw = mu
             styles = _page_lines_style(plumber_page, y0, y1)
             for text, kind in _segment_paragraphs(raw, styles, body):
                 blocks.append((kind, text))
@@ -501,6 +556,45 @@ def _ocr_text_to_blocks(txt):
 
 
 # ------------------------------------------------------------ pdf -> word
+def _layout_page(pdf, page, deadline):
+    """One scanned page -> ocr_layout doc (alignment, bold, tables, stamps kept), or None."""
+    import ocr_layout
+    png = _render_png(pdf, page, dpi=130)
+    if not png: return None
+    for attempt in range(3):
+        if time.time() > deadline: break
+        try:
+            d = ocr_layout.extract(png, "image/png")
+            if d and d.get("blocks"): return d
+        except Exception:
+            pass
+        time.sleep(3 * (attempt + 1))
+    return None
+
+
+def _layout_scanned(pdf_path, low, deadline, progress, res):
+    """Scanned PDF: every page goes through the layout reader; pages stay pages (pagebreak between them). None if nothing could be read."""
+    import ocr_layout
+    todo = low[:MAX_OCR_PAGES]
+    docs = {}
+    done = 0
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        futs = {p: ex.submit(_layout_page, pdf_path, p, deadline) for p in todo}
+        for p in todo:
+            docs[p] = futs[p].result(); done += 1
+            _safe(progress, f"@w {done}/{len(todo)}")
+    ok = [p for p in todo if docs.get(p)]
+    if not ok: return None
+    failed = [p for p in todo if not docs.get(p)]
+    seq = []
+    for p in range(1, res["pages"] + 1):
+        if p in docs and docs[p]: seq.append(docs[p])
+        elif p in docs: seq.append(ocr_layout.parse_doc({"blocks": [{"type": "note", "text": f"[تعذرت قراءة الصفحة {p} لانشغال الخدمة، أعد المحاولة لاحقا]"}]}))
+        elif p in low: seq.append(ocr_layout.parse_doc({"blocks": [{"type": "note", "text": f"[لم تتم قراءة الصفحة {p}: تجاوزت حد الصفحات الممسوحة]"}]}))
+    res["failed_ocr"] = failed; res["ocr_pages"] = len(ok)
+    return ocr_layout.merge_pages(seq)
+
+
 def _extract_pdf(pdf_path, progress, deadline, allow_ocr=True):
     import pdfplumber
     res = {"blocks": [], "pages": 0, "mode": "text", "notes": [], "ocr_pages": 0, "failed_ocr": []}
@@ -530,6 +624,20 @@ def _extract_pdf(pdf_path, progress, deadline, allow_ocr=True):
             _safe(progress, f"@w {i}/{limit}")
     n_low = len(low)
     scanned_doc = limit > 0 and n_low >= max(1, int(0.8 * limit))
+    if n_low and allow_ocr and scanned_doc:
+        try:
+            _safe(progress, "🔍 جاري قراءة الصفحات الممسوحة مع الحفاظ على التنسيق...")
+            lay = _layout_scanned(pdf_path, low, deadline, progress, res)
+        except Exception:
+            lay = None
+        if lay:
+            import ocr_layout
+            res["mode"] = "scanned"; res["layout"] = lay
+            res["notes"].append("الملف ممسوح ضوئيا (صور بلا نص قابل للنسخ)، فقرأت كل صفحة بالذكاء الاصطناعي وحافظت على ترتيب السطور والجداول والمحاذاة وكل صفحة في صفحتها. "
+                                "راجع علامات [؟] لأنها أماكن مش واضحة، خصوصا الأرقام والأسماء.")
+            if res["failed_ocr"]: res["notes"].append("تعذرت قراءة الصفحات: " + "، ".join(map(str, res["failed_ocr"])) + ".")
+            res["blocks"] = [("p", ocr_layout.to_text(lay))]
+            return res
     if n_low and allow_ocr:
         if scanned_doc:
             res["mode"] = "scanned"
@@ -628,7 +736,11 @@ def pdf_to_word(pdf_path, workdir, progress=lambda msg: None):
         final = os.path.join(workdir, stem + ".docx")
         mine = os.path.join(workdir, "_mine.docx")
         _safe(progress, "📝 جاري بناء ملف Word...")
-        _build_docx(blocks, mine, _ar_ratio(text_all) >= 0.4)
+        if res.get("layout"):
+            import ocr_layout
+            ocr_layout.to_docx(res["layout"], mine)
+        else:
+            _build_docx(blocks, mine, _ar_ratio(text_all) >= 0.4)
         chosen, engine = mine, "الاستخراج النصي"
         if res["mode"] != "text":
             engine = "قراءة آلية بالذكاء الاصطناعي للصفحات الممسوحة"
@@ -663,8 +775,10 @@ def pdf_to_word(pdf_path, workdir, progress=lambda msg: None):
             lines.append("⚠️ الملف ممسوح ضوئيا، النص مقروء آليا وقد يحتوي أخطاء، راجعه.")
         lines.append(f"استغرق التحويل {int(time.time() - t0)} ثانية.")
         _safe(progress, "✅ اكتمل التحويل")
-        return {"files": [{"path": final, "caption": "Word"}],
-                "text": "\n".join(lines)[:3500], "notes": "\n".join(notes)}
+        out = {"files": [{"path": final, "caption": "Word"}],
+               "text": "\n".join(lines)[:3500], "notes": "\n".join(notes)}
+        if res.get("layout"): out["layout_doc"] = res["layout"]
+        return out
     except Exception as e:
         return {"files": [], "text": "حدث خطأ أثناء التحويل، لم يكتمل الملف.",
                 "notes": f"خطأ داخلي: {type(e).__name__}: {str(e)[:200]}. " + " ".join(notes)}

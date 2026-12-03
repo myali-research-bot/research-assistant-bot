@@ -47,31 +47,31 @@ _Q = [
     ("target", "بتقدّم على إيه؟ وظيفة، تدريب، أو منحة؟\nمثال: محاسب مبتدئ - أو: تدريب صيفي في بنك", "What are you applying for: a job, internship or grant?\nExample: junior accountant - or: summer internship at a bank", [], True),
     ("objective", "جملة أو اتنين عن نفسك وعايز توصل لإيه، بكلامك العادي وأنا هحسّنها.\nمثال: خريج تجارة بحب الشغل المحاسبي وعايز أتعلم في شركة كبيرة.\nلو مش عارف تكتب اضغط (ما عنديش).",
      "One or two sentences about yourself and your goal, in your own words - I will polish them.\nExample: commerce graduate who enjoys accounting and wants to grow in a large company.\nOr tap (I have none).",
-     [(_NONE_AR + " / " + _NONE_EN, "")], False),
+     [(_NONE_AR, "")], False),
     ("education", "مؤهلك ومدرستك أو جامعتك وسنة التخرج (والتقدير أو المجموع لو تحب).\nمثال: بكالوريوس تجارة قسم محاسبة، جامعة الزقازيق، 2025، تقدير جيد جداً",
      "Your degree, school or university, graduation year (and grade if you like).\nExample: B.Com Accounting, Zagazig University, 2025, very good", [], True),
     ("experience", "اشتغلت أو اتدربت في حتة قبل كده؟ اكتب المكان والمدة وكنت بتعمل إيه.\nمثال: تدريب شهرين في مكتب محاسبة، كنت بسجّل قيود اليومية.\nلو لسه ما اشتغلتش اضغط (ما عنديش).",
      "Any work or internship? Write the place, the period and what you did.\nExample: two-month internship at an accounting office, recorded daily entries.\nOr tap (I have none).",
-     [(_NONE_AR + " / " + _NONE_EN, "")], False),
+     [(_NONE_AR, "")], False),
     ("projects", "عندك مشاريع دراسية أو شخصية (زي مشروع التخرج)؟ اكتب اسمه وعملت إيه فيه.\nمثال: مشروع تخرج عن تحليل بيانات المبيعات.\nلو مفيش اضغط (ما عنديش).",
      "Any study or personal projects (like a graduation project)? Name it and say what you did.\nExample: graduation project on sales data analysis.\nOr tap (I have none).",
-     [(_NONE_AR + " / " + _NONE_EN, "")], False),
+     [(_NONE_AR, "")], False),
     ("activities", "شاركت في أنشطة أو تطوع أو عضويات؟\nمثال: عضو فريق تنظيم في أسرة بالجامعة.\nلو مفيش اضغط (ما عنديش).",
      "Any activities, volunteering or memberships?\nExample: organising-team member in a university student club.\nOr tap (I have none).",
-     [(_NONE_AR + " / " + _NONE_EN, "")], False),
+     [(_NONE_AR, "")], False),
     ("skills", "مهاراتك مفصولة بفواصل.\nمثال: إكسل، Word، شغل جماعي، إدارة وقت", "Your skills, separated by commas.\nExample: Excel, Word, teamwork, time management", [], True),
     ("languages", "اللغات اللي بتعرفها ومستواك في كل واحدة.\nمثال: عربي (لغة أم)، إنجليزي (جيد)", "Languages you know and your level in each.\nExample: Arabic (native), English (good)", [], True),
     ("courses", "كورسات أو شهادات خدتها؟\nمثال: ICDL - كورس محاسبة من يوديمي 2024.\nلو مفيش اضغط (ما عنديش).",
-     "Any courses or certificates?\nExample: ICDL - accounting course on Udemy, 2024.\nOr tap (I have none).", [(_NONE_AR + " / " + _NONE_EN, "")], False),
+     "Any courses or certificates?\nExample: ICDL - accounting course on Udemy, 2024.\nOr tap (I have none).", [(_NONE_AR, "")], False),
     ("extra", "معلومات إضافية لو مطلوبة: الجنسية، رخصة القيادة، الموقف من التجنيد، تاريخ الميلاد.\nمثال: مصري، رخصة قيادة سارية، أديت الخدمة.\nلو مفيش اضغط (ما عنديش).",
      "Extra info if needed: nationality, driving licence, military status, date of birth.\nExample: Egyptian, valid driving licence.\nOr tap (I have none).",
-     [(_NONE_AR + " / " + _NONE_EN, "")], False),
+     [(_NONE_AR, "")], False),
     ("city", "المدينة اللي ساكن فيها، ورابط لينكدإن لو عندك (مش لازم).\nمثال: الزقازيق - linkedin.com/in/username",
      "Your city, and your LinkedIn link if you have one (optional).\nExample: Zagazig - linkedin.com/in/username",
-     [(_NONE_AR + " / " + _NONE_EN, "")], False),
+     [(_NONE_AR, "")], False),
     ("job_post", "عايز خطاب تقديم (cover letter) للوظيفة؟ الصق إعلان الوظيفة أو اسم الشركة والوظيفة.\nلو مش عايز اضغط (ما عنديش).",
      "Want a cover letter? Paste the job ad or the company + role.\nOr tap (I have none).",
-     [(_NONE_AR + " / " + _NONE_EN, "")], False),
+     [(_NONE_AR, "")], False),
 ]
 REQUIRED = [q[0] for q in _Q if q[4]]
 SKIP_WORDS = {"", "skip", "تخطي", "ما عنديش", "ما عندي", "i have none", "none", "no", "لا",
@@ -348,11 +348,85 @@ def _stem_in(st, others):
     return any(_smatch(st, o) for o in others)
 
 
-_FILLER_STEMS = {_stem(w) for w in "اشتغل اشتغلت كنت كنا بعمل بشتغل بساعد ساعدت بحب بعرف عرفت شويه كويس كويسه لسه برضه برضو حاجه حاجات شغل يعني كده كدا كتير بتاع بتاعت عندي عندنا معايا عايز عاوز".split()}
+_FILLER_STEMS = {_stem(w) for w in "اشتغل اشتغلت كنت كنا بعمل بشتغل بساعد ساعدت بحب بعرف عرفت شويه كويس كويسه لسه برضه برضو حاجه حاجات شغل يعني كده كدا كتير بتاع بتاعت عندي عندنا معايا عايز عاوز اعمل اعرف معنديش ماعنديش سنين دا ده دي ولا رخص طبعا بقالي بقاله ولاحاجه خبره خبرات".split()}
 
 _MODEST_WORDS = ("متقدم متقدمه خبير خبيره اتقان متمكن متمكنه ممتاز ممتازه قوي قويه محترف محترفه احترافي احترافيه بارع بارعه رائد رائده "
                  "متفوق متفوقه متميز متميزه ناجح ناجحه متعمق متعمقه اجادة اتقان ماهر ماهرة اجاده advanced expert proficient senior excellent strong outstanding seasoned mastering").split()
 _MODEST_NORM = {_norm(w) for w in _MODEST_WORDS}
+
+_COLLOQ_WORDS = "بعرف معنديش ماعنديش كويس كويسه بحب بيحب دا ده كده كدا يعني ولا حاجه عايز عاوز عايزه بشتغل بتاع بتاعت عندي معايا كتير لسه برضه برضو شويه خالص اوي حاجه حاجات".split()
+_COLLOQ_STEMS = {_stem(w) for w in _COLLOQ_WORDS}
+_COLLOQ_RE = re.compile(r"(^|\s)(دا|ده|كده|كدا|ولا\s+حاجة|ولا\s+حاجه)(\s|$|[.,،])")
+
+
+_SKILL_MAP = [
+    (r"وورد|وررد", "Word"), (r"بور\s*بوينت|باوربوينت|بوربوينت|بور بوينت", "PowerPoint"),
+    (r"اكسل|إكسل|اكسيل|إكسيل", "Excel"), (r"اكسس|أكسس", "Access"), (r"اوتلوك", "Outlook"),
+    (r"بدي\s*اف|بي\s*دي\s*إف|بي\s*دي\s*اف|pdf", "PDF"),
+    (r"ادار[هة]\s*الوقت", "إدارة الوقت"), (r"تيم|العمل\s*الجماعي|فريق", "العمل الجماعي"),
+    (r"ايميل|بريد\s*الكتروني|بريد\s*إلكتروني", "البريد الإلكتروني"), (r"طباعة", "الطباعة"),
+    (r"اكواد|برمجة", "البرمجة"), (r"تصميم", "التصميم"),
+]
+
+
+def _skills_formal(items):
+    """Deterministic formal skills line when the model keeps colloquial wording: pull the known tools/time-management
+    terms out of the sentence in order. Facts only, nothing invented; returns [] when nothing is recognised."""
+    out = []
+    for it in (items or []):
+        t = _norm(_s(it))
+        for pat, name in _SKILL_MAP:
+            if re.search(pat, t) and name not in out:
+                out.append(name)
+    return out
+
+
+def _flat_str(v):
+    """The model sometimes returns objects for list-of-text fields (courses/skills/...); flatten to plain lines."""
+    out = []
+    for x in (v or []):
+        if isinstance(x, dict):
+            parts = [_s(x.get("title")), _s(x.get("org")), _s(x.get("years"))]
+            line = " - ".join([p for p in parts if p])
+            if line:
+                out.append(line)
+        elif isinstance(x, str):
+            if x.strip():
+                out.append(x.strip())
+    return out
+
+
+def _extra_formal(items):
+    """Deterministic formal rewrite of the 'extra' line when the model keeps colloquial wording.
+    Keeps only clear facts (nationality, residence); ambiguous colloquial clauses are left out, never printed as chat."""
+    out = []; dropped = False
+    for it in (items or []):
+        t = _s(it)
+        if not t:
+            continue
+        rest = t
+        m = re.search(r"(مصري|مصريه|مصرية)\s*(?:من|من\s+ال)?\s*([\u0600-\u06FF ]{2,40})", t)
+        if m:
+            words = [w for w in m.group(2).split() if not _has_colloq(w) and _stem(w) not in _FILLER_STEMS][:2]
+            if words:
+                out.append("الجنسية: مصري، محل الإقامة: " + " ".join(words))
+                if _has_colloq(t):
+                    dropped = True
+            rest = t.replace(m.group(0), "")
+        if _has_colloq(rest):
+            dropped = True
+        elif rest.strip(" ،.،"):
+            out.append(rest.strip(" ،.،"))
+    return out, dropped
+
+
+def _has_colloq(v):
+    """True when a value still reads like Egyptian chat (عامية); a CV must be fusha."""
+    t = json.dumps(v, ensure_ascii=False) if isinstance(v, (list, tuple, dict)) else str(v or "")
+    t = _norm(t)
+    if _COLLOQ_RE.search(t):
+        return True
+    return bool({_stem(w) for w in re.findall(r"\w+", t)} & _COLLOQ_STEMS)
 
 
 def _edit1(a, b):
@@ -379,9 +453,23 @@ def _edit1(a, b):
     return True
 
 
+_TOOL_ALIASES = {
+    "word": "ورد وورد", "excel": "اكسل اكسيل", "powerpoint": "بور بوينت بوربوينت باوربوينت بوروبوينت باور", "power point": "بور بوينت باوربوينت",
+    "pdf": "بدي بي دي اف", "access": "اكسس", "outlook": "اوتلوك", "photoshop": "فوتوشوب", "spss": "اس بي اس اس", "email": "ايميل", "excel.": "اكسل",
+    "microsoft": "ميكروسوفت مايكروسوفت", "office": "اوفيس اوفس", "teams": "تيمز", "zoom": "زوم", "autocad": "اوتوكاد",
+}
+def _alias_expand(v):
+    """The model writes tool names in Latin (Word, PowerPoint, PDF); the student wrote them in Arabic letters. Count those as the same word."""
+    low = (v or "").lower(); extra = []
+    for lat, ar in _TOOL_ALIASES.items():
+        if lat in low:
+            for a in ar.split(): extra += [a, "و" + a]
+    return v + " " + " ".join(extra) if extra else v
+
 def _distinctive_missing(value, source):
     """Distinctive source content words (normalized len>=4, not filler, not digits) that vanished from the polished value."""
     v = json.dumps(value, ensure_ascii=False) if isinstance(value, (list, tuple, dict)) else str(value or "")
+    v = _alias_expand(v)
     vs = _stems(v)
     missing = []
     for w in re.findall(r"\w+", _norm(source)):
@@ -546,7 +634,7 @@ def _fallback_summary(d, lang):
     e0 = edu[0] if edu else {}
     deg = _s(e0.get("title")) if isinstance(e0, dict) else ""
     org = _s(e0.get("org")) if isinstance(e0, dict) else ""
-    sk = _clean_list(d.get("skills"))[:4]
+    sk = [x for x in _clean_list(d.get("skills")) if x and len(x.split()) <= 4 and not _has_colloq(x)][:4]
     if lang == "ar":
         parts = [f"أتطلع إلى العمل في: {t}." if t else ""]
         if deg: parts.append(f"أحمل {deg}" + (f" من {org}" if org else "") + ".")
@@ -579,6 +667,8 @@ def structure(raw, lang="ar", progress=None, notes=None):
              "Never add jobs, degrees, employers, dates, numbers, skills or achievements. IMPROVE the wording: fix grammar and "
              "spelling, use professional CV phrasing, split entries, and turn the user's own described duties into short "
              "action-verb bullets, keeping every fact unchanged (including every place, organization and named tool). "
+             "Rewrite colloquial Egyptian (عامية) into formal fusha everywhere: a CV line must never read like a chat message. "
+             "Words like بعرف / معنديش / دا / كده / ولا حاجة must not appear in the output. "
              "NEVER upgrade level or quality claims: if the user says good/كويس, write جيد or جيد جداً - never متقدم, خبير, ممتاز, قوي, محترف or احترافي, "
              "and never add adjectives about work environments or personal qualities. Write bullets directly, without openers like 'الحصول على'. "
              "summary: 2-3 modest fact-only sentences (never use إجادة/إتقان/ماهر: say استخدام or العمل على instead) polishing the user's own profile text; if none was given, write a short summary using ONLY the target role, education and skills given (no claims about experience level, years, skill strength or personal qualities). Keep missing fields empty.\n"
@@ -599,6 +689,8 @@ def structure(raw, lang="ar", progress=None, notes=None):
         bad = []
         for k in ("education", "experience", "projects", "activities", "extra", "skills", "languages", "courses", "contact"):
             v = got.get(k)
+            if v and k in ("skills", "languages", "courses", "extra", "contact"):
+                v = _flat_str(v) or v
             if v:
                 v = _strip_filler(_spell_snap(v, src))
             if v and _polish_ok(k, v, str(raw.get(k, "")), src):
@@ -635,6 +727,48 @@ def structure(raw, lang="ar", progress=None, notes=None):
                 pass
         if bad:
             notes.append("kept your original wording for: " + ", ".join(bad))
+        # fusha pass: a field that still reads like chat gets one focused rewrite, guarded by the same fact checks
+        _fix = [k for k in ("skills", "extra", "languages", "courses", "summary",
+                            "education", "experience", "projects", "activities")
+                if out.get(k) and _has_colloq(out.get(k))]
+        for k in _fix:
+            try:
+                q = ("The value below is a CV field written in Egyptian colloquial Arabic. Rewrite its WORDING in "
+                     "formal Modern Standard Arabic (fusha) - the exact words are NOT to be preserved, only the facts. "
+                     "Example: \"بعرف اعمل كل دا وورد وبدي اف\" becomes \"استخدام برامج Word وملفات PDF\" - same meaning, "
+                     "formal wording. Keep every fact, name, place, number, date and tool; add nothing new. "
+                     "For a list field return a list of short formal items. Never leave a colloquial word "
+                     "(بعرف, معنديش, دا, كده, بحب, ولا حاجة ...) in the output. "
+                     "Return ONLY the rewritten value as JSON, same shape as the input.\n"
+                     + json.dumps(out[k], ensure_ascii=False))
+                nv = None
+                for _a in range(2):
+                    try:
+                        nv = _json_from(_ask(q))
+                    except Exception:
+                        nv = None
+                    if nv is not None and not _has_colloq(nv):
+                        break
+                ok_shape = (isinstance(nv, list) and isinstance(out[k], list) and len(nv) == len(out[k])) or \
+                           (isinstance(nv, str) and isinstance(out[k], str))
+                if ok_shape and not _has_colloq(nv) and _polish_ok(k, nv, str(raw.get(k, "")), src):
+                    out[k] = nv
+                else:
+                    if k == "skills" and isinstance(out[k], list):
+                        sk2 = _skills_formal(out[k])
+                        if sk2:
+                            out[k] = sk2
+                            continue
+                    if k == "extra" and isinstance(out[k], list):
+                        nv2, dr = _extra_formal(out[k])
+                        if nv2 and not _has_colloq(nv2):
+                            out[k] = nv2
+                            if dr:
+                                notes.append("شيلت جزء من السطر الإضافي لأنه مش واضح (معنديش رخص ولا حاجة) - لو تقصد رخصة قيادة قولي وأنا أضيفها")
+                            continue
+                    notes.append("kept your original wording for: " + k)
+            except Exception:
+                notes.append("kept your original wording for: " + k)
         for k in list(out):
             if k.startswith("_"):
                 continue
@@ -1055,6 +1189,48 @@ def build_cover_letter(data, job, out_dir, lang="ar", progress=None):
         return {"files": [path] + ([pdf] if pdf else []), "text": txt, "notes": notes}
     except Exception as e:
         return {"files": [], "text": f"error: {e}", "notes": notes}
+
+
+def _walk_strings(v, out):
+    if isinstance(v, str): out.append(v)
+    elif isinstance(v, list):
+        for x in v: _walk_strings(x, out)
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            if not str(k).startswith("_"): _walk_strings(x, out)
+def _shape(v):
+    if isinstance(v, str): return "s"
+    if isinstance(v, list): return [_shape(x) for x in v]
+    if isinstance(v, dict): return {k: _shape(x) for k, x in v.items() if not str(k).startswith("_")}
+    return type(v).__name__
+def _digits(s):
+    import re as _r
+    return sorted(_r.findall(r"\d+", str(s).translate(str.maketrans("\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669", "0123456789"))))
+def translate_cv(data, to="en", ask=None):
+    """Faithful translation of an already polished CV dict. Same structure, no added facts: the shape (keys, list lengths) and every number,
+    e-mail and phone must be identical, otherwise returns None (caller keeps the original and says so)."""
+    import json as _j
+    ask = ask or _ask
+    clean = {k: v for k, v in data.items() if not str(k).startswith("_")}
+    langname = "English" if to == "en" else "Arabic"
+    p = (f"Translate the values of this CV JSON into professional {langname}. Output ONLY the same JSON with identical keys, identical nesting and the same number of items in every list. "
+         "STRICT: translate faithfully, add nothing, remove nothing, do not improve or embellish, keep every number, date, phone, e-mail, URL and proper name exactly "
+         "(transliterate Arabic personal and place names consistently in standard Latin spelling, the same spelling everywhere). Do not change the 'lang' value.\n" + _j.dumps(clean, ensure_ascii=False))
+    for _try in range(2):
+        try:
+            got = _json_from(ask(p))
+            if not isinstance(got, dict) or _shape(got) != _shape(clean): continue
+            a, b = [], []
+            _walk_strings(clean, a); _walk_strings(got, b)
+            if _digits(" ".join(a)) != _digits(" ".join(b)): continue
+            import re as _r
+            keep = lambda L: sorted(_r.findall(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://\S+", " ".join(L)))
+            if keep(a) != keep(b): continue
+            got["lang"] = to
+            return got
+        except Exception:
+            continue
+    return None
 
 
 def make_all(raw_or_data, out_dir, lang="ar", job=None, pages=2, progress=None):
