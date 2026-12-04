@@ -17,7 +17,7 @@ DENY = frozenset({"gemini", "gemini_files", "nvidia", "openrouter", "mistral"}) 
 DEFAULT = {
     "files": {
         "text":  ["groq", "cloudflare"],
-        "image": ["cloudflare"],
+        "image": [],                         # scanned pages: Cloudflare vision answered 403 on a real call (Meta licence not accepted); none until retested
         "other": [],                          # audio and documents sent as media: no compliant free provider can take them through ask()
     },
 

@@ -56,7 +56,7 @@ r = llm.ask("hello", fc=True)
 check("tagged text, Groq 429: fails over to Cloudflare, nothing else", [c[0] for c in calls][-1] == "api.cloudflare.com" and not bad_hosts(calls) and set(c[0] for c in calls) <= {"api.groq.com", "api.cloudflare.com"}, str(calls))
 llm, calls = load("patched", ok_all, ZDR)
 llm.ask("describe", media=IMG, fc=True)
-check("tagged image: Cloudflare only (Groq vision not wired)", [c[0] for c in calls] == ["api.cloudflare.com"] and "vision" in (calls[0][1] or ""), str(calls))
+check("tagged image: no compliant provider (image kind empty): old route, counted legacy", "api.cloudflare.com" not in [c[0] for c in calls] and [c[0] for c in calls][:1] == ["generativelanguage.googleapis.com"] and sum(v.get("legacy", 0) for v in llm.router.tag_summary().values()) == 1, str(calls))
 def allfail(h, m, n, b): return Resp(503, text="down")
 for env, nm in ((ALL, "no ZDR"), (ZDR, "ZDR")):
     for media in (None, IMG):
@@ -64,8 +64,11 @@ for env, nm in ((ALL, "no ZDR"), (ZDR, "ZDR")):
         notes = []; llm.on_wait[0] = notes.append
         try: llm.ask("p", media=media, fc=True, json_mode=bool(media is None)); ok = False
         except llm.LLMError: ok = True
-        check("tagged all-fail (%s, media=%s): raises LLMError, no excluded host" % (nm, media and media[0]), ok and not bad_hosts(calls), str(bad_hosts(calls)))
-        check("tagged all-fail (%s, media=%s) waits with the existing message and counts failed" % (nm, media and media[0]), any("جاري التجهيز" in n for n in notes) and llm.router.tag_summary().get("files", {}).get("failed") == 1)
+        if media is None:
+            check("tagged all-fail (%s, media=%s): raises LLMError, no excluded host" % (nm, media and media[0]), ok and not bad_hosts(calls), str(bad_hosts(calls)))
+            check("tagged all-fail (%s, media=%s) waits with the existing message and counts failed" % (nm, media and media[0]), any("جاري التجهيز" in n for n in notes) and llm.router.tag_summary().get("files", {}).get("failed") == 1)
+        else:   # image kind has no compliant provider now: the old route runs, counted legacy
+            check("tagged all-fail (%s, image): old route raises LLMError, counted legacy not failed" % nm, ok and llm.router.tag_summary().get("files", {}).get("legacy") == 1 and not llm.router.tag_summary().get("files", {}).get("failed"))
 # SAFE DEGRADE: no compliant provider available for the kind -> exactly today's route, logged loudly, counted
 for media in (("audio/ogg", b"x"), ("application/pdf", b"x")):
     a, b = [], []
@@ -121,11 +124,11 @@ for env in (ALL, ZDR):
         rnd = random.Random(seed)
         def chaos(h, m, n, b, rnd=rnd): return rnd.choice([oai_ok(), Resp(429, text="x"), Resp(500, text="x"), Resp(401, text="x"), gem_ok()])
         llm, calls = load("patched", chaos, env)
-        for media in (None, IMG):
+        for media in (None,):   # image kind is intentionally empty (old route), so only text is chaos-tested for exclusion
             try: llm.ask("p", media=media, fc="chaos", json_mode=(seed % 2 == 0))
             except Exception: pass
         total += len(calls); viol += len(bad_hosts(calls))
-check("chaos: %d tagged-run calls over 80 runs, 0 to Gemini/NVIDIA/OpenRouter/Mistral" % total, viol == 0 and total > 0)
+check("chaos: %d tagged-run calls over 80 runs (text), 0 to Gemini/NVIDIA/OpenRouter/Mistral" % total, viol == 0 and total > 0)
 # ---------------- config
 import router
 router.DEFAULT  # noqa
