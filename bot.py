@@ -1,8 +1,9 @@
-import sys, re, os, time, json, random, threading, traceback, requests, tempfile
+import hmac, sys, re, os, time, json, random, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, pipeline, store, tq, backup, watchdog
 import commerce_ui as CU
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
+if not os.environ.get("OWNER_ID", "").strip(): print("[warn] OWNER_ID not set: falling back to the built-in default owner id", flush=True)
 BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
 LOCAL_API = bool(os.environ.get("TG_LOCAL", "").strip())            # self-hosted Bot API server: no 20 MB download limit
 TG_MAX_MB = int(os.environ.get("TG_MAX_MB", "").strip() or (200 if LOCAL_API else 20))
@@ -156,6 +157,9 @@ def download(fid):
     if p.startswith("/"):                                   # self-hosted server returns an absolute path on disk
         for a, b in _PATHMAP:
             if p.startswith(a): p = b + p[len(a):]; break
+        if _PATHMAP:   # never open a path outside the Bot API data folder, whatever the server returned
+            _roots = [os.path.realpath(x) for pair in _PATHMAP for x in pair]; _rp = os.path.realpath(p)
+            if not any(_rp == r or _rp.startswith(r + os.sep) for r in _roots): raise RuntimeError("getFile path outside data folder")
         for _try in range(8):                               # the server may still be writing, or fixing permissions on, the file
             try:
                 with open(p, "rb") as f: return f.read()
@@ -409,6 +413,10 @@ def _ask_send(cid, text, rows, fresh=False):
     if new:
         _seen_mid(cid, new); _menu_drop(cid, old); _menu_track(cid, new)
 def integrity_note(i):
+    i = dict(i or {}); _cv = i.pop("custom_violations", None)
+    _n = _integrity_note(i)
+    return _n + ("\n⚠️ تنبيه: الملف مش مطابق 100% للطريقة اللي طلبتها (" + ", ".join(str(x) for x in _cv)[:200] + "). راجعه قبل ما تسلّمه." if _cv else "")
+def _integrity_note(i):
     """Honest originality/source report for the final message (measured numbers only, with what the measure cannot cover)."""
     if not i: return "مقياس الأصالة ماتحسبش المرة دي."
     L = [f"الأصالة (اتقاست): أعلى تطابق نصي بين أي فقرة وملخصات المصادر اللي جبتها = {i.get('max_overlap_pct', 0)}% (المتوسط {i.get('mean_overlap_pct', 0)}%)، وأطول جزء متطابق {i.get('longest_run', 0)} كلمات. فقرات اتعادت صياغتها: {i.get('rewritten', 0)}."]
@@ -2983,8 +2991,8 @@ def dispatch(u):
 class H(BaseHTTPRequestHandler):
     def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
     def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(n)
-        if self.path == f"/hook/{SECRET}" and self.headers.get("X-Telegram-Bot-Api-Secret-Token") == SECRET:
+        n = min(int(self.headers.get("Content-Length", 0) or 0), 1 << 20); body = self.rfile.read(n)
+        if self.path == f"/hook/{SECRET}" and hmac.compare_digest(self.headers.get("X-Telegram-Bot-Api-Secret-Token") or "", SECRET):
             try: dispatch(json.loads(body))
             except Exception: pass
         self.send_response(200); self.end_headers(); self.wfile.write(b"ok")

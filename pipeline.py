@@ -405,4 +405,5 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             import traceback; traceback.print_exc(); _viol = ["enforce_failed"]
     else: _viol = []
     path, pdf = titled_paths(path, pdf, pl["title"])
+    if _viol: rep_i = dict(rep_i or {}, custom_violations=list(_viol))
     return dict(integrity=rep_i, docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"], heads=list(heads), custom_violations=_viol)

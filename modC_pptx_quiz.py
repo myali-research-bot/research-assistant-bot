@@ -110,13 +110,16 @@ def _nums_ok(text, src):
 
 
 def _to_pdf(path, outdir):
+    import tempfile as _tf, shutil as _sh
+    _prof = _tf.mkdtemp(prefix="lo_prof_")   # own LibreOffice profile (parallel conversions)
     try:
-        subprocess.run(["soffice", "--headless", "--convert-to", "pdf", "--outdir", outdir, path],
+        subprocess.run(["soffice", "-env:UserInstallation=file://" + _prof, "--headless", "--norestore", "--nolockcheck", "--convert-to", "pdf", "--outdir", outdir, path],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         p = os.path.join(outdir, os.path.splitext(os.path.basename(path))[0] + ".pdf")
         return p if os.path.exists(p) else None
     except Exception:
         return None
+    finally: _sh.rmtree(_prof, ignore_errors=True)
 
 
 def _labels(ar):

@@ -171,7 +171,10 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
                     last = f"{model} timeout"; FAIL[model] = time.time() + 90; break   # slow model: move to the next one
                 if r.status_code == 200:
                     try:
-                        t = "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"])
+                        _c0 = r.json()["candidates"][0]
+                        t = "".join(p.get("text", "") for p in _c0["content"]["parts"])
+                        if _c0.get("finishReason") == "MAX_TOKENS":   # cut off at the token cap: never hand a truncated text on as finished
+                            last = f"{model} truncated"; print("[llm] truncated by MAX_TOKENS on", model, flush=True); break
                         return json.loads(t) if json_mode else t
                     except Exception as e: last = f"parse {e}"; break
                 last = f"{model} {r.status_code}"

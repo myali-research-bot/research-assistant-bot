@@ -384,6 +384,7 @@ def _pay_card_text(P, rec, result):
     return f"💳 طلب دفع {_code(P)}\n{_what(rec)}\nالمبلغ: {rec.get('egp')} جنيه\nمن شات: {rec.get('cid')}\n\n{result}\n{B._cairo(time.time())}"
 
 
+_PAID_STARTED = set()
 def owner_decide(cq_cid, act, P):
     """One decision per payment at a time: a double tap or two simultaneous taps are handled one after the other, and the second sees the first one's result.
     After the decision the card loses its buttons and shows the result and the time."""
@@ -411,13 +412,22 @@ def _owner_decide(cq_cid, act, P):
         kind = rec["kind"]
         if kind == "job":
             C.append(wallet(cid), "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
-            rec["status"] = "approved"; store.put(f"pay/{P}.json", rec)
+            rec["status"] = "approved"
+            if store.put(f"pay/{P}.json", rec) is not True: alert(f"الدفع {_code(P)} اتسجل في الرصيد بس حالته ماتحفظتش. ماتوافقش عليه تاني.")
             say(cid, "✅ التحويل اتأكد. بدأت شغلك.")
+            if P in _PAID_STARTED: return say(B.OWNER, "الشغل ده بدأ قبل كده، مابدأتوش تاني.")
+            _PAID_STARTED.add(P)
             _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", wallet(cid), rec["egp"], f"j{P}"]); promo_paid(cid)
         elif kind == "merch":
             try: no, pin = C.create_account(rec.get("name") or "", tg_id=cid, phone=rec.get("phone"), pin_rec=rec.get("pin"))
             except C.Refused as ex:
                 if not ex.why.startswith("name_"): raise
+                _prev = C.resolve(rec.get("name") or "")   # an earlier approval attempt may already have made this exact account (then only the top-up failed)
+                if isinstance(_prev, dict) and (_prev.get("tg") == cid or (rec.get("phone") and _prev.get("phone") == C.norm_phone(rec["phone"]))):
+                    no, pin = _prev["no"], None
+                else:
+                    no = None
+            if no is None:
                 rec["status"] = "needs_name"; store.put(f"pay/{P}.json", rec)
                 B.state[cid] = {"await": f"cm:rename:{P}"}
                 say(cid, "تم قبول الدفع بس الاسم اللي اخترته مبقاش متاح. اكتب اسم حساب تاني وهنفعّل حسابك علطول.")

@@ -1052,14 +1052,17 @@ def _to_pdf(docx_path: str):
     outdir = os.path.dirname(os.path.abspath(docx_path))
     env = dict(os.environ)
     env["HOME"] = env.get("HOME") or "/tmp"
+    import tempfile as _tf, shutil as _sh
+    _prof = _tf.mkdtemp(prefix="lo_prof_")   # own LibreOffice profile (parallel conversions)
     try:
         subprocess.run(
-            ["soffice", "--headless", "--norestore", "--convert-to", "pdf",
+            ["soffice", "-env:UserInstallation=file://" + _prof, "--headless", "--norestore", "--nolockcheck", "--convert-to", "pdf",
              "--outdir", outdir, docx_path],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240, env=env,
         )
     except Exception as exc:
         return None, f"تعذر تحويل التقرير إلى PDF: {exc}"
+    finally: _sh.rmtree(_prof, ignore_errors=True)
     pdf = os.path.splitext(docx_path)[0] + ".pdf"
     if os.path.exists(pdf) and os.path.getsize(pdf) > 1500:
         return pdf, ""

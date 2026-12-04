@@ -36,7 +36,9 @@ def _pdf_pages(path):
     m = re.search(r"^Pages:\s+(\d+)", out, re.M); return int(m.group(1)) if m else 0
 def _to_pdf(path, wd):
     try:
-        subprocess.run(["soffice", "--headless", "--convert-to", "pdf", "--outdir", wd, path], capture_output=True, timeout=120)
+        prof = tempfile.mkdtemp(prefix="lo_prof_")   # own LibreOffice profile (parallel conversions)
+        try: subprocess.run(["soffice", "-env:UserInstallation=file://" + prof, "--headless", "--norestore", "--nolockcheck", "--convert-to", "pdf", "--outdir", wd, path], capture_output=True, timeout=120)
+        finally: shutil.rmtree(prof, ignore_errors=True)
         out = os.path.join(wd, os.path.splitext(os.path.basename(path))[0] + ".pdf")
         return out if os.path.exists(out) else None
     except Exception: return None

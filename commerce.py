@@ -67,6 +67,11 @@ def points_for(service, units, merchant):
     return int(round(pts))
 
 # ---------------------------------------------------------------- ledger
+def _strict_list(prefix):
+    """A failed read must never look like an empty folder (an empty ledger would be cached as a zero balance)."""
+    try: return S.listdir(prefix, strict=True)
+    except TypeError: return S.listdir(prefix)
+    except Exception as ex: raise StoreError("read failed: " + prefix) from ex
 ENT = {}   # acct -> list of entries (cache; the files are the truth)
 def _safe(s):
     """File-safe id part. Plain keys stay as they are; anything that needed cleaning or cutting gets a hash of the raw value so two different refs never share an id."""
@@ -75,7 +80,7 @@ def _safe(s):
     if clean == s and len(s) <= 80: return s
     return clean[:60] + "-" + hashlib.sha1(s.encode("utf-8", "replace")).hexdigest()[:12]
 def load_account_ledger(acct):
-    with LOCK: ENT[acct] = sorted([e for e in S.listdir(f"ledger/{acct}") if isinstance(e, dict)], key=lambda e: (e.get("ts", 0), e.get("id", "")))
+    with LOCK: ENT[acct] = sorted([e for e in _strict_list(f"ledger/{acct}") if isinstance(e, dict)], key=lambda e: (e.get("ts", 0), e.get("id", "")))
 def entries(acct):
     with LOCK:
         if acct not in ENT: load_account_ledger(acct)
@@ -273,7 +278,7 @@ def norm_phone(p):
 def valid_phone(p): return bool(re.fullmatch(r"01[0125]\d{8}", norm_phone(p)))
 def phone_taken(p):
     n = norm_phone(p)
-    for a in list(S.listdir("accounts")) + list(S.listdir("accounts_revoked")):
+    for a in list(_strict_list("accounts")) + list(_strict_list("accounts_revoked")):
         if isinstance(a, dict) and a.get("phone") and norm_phone(a["phone"]) == n: return True
     return False
 def set_phone(no, phone):
@@ -358,7 +363,7 @@ def check_name(name):
     if not ok: return False, why
     k = norm_name(name)
     if S.get(f"names/{_name_key(k)}.json", None): return False, "taken"
-    for a in list(S.listdir("accounts")) + list(S.listdir("accounts_revoked")):
+    for a in list(_strict_list("accounts")) + list(_strict_list("accounts_revoked")):
         if isinstance(a, dict) and a.get("key") and names_similar(k, a["key"]): return False, "taken"
     return True, ""
 def resolve(ident):

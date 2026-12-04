@@ -4,7 +4,7 @@ held payment, and a runner that keeps slow housekeeping off the polling loop. Pu
 import threading, time
 
 ACK_SECS = 2.0
-LIMITS = {"job": 5400, "cv_build": 600, "cv_en": 300, "transcribe": 1800, "convert": 600, "pptx": 600, "similarity": 600, "default": 480}
+LIMITS = {"job": 5400, "translate": 2400, "cv_build": 600, "cv_en": 300, "transcribe": 1800, "convert": 600, "pptx": 600, "similarity": 600, "default": 480}
 WARN_FRAC = 0.6
 RUNNING = {}          # cid -> entry for the job the chat is running now
 _L = threading.Lock()

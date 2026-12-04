@@ -70,7 +70,8 @@ def delete(path):
             if s: requests.delete(API + path, headers=H, json={"message": "done", "sha": s}, timeout=30)
             _sha.pop(path, None)
         except Exception: pass
-def listdir(prefix):
+def listdir(prefix, strict=False):
+    """strict=True: a GitHub error raises instead of looking like an empty folder (a missing folder is still empty)."""
     if not ON: return []
     if LOCAL:
         out = []
@@ -83,7 +84,10 @@ def listdir(prefix):
         return out
     try:
         r = requests.get(API + prefix, headers=H, timeout=30)
-        if r.status_code != 200: return []
+        if r.status_code == 404: return []
+        if r.status_code != 200:
+            if strict: raise RuntimeError("store list failed %s %s" % (prefix, r.status_code))
+            return []
         out = []
         for f in r.json():
             if f["name"].endswith(".json"):
@@ -91,7 +95,9 @@ def listdir(prefix):
                 try: out.append(json.loads(t))
                 except Exception: pass
         return out
-    except Exception: return []
+    except Exception:
+        if strict: raise
+        return []
 def list_jobs():
     return listdir("jobs")
 class Cache(dict):

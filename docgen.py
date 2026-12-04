@@ -183,9 +183,15 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
 
 def to_pdf(docx_path):
     out = os.path.dirname(docx_path) or "."
-    subprocess.run(["soffice", "--headless", "--convert-to", "pdf", "--outdir", out, docx_path],
-                   check=True, capture_output=True, timeout=120)
-    return docx_path.rsplit(".", 1)[0] + ".pdf"
+    import tempfile, shutil
+    prof = tempfile.mkdtemp(prefix="lo_prof_")   # own LibreOffice profile: parallel builds must not share one (the second conversion silently fails)
+    try:
+        subprocess.run(["soffice", "-env:UserInstallation=file://" + prof, "--headless", "--norestore", "--nolockcheck", "--convert-to", "pdf", "--outdir", out, docx_path],
+                       check=True, capture_output=True, timeout=120)
+    finally: shutil.rmtree(prof, ignore_errors=True)
+    pdf = docx_path.rsplit(".", 1)[0] + ".pdf"
+    if not os.path.exists(pdf): raise RuntimeError("PDF conversion produced no file")
+    return pdf
 def pdf_pages(pdf):
     o = subprocess.run(["pdfinfo", pdf], capture_output=True, text=True).stdout
     return int(re.search(r"Pages:\s+(\d+)", o).group(1))
