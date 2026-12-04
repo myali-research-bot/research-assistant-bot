@@ -1233,7 +1233,7 @@ def get_file(msg):
     """Download a document/photo from a Telegram message into a temp dir; returns (path, mime) or (None, None)."""
     d = msg.get("document")
     if d:
-        name = d.get("file_name") or "file"; path = os.path.join(tempfile.mkdtemp(), name); open(path, "wb").write(download(d["file_id"])); return path, d.get("mime_type", "")
+        name = os.path.basename(str(d.get("file_name") or "file").replace("\\", "/").replace("\x00", "")).strip().strip(".") or "file"; path = os.path.join(tempfile.mkdtemp(), name); open(path, "wb").write(download(d["file_id"])); return path, d.get("mime_type", "")
     if msg.get("photo"):
         path = os.path.join(tempfile.mkdtemp(), "photo.jpg"); open(path, "wb").write(download(msg["photo"][-1]["file_id"])); return path, "image/jpeg"
     return None, None
