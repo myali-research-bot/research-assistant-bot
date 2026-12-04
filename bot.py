@@ -1103,7 +1103,10 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         if resumed:
             n = sum(1 for k in cache if k.startswith("sec:") or k in ("intro", "concl"))
             send(cid, f"♻️ البوت اتعاد تشغيله من شوية، ورجعت كملت شغلك من آخر نقطة محفوظة (الخطة والمراجع و{n} جزء جاهزين). مش محتاج تعيد الطلب.")
-        llm.on_wait[0] = lambda m: (a.__setitem__('last', m), a.__setitem__('waiting', True))
+        _wflag = [False]; _wsum = [0.0]
+        def _note_wait(m):
+            _wflag[0] = True; a["last"] = m; a["waiting"] = True
+        llm.on_wait[0] = _note_wait
         waits = [30, 60, 120, 300, 300, 300, 300, 300]; nw = 0; other = 0; deadline = time.time() + 75 * 60
         while True:
             try:
@@ -1114,7 +1117,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
                 print("LLMError:", ex, flush=True)
                 if nw >= len(waits) or time.time() > deadline: raise
                 w = waits[nw]; nw += 1; d, t = a.get("parts", (0, 0))
-                a["waiting"] = True
+                a["waiting"] = True; _wflag[0] = True; _wsum[0] += w
                 for k in range(w, 0, -5):
                     a["last"] = f"⏳ جاري التجهيز، لسه شوية بسيطة" + (f" (محفوظ لحد دلوقتي: {d} من {t} جزء)" if t else "")
                     time.sleep(5)
@@ -1133,7 +1136,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         if not _ok:   # one of the two files did not reach the user: not a delivered job (no work-log entry, no charge, no rating prompt); sendfile already told them
             _HOUT.pop(cid, None); return
         hist_commit(cid, job.get("type", "research"), res.get("title", ""))
-        _record_job(cid, job, res["title"], res["pages"])
+        _record_job(cid, job, res["title"], res["pages"], secs=el, wait_s=_wsum[0], waited=_wflag[0], resumed=resumed)
         try:   # remember this delivery so a later plain-text 'one more on the same topic' can build a different version
             with _LR_LOCK:
                 _LAST_RESEARCH[cid] = {"job": {k: v for k, v in job.items() if not str(k).startswith("_")}, "title": res.get("title") or "", "heads": list(res.get("heads") or []), "ts": time.time()}
@@ -1682,11 +1685,16 @@ def _jobstore():
                 _JOBSTORE_SYNCED[0] = True
         except Exception: pass
     return modD.JobStore(JOBS_PATH, str(OWNER))
-def _record_job(cid, job, title, pages):
-    """Research work log (jobs.json, kept for the stats seed). Stored as real JSON, not as a quoted string."""
+def _record_job(cid, job, title, pages, secs=0, wait_s=0.0, waited=False, resumed=0):
+    """Research work log (jobs.json, kept for the stats seed). Stored as real JSON, not as a quoted string.
+    secs/wait_s/waited/resumed make the log answer "how long does a 40-page job take" without reading any document:
+    secs is the job's own elapsed time, wait_s the seconds it spent waiting for a provider, waited whether it waited at all,
+    resumed how many restarts it survived. A resumed job still writes exactly one entry, so it can never count twice."""
     try:
         jid = _jobstore().add({"cid": str(cid), "kind": job.get("type", "research"), "title": title, "topic": job.get("topic", ""),
-                               "pages": pages, "ts": time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + 7200)), "id": f"{int(time.time())}-{os.getpid():x}"})
+                               "pages": pages, "secs": int(round(secs or 0)), "wait_s": int(round(wait_s or 0)),
+                               "waited": bool(waited), "resumed": int(resumed or 0),
+                               "ts": time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + 7200)), "id": f"{int(time.time())}-{os.getpid():x}"})
         if store.ON:
             store.put("jobs.json", json.load(open(JOBS_PATH, encoding="utf-8")))
         return jid
