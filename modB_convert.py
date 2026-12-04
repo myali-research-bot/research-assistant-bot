@@ -224,7 +224,10 @@ def _docx_text(path):
     from docx import Document
     from docx.table import Table
     from docx.text.paragraph import Paragraph
-    d = Document(path)
+    try:
+        d = Document(path)
+    except Exception:
+        return ""
     parts = []
     for child in d.element.body.iterchildren():
         tag = child.tag.split("}")[1]

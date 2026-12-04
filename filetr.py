@@ -24,6 +24,7 @@ def count_units(path):
             import openpyxl
             wb = openpyxl.load_workbook(path, read_only=True); return "xlsx", max(1, len(wb.sheetnames))
         if p.endswith((".docx", ".doc")):
+            if p.endswith(".docx") and not zipfile.is_zipfile(path): return "corrupt", 1   # a broken Word file is not an unknown type
             pdf = _to_pdf(path, tempfile.mkdtemp())
             return "docx", max(1, _pdf_pages(pdf)) if pdf else max(1, _docx_chars(path) // MAX_UNITS_TEXT)
         if p.endswith((".txt", ".md", ".csv")):
@@ -273,6 +274,8 @@ def translate_file(path, lang, ask, wd, progress=lambda m: None, convert=None, o
     def outp(e): return os.path.join(wd, f"{base}_{suffix}{e}")
     try:
         if ext == ".docx":
+            if not zipfile.is_zipfile(path):
+                return {"files": [], "text": "الملف ده تالف أو مش ملف Word سليم، فمقدرتش أفتحه. ابعته تاني أو حوّله PDF الأول. محدش اتخصم منك."}
             n = translate_docx(path, outp(".docx"), tr); res = [{"path": outp(".docx"), "caption": "الملف المترجم (Word)"}]
             note = "اتترجم الملف مع الحفاظ على التنسيق والجداول والصور. لو فيه تنسيق مختلف جوه نفس الفقرة (كلمة بالخط العريض مثلًا) بيتوحّد على أول جزء."
         elif ext == ".pptx":
