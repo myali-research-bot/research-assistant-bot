@@ -1,6 +1,6 @@
 import hmac, sys, re, os, time, json, random, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import llm, pipeline, store, tq, backup, watchdog, unitpl
+import llm, router, pipeline, store, tq, backup, watchdog, unitpl
 import commerce_ui as CU
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 if not os.environ.get("OWNER_ID", "").strip(): print("[warn] OWNER_ID not set: falling back to the built-in default owner id", flush=True)
@@ -1108,6 +1108,8 @@ def status_text(a, t0, est):
 def run_job(cid, job, jid=None, cache0=None, resumed=0):
     hist_begin(cid)
     jid = jid or f"{int(time.time())}-{cid}"; cache = None
+    try: router.set_job(jid, cid)   # every provider row from this job carries the job id and a hashed chat id
+    except Exception: pass
     try:
         pages = int(job["pages"]); est = 100 + pages * 18   # rough total seconds, refined as stages finish
         t0 = time.time(); a = active[cid]; a.clear(); a.update(pct=3, stop=False, pages=pages)
@@ -1233,6 +1235,8 @@ def _rename_for_subject(files, subject, kind):
     except Exception: return files
 def run_feature(cid, title, fn, kind="", subject="", rename=True):
     """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
+    try: router.set_job("f-%d-%s" % (int(time.time()), cid), cid)   # same tagging for module jobs
+    except Exception: pass
     hist_begin(cid)
     a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=0, generic=True)
     t0 = time.time(); r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, 60)); mid = (r.get("result") or {}).get("message_id")

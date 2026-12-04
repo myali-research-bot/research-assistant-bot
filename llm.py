@@ -28,25 +28,36 @@ def health():
         except Exception: out[m] = ("timeout", round(time.time() - t, 1))
     return out
 _nothink = {"on": False}   # thinkingConfig breaks some models (400/429): never send it
+def _quota_headers(name, r):
+    """Live distance to the cap, from the provider's own response headers. Groq only: nobody else publishes it."""
+    if name != "groq" or r is None: return None
+    out = {}
+    for h, k in (("x-ratelimit-remaining-requests", "remaining_requests"), ("x-ratelimit-remaining-tokens", "remaining_tokens")):
+        v = getattr(r, "headers", {}).get(h) if getattr(r, "headers", None) is not None else None
+        if v is not None: out[k] = v
+    return out or None
+
+
 def _usage(r):
     try:
         u = r.json().get("usageMetadata") or r.json().get("usage") or {}
         return (u.get("promptTokenCount", u.get("prompt_tokens")), u.get("candidatesTokenCount", u.get("completion_tokens")))
     except Exception: return (None, None)
-def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=60, tag="general"):
+def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=60, tag="general", pages=None):
     if tag != "general": raise LLMError("tagged call may not use the Gemini key")   # file content never goes to unpaid Gemini
     body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"temperature": temperature}}
     if _nothink["on"]: body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
     if system: body["systemInstruction"] = {"parts": [{"text": system}]}
     if json_mode: body["generationConfig"]["responseMimeType"] = "application/json"
-    _t = time.time()
+    _t = time.time(); _imgs = sum(1 for p in parts if "inline_data" in p) or None
     try:
         r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                           headers={"x-goog-api-key": KEY}, json=body, timeout=(10, timeout))
     except Exception as e:
-        router.rec("gemini", model, tag, time.time() - _t, False, err=type(e).__name__); raise
+        router.rec("gemini", model, tag, time.time() - _t, False, err=type(e).__name__, kind="primary", images=_imgs, pages=pages); raise
     _ti, _to = _usage(r) if r.status_code == 200 else (None, None)
-    router.rec("gemini", model, tag, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code)
+    router.rec("gemini", model, tag, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code,
+               kind="primary", images=_imgs, pages=pages)
     if r.status_code == 400 and "thinking" in r.text.lower() and _nothink["on"]:
         _nothink["on"] = False; return _call(model, parts, system, json_mode, temperature, timeout)
     return r
@@ -121,10 +132,12 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
                 _t = time.time()
                 r = requests.post(_provider_url(p), headers={"Authorization": f"Bearer {key}"}, json=body, timeout=(10, timeout))
             except requests.exceptions.RequestException:
-                router.rec(p["name"], model, "general", time.time() - _t, False, err="network")
+                router.rec(p["name"], model, "general", time.time() - _t, False, err="network",
+                           kind="fallback", images=1 if img else None)
                 PFAIL[(p["name"], model)] = time.time() + 90; continue
             _ti, _to = _usage(r) if r.status_code == 200 else (None, None)
-            router.rec(p["name"], model, "general", time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code)
+            router.rec(p["name"], model, "general", time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code,
+                       kind="fallback", images=1 if img else None, extra=_quota_headers(p["name"], r))
             if r.status_code == 200:
                 try:
                     ch = r.json()["choices"][0]; t = ch["message"]["content"] or ""
@@ -181,7 +194,7 @@ def text_try(model, prompt, timeout=120, temperature=0.0, fc=False):
 def _files_post(p, model, body, key, timeout):
     router.assert_allowed(p["name"])
     return requests.post(_provider_url(p), headers={"Authorization": f"Bearer {key}"}, json=body, timeout=(10, timeout))
-def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, tag):
+def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, tag, pages=None):
     """Tagged call (content derived from a user's file). Only router.FILE_PROVIDERS, fixed order, never Gemini. Waits, then raises."""
     img = None; kind = "text"
     if media:
@@ -219,9 +232,10 @@ def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, t
                 _t = time.time()
                 try: r = _files_post(p, model, body, key, timeout)
                 except requests.exceptions.RequestException:
-                    router.rec(name, model, tag, time.time() - _t, False, err="network"); PFAIL[(name, model)] = time.time() + 90; last = f"{name} timeout"; continue
+                    router.rec(name, model, tag, time.time() - _t, False, err="network", kind="files", images=1 if img else None, pages=pages); PFAIL[(name, model)] = time.time() + 90; last = f"{name} timeout"; continue
                 _ti, _to = _usage(r) if r.status_code == 200 else (None, None)
-                router.rec(name, model, tag, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code)
+                router.rec(name, model, tag, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code,
+                           kind="files", images=1 if img else None, pages=pages, extra=_quota_headers(name, r))
                 if r.status_code == 200:
                     try:
                         ch = r.json()["choices"][0]; t = ch["message"]["content"] or ""
@@ -236,8 +250,8 @@ def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, t
         _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (rnd + 1))
     return _text_gate(last or "no compliant provider answered")
 
-def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None, fc=False):
-    if fc: return _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, fc if isinstance(fc, str) else "files")
+def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None, fc=False, pages=None):
+    if fc: return _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, fc if isinstance(fc, str) else "files", pages=pages)
     parts = [{"text": prompt}]
     if media: parts.append({"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}})
     last = None; t0 = time.time(); _budget = budget or 480
@@ -246,7 +260,7 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
         for model in order:
             for attempt in range(2):
                 if time.time() - t0 > _budget: raise LLMError(last or "timeout")
-                try: r = _call(model, parts, system, json_mode, temperature, timeout)
+                try: r = _call(model, parts, system, json_mode, temperature, timeout, pages=pages)
                 except requests.exceptions.RequestException as e:
                     last = f"{model} timeout"; FAIL[model] = time.time() + 90; break   # slow model: move to the next one
                 if r.status_code == 200:
@@ -295,9 +309,11 @@ def audio_fallback(media, timeout=150, fc=False):
                 r = requests.post(p["url"], headers={"Authorization": f"Bearer {key}"}, data={"model": model, "response_format": "json"},
                                   files={"file": (f"audio.{ext}", raw, mime)}, timeout=(10, timeout))
             except requests.exceptions.RequestException:
-                router.rec(p["name"], model, "files:audio" if fc else "general", time.time() - _t, False, err="network")
+                router.rec(p["name"], model, "files:audio" if fc else "general", time.time() - _t, False, err="network",
+                           kind="files" if fc else "fallback", audio=1)
                 PFAIL[("audio-" + p["name"], model)] = time.time() + 90; continue
-            router.rec(p["name"], model, "files:audio" if fc else "general", time.time() - _t, r.status_code == 200, err=None if r.status_code == 200 else r.status_code)
+            router.rec(p["name"], model, "files:audio" if fc else "general", time.time() - _t, r.status_code == 200, err=None if r.status_code == 200 else r.status_code,
+                       kind="files" if fc else "fallback", audio=1, extra=_quota_headers(p["name"], r))
             if r.status_code == 200:
                 try:
                     t = (r.json().get("text") or "").strip()

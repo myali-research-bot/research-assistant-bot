@@ -273,7 +273,7 @@ def extract(image_bytes, mime="image/jpeg", ask=None, prep=True, verify=True, tr
     llm = None
     if own:
         import llm
-        ask = lambda *a, **k: llm.ask(*a, fc="ocr_layout", **k)
+        ask = lambda *a, **k: llm.ask(*a, fc="ocr_layout", pages=1, **k)   # one page per call: the row carries the page cost
     plan = [(clean, mime or orig_mime, PROMPT, 120),
             (clean, mime or orig_mime, PROMPT, 90),
             (image_bytes, orig_mime, COMPACT_PROMPT, 60)]

@@ -7,7 +7,7 @@ Two kinds of call (no paid service is used anywhere):
                only when its own conditions hold (see available()). Nothing else is ever tried, whatever the config says.
 
 Keys never live here: the config holds environment-variable NAMES only. No network, no store, no commerce, no payments here."""
-import os, re, json, time, threading, collections
+import os, re, json, time, threading, collections, hashlib
 
 # Providers that may serve file content, in the default order (free compliant first, paid Gemini last).
 FILE_PROVIDERS = ("groq", "cloudflare")
@@ -126,11 +126,47 @@ def _est(model, tin, tout):
     return round((tin * pi + tout * po) / 1e6, 6)
 
 
-def rec(provider, model, tag, latency, ok, tin=None, tout=None, err=None):
-    """Append one outcome. Never raises, never stores content."""
+_CTX = threading.local()
+
+
+def _uhash(user):
+    """A short, stable hash of the account or chat id. The raw id is never written to the log."""
+    try: return hashlib.sha256(str(user).encode("utf-8")).hexdigest()[:12]
+    except Exception: return None
+
+
+def set_job(job=None, user=None):
+    """Tag every row written from this thread with a job id and a hashed user id. Never raises, never stores the raw id."""
+    try:
+        _CTX.job = (str(job)[:40] if job else None)
+        _CTX.user = (_uhash(user) if user else None)
+    except Exception: pass
+
+
+# Cloudflare Workers AI: neurons per million tokens, from the published per-model rates.
+NEURONS = {"@cf/openai/gpt-oss-120b": (31818, 68182),
+           "@cf/meta/llama-3.2-11b-vision-instruct": (4410, 61493)}
+
+
+def _neurons(model, tin, tout):
+    """Derived neurons for one Cloudflare call. None when the model's rate is unknown: never a made-up number."""
+    pi, po = NEURONS.get(model, (None, None))
+    if pi is None or tin is None: return None
+    return round((tin * pi + (tout or 0) * po) / 1e6, 1)
+
+
+def rec(provider, model, tag, latency, ok, tin=None, tout=None, err=None,
+        kind="primary", images=None, pages=None, audio=None, extra=None):
+    """Append one outcome. Never raises, never stores content.
+    kind: primary | retry | fallback | files. images/pages/audio are counts, never the content itself.
+    extra carries live quota signals (Groq's remaining-requests and remaining-tokens headers)."""
     try:
         e = {"ts": round(time.time(), 2), "provider": provider, "model": model, "tag": tag, "latency_s": round(latency, 2), "ok": bool(ok),
-             "tokens_in": tin, "tokens_out": tout, "est_usd": _est(model, tin, tout), "err": (str(err)[:60] if err else None)}
+             "kind": kind, "tokens_in": tin, "tokens_out": tout, "images": images, "pages": pages, "audio": audio,
+             "neurons": _neurons(model, tin, tout) if provider == "cloudflare" else None,
+             "rem_requests": (extra or {}).get("remaining_requests"), "rem_tokens": (extra or {}).get("remaining_tokens"),
+             "job": getattr(_CTX, "job", None), "user": getattr(_CTX, "user", None),
+             "est_usd": _est(model, tin, tout), "err": (str(err)[:60] if err else None)}
         with _lock:
             RING.append(e)
             s = STATS.setdefault((provider, tag.split(":")[0]), {"calls": 0, "ok": 0, "lat": 0.0, "tin": 0, "tout": 0, "usd": 0.0})
