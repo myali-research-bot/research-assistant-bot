@@ -687,10 +687,11 @@ def _stats():
                         if isinstance(x, dict):
                             _STATS["days"][d] = {"new": set(str(c) for c in (x.get("new") or [])),
                                                  "active": set(str(c) for c in (x.get("active") or [])),
-                                                 "uses": int(x.get("uses", 0))}
+                                                 "uses": int(x.get("uses", 0)),
+                                                 "feats": {k: int(v) for k, v in (x.get("feats") or {}).items()}}
                 _stats_migrate()
             except Exception: _elog()
-    _STATS["days"].setdefault(_stats_day(), {"new": set(), "active": set(), "uses": 0})
+    _STATS["days"].setdefault(_stats_day(), {"new": set(), "active": set(), "uses": 0, "feats": {}})
     while len(_STATS["days"]) > 10:
         _STATS["days"].pop(min(_STATS["days"]))
     return _STATS
@@ -734,6 +735,7 @@ def _stats_touch(cid=None, feature=None, new_user=False):
             if feature:
                 s["features"][feature] = s["features"].get(feature, 0) + 1
                 x["uses"] += 1
+                f = x.setdefault("feats", {}); f[feature] = f.get(feature, 0) + 1
             if new_user and cid is not None: x["new"].add(str(cid))
             if cid is not None: x["active"].add(str(cid))
         if store.ON and _STATS_FLUSH[0] is None:
@@ -768,7 +770,7 @@ def _stats_collect():
     with _STATS_LOCK:
         s = _stats()
         feats = dict(s["features"])
-        days = {d: {"new": set(x["new"]), "active": set(x["active"]), "uses": x["uses"]} for d, x in s["days"].items()}
+        days = {d: {"new": set(x["new"]), "active": set(x["active"]), "uses": x["uses"], "feats": dict(x.get("feats") or {})} for d, x in s["days"].items()}
     users = (store.get("users.json") if store.ON else None) or {}
     return feats, days, users if isinstance(users, dict) else {}
 
@@ -2522,6 +2524,62 @@ def backup_tick():
     st = store.get("backup_state.json", None)
     if isinstance(st, dict) and st.get("last") == _egy_day(): return
     backup_now()
+# ------------------------------------------------------------------ daily report to the owner
+REPORT_DEFAULT = {"on": True, "hour": 9}   # Cairo hour after which yesterday's numbers are sent
+_RPT_LAST = [0.0]
+def _report_cfg():
+    d = store.get("config/report.json") if store.ON else None
+    c = dict(REPORT_DEFAULT)
+    if isinstance(d, dict):
+        if isinstance(d.get("on"), bool): c["on"] = d["on"]
+        try: c["hour"] = max(0, min(23, int(d.get("hour", c["hour"]))))
+        except (TypeError, ValueError): pass
+    return c
+def _report_day(back=1):
+    """The day the report covers (yesterday by default), on the same Egypt clock the stats use."""
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7200 - back * 86400))
+def _day_label(day):
+    try:
+        _y, m, d = day.split("-")
+        return _ar(int(d)) + " " + _AR_MON[int(m) - 1]
+    except Exception:
+        return day
+def _report_text(day=None):
+    """Yesterday in numbers: requests, the most asked services, people, errors. Reads only; never raises."""
+    day = day or _report_day()
+    try:
+        feats, days, users = _stats_collect()
+        x = days.get(day) or {"new": set(), "active": set(), "uses": 0, "feats": {}}
+        by = sorted((x.get("feats") or {}).items(), key=lambda kv: -kv[1])
+        top = "، ".join(f"{STAT_FEATURES.get(k, k)} {_ar(v)}" for k, v in by[:4] if v) or "مفيش طلبات"
+        L = ["📋 تقرير يوم " + _day_label(day), "",
+             "الطلبات: " + _ar(x.get("uses", 0)),
+             "عملاء نشطين: " + _ar(len(x.get("active") or [])) + " · جداد: " + _ar(len(x.get("new") or [])),
+             "الأكثر طلبًا: " + top,
+             "إجمالي المستخدمين: " + _ar(len(users)),
+             _errs_line()]
+        return _rtl(L)
+    except Exception:
+        _elog(); return "📋 تقرير اليوم: حصلت مشكلة وأنا بجمّع الأرقام."
+def report_tick():
+    """Called from the main loop: once per Egypt day, after the configured hour, send the owner yesterday's numbers."""
+    if not store.ON or time.time() - _RPT_LAST[0] < 1800: return
+    c = _report_cfg()
+    if not c["on"]: return
+    if int(time.strftime("%H", time.gmtime(time.time() + 7200))) < c["hour"]: return
+    _RPT_LAST[0] = time.time()   # at most one store read per 30 minutes, whether or not a report is due
+    day = _report_day()
+    st = store.get("report_state.json", None)
+    if isinstance(st, dict) and st.get("last") == day: return
+    try: send(OWNER, _report_text(day))
+    except Exception: _elog(); return
+    try: store.put("report_state.json", {"last": day, "ts": time.time()})
+    except Exception: _elog()
+def report_preview(cid):
+    """Owner: /report shows the same numbers now, without waiting for the hour and without moving the daily state."""
+    if cid != OWNER: return menu(cid)
+    return send(cid, _report_text(_report_day(0)))
+
 def restore_preview(cid, msg):
     if cid != OWNER: return menu(cid)
     d = msg.get("document") or {}
@@ -2848,6 +2906,9 @@ def handle(msg):
     if text.startswith("/backup"):
         if uid != OWNER: return menu(cid)   # owner-only
         return backup_cb(cid, "now")
+    if text.startswith("/report"):
+        if uid != OWNER: return menu(cid)   # owner-only
+        return report_preview(cid)
     if text.startswith("/restore"):
         if uid != OWNER: return menu(cid)   # owner-only
         return restore_preview(cid, msg)
@@ -3490,6 +3551,7 @@ def main():
         try: _reap_stuck()
         except Exception: _elog()
         watchdog.bg("backup", backup_tick)
+        watchdog.bg("daily_report", report_tick)
         try:
             if store.ON and time.time() - _TRSW[0] > 86400: _TRSW[0] = time.time(); tr_sweep()
         except Exception: _elog()
