@@ -141,6 +141,32 @@ def titled_paths(docx, pdf, title):
     except Exception:
         return docx, pdf
 
+def _page_fix(pages, floor, n, render, trim, snapshot, restore, maxit=3):
+    """After the LAST content change (conclusion growth, sources floor, reference rendering) bring the delivered page
+    count back to the ordered one. render() re-renders and returns the new count; trim(words) trims the prose;
+    snapshot()/restore() save and put back the full text. A trim that buys no page is undone: the paper is never gutted."""
+    for _ in range(maxit):
+        if n <= pages or pages < floor: return n
+        before = n
+        try: snapshot()
+        except Exception: pass
+        try: trim(int((n - pages) * 1.15 * 230))
+        except Exception: return before
+        try: n2 = render()
+        except Exception:
+            try: restore()
+            except Exception: pass
+            return before
+        if n2 <= pages: return n2
+        if n2 >= before:
+            try: restore()
+            except Exception: pass
+            try: render()
+            except Exception: pass
+            return before
+        n = n2
+    return n
+
 def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None, avoid=None, custom=None):
     import custommethod
     _cm = custommethod.parse(custom); _cx = custommethod.clause(_cm, lang)
@@ -414,6 +440,17 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
                     fmt = [refs.fmt_apa(r) for r in ordered_live]
                 back = [r for r in back if r not in got]   # a ref the weaver could not cite stays dropped: the list holds only cited works
         pdf, n = render()
+        # the citation guard and the sources floor change the text AFTER the page loop: check the delivered count once more here
+        _box = {}
+        def _snap():
+            _box["s"] = (list(secs), concl)
+        def _rest():
+            nonlocal concl
+            secs[:] = _box["s"][0]; concl = _box["s"][1]
+        def _ren():
+            nonlocal pdf, n
+            pdf, n = render(); return n
+        n = _page_fix(pages, 3 + refs_pages, n, _ren, trim_units, _snap, _rest)
     except Exception:
         import traceback; traceback.print_exc()
     try:
