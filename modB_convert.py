@@ -534,7 +534,7 @@ def _ocr_page(pdf, page, deadline):
         if time.time() > deadline:
             break
         try:
-            txt = llm.ask(_OCR_PROMPT, media=("image/png", png), temperature=0.1, timeout=90)
+            txt = llm.ask(_OCR_PROMPT, media=("image/png", png), temperature=0.1, timeout=90, fc="convert:ocr")
             if txt and txt.strip():
                 return re.sub(r"[*`]{1,3}", "", txt).strip()
             time.sleep(2)
@@ -994,7 +994,7 @@ def _ask_retry(prompt, deadline, tries=3):
         if time.time() > deadline:
             break
         try:
-            r = llm.ask(prompt, system=_SYS, temperature=0.3, timeout=90)
+            r = llm.ask(prompt, system=_SYS, temperature=0.3, timeout=90, fc="convert")
             if r and r.strip():
                 return r.strip()
         except llm.LLMError:

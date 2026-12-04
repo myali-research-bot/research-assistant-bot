@@ -8,7 +8,7 @@ def classify(text, media=None, budget=None):
          "student_name, section, department, supervisor (اسم الطالب/السكشن/القسم/اسم الدكتور المشرف لو ذكرها المستخدم صراحة وإلا null)، "
          "university, faculty, college (الجامعة/الكلية لو ذكرها المستخدم صراحة وإلا null)، "
          "missing (قائمة أسماء المفاتيح الناقصة من: pages, field, language). لا تترك topic فارغاً لو المستخدم ذكر موضوعاً ولو بإيجاز. الطلب:\n" + (text or "(انظر الملف المرفق: لو صوت فرّغه، لو صورة استخرج نصها)"))
-    j = llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1, budget=budget)
+    j = llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1, budget=budget, fc=("classify:media" if media is not None else False))
     if isinstance(j, list): j = j[0] if j and isinstance(j[0], dict) else {}
     if not isinstance(j, dict): j = {}
     return j

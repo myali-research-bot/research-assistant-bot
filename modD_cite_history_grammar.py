@@ -687,7 +687,7 @@ def _ask_retry(prompt, tries=2, wait=4, **kw):
     last = None
     for k in range(tries):
         try:
-            return llm.ask(prompt, **kw)
+            return llm.ask(prompt, fc="grammar", **kw)
         except llm.LLMError as e:
             last = e
             if k < tries - 1:

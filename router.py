@@ -1,0 +1,173 @@
+"""router.py - routing policy and call log for the AI layer. Imported by llm.py.
+
+Two kinds of call (no paid service is used anywhere):
+  * general  : untagged. Routed exactly as before (llm.py keeps its own order). This module only logs them.
+  * files    : tagged with llm.ask(..., fc=True | "label"). The call carries content taken from a file the user uploaded
+               (Word, PDF, scan, audio) or text extracted from one. Only the providers in FILE_PROVIDERS may serve it, and each one
+               only when its own conditions hold (see available()). Nothing else is ever tried, whatever the config says.
+
+Keys never live here: the config holds environment-variable NAMES only. No network, no store, no commerce, no payments here."""
+import os, re, json, time, threading, collections
+
+# Providers that may serve file content, in the default order (free compliant first, paid Gemini last).
+FILE_PROVIDERS = ("groq", "cloudflare")
+# Never serve file content, whatever the config says: they train on or look at submitted content on their free tiers.
+DENY = frozenset({"gemini", "gemini_files", "nvidia", "openrouter", "mistral"})   # "gemini" = the Gemini key (unpaid)
+
+DEFAULT = {
+    "files": {
+        "text":  ["groq", "cloudflare"],
+        "image": ["cloudflare"],
+        "other": [],                          # audio and documents sent as media: no compliant free provider can take them through ask()
+    },
+
+    "groq": {"zdr_env": "GROQ_ZDR_CONFIRMED"},                      # must be "1": Zero Data Retention switched on in the Groq console
+    "cloudflare": {"vision_models": ["@cf/meta/llama-3.2-11b-vision-instruct"]},   # configured, NOT yet answered a real call
+}
+# List prices, USD per million tokens (input, output). Estimates for the log only; a free allocation costs 0 in practice.
+PRICES = {
+    "openai/gpt-oss-120b": (0.15, 0.60), "openai/gpt-oss-20b": (None, None),
+    "@cf/openai/gpt-oss-120b": (0.35, 0.75), "@cf/meta/llama-3.2-11b-vision-instruct": (0.049, 0.676),
+}
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,60}$")
+_SECRETISH = re.compile(r"(AIza[0-9A-Za-z_\-]{20,}|gsk_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z\-_]{16,}|nvapi-[0-9A-Za-z\-_]{16,}|[0-9a-f]{32,})")
+warnings = []
+_cfg = {"v": None, "src": None}
+
+
+def _clean(cfg):
+    """Returns a validated copy of cfg. Anything not allowed is dropped and noted in `warnings`; never raises."""
+    out = json.loads(json.dumps(DEFAULT))
+    try:
+        if not isinstance(cfg, dict): return out
+        if _SECRETISH.search(json.dumps(cfg)):
+            warnings.append("config rejected: it contains something that looks like a key (config holds env names only)"); return out
+        f = cfg.get("files")
+        if isinstance(f, dict):
+            for kind in ("text", "image", "other"):
+                lst = f.get(kind)
+                if isinstance(lst, list):
+                    keep = [x for x in lst if x in FILE_PROVIDERS and x not in DENY]
+                    if len(keep) != len(lst): warnings.append("files.%s: dropped providers not allowed for file content" % kind)
+                    out["files"][kind] = list(dict.fromkeys(keep))
+        for prov, fields in (("groq", ("zdr_env",)),):
+            c = cfg.get(prov)
+            if isinstance(c, dict):
+                for k in fields:
+                    if k in c:
+                        if isinstance(c[k], str) and _ENV_NAME.match(c[k]): out[prov][k] = c[k]
+                        else: warnings.append("%s.%s ignored: not an environment variable name" % (prov, k))
+        cv = (cfg.get("cloudflare") or {}).get("vision_models") if isinstance(cfg.get("cloudflare"), dict) else None
+        if isinstance(cv, list) and all(isinstance(x, str) and re.match(r"^[@\w./:\-]{3,80}$", x) for x in cv): out["cloudflare"]["vision_models"] = cv
+    except Exception: pass
+    return out
+
+
+def config():
+    """The active config: defaults, overridden by the JSON file named in env ROUTER_CONFIG (re-read when the file changes). No rebuild needed."""
+    p = os.environ.get("ROUTER_CONFIG", "").strip()
+    try:
+        mt = os.path.getmtime(p) if p else None
+    except Exception: mt = None
+    if _cfg["v"] is not None and _cfg["src"] == (p, mt): return _cfg["v"]
+    raw = None
+    if p and mt is not None:
+        try: raw = json.load(open(p, encoding="utf-8"))
+        except Exception: warnings.append("config unreadable, defaults used")
+    _cfg["v"], _cfg["src"] = _clean(raw), (p, mt)
+    return _cfg["v"]
+
+
+def _env(name): return os.environ.get(name or "", "").strip()
+
+
+def groq_ok():
+    return _env(config()["groq"]["zdr_env"]) == "1"
+
+
+
+
+def vision_models(name):
+    return list(config().get(name, {}).get("vision_models", [])) if name == "cloudflare" else []
+
+
+def assert_allowed(name):
+    """Last line of defence at the network call: a tagged call may only be served by a FILE_PROVIDERS member."""
+    if name in DENY or name not in FILE_PROVIDERS: raise PermissionError("provider %r may not serve file content" % name)
+
+
+def available(kind, providers=None):
+    """Providers that may serve a tagged call of this kind right now (configured AND conditions met), in order.
+    `providers` is llm.PROVIDERS (passed in to keep this module free of an llm import)."""
+    if _env("ROUTER_FILES") != "1": return []      # master switch, off by default: every tagged call takes the old route
+    order = config()["files"].get(kind) or []
+    by = {p["name"]: p for p in (providers or [])}
+    out = []
+    for n in order:
+        if n in DENY or n not in FILE_PROVIDERS: continue
+        if n == "groq":
+            p = by.get("groq")
+            if p and _env(p["env"]) and groq_ok() and kind == "text": out.append(n)
+        elif n == "cloudflare":
+            p = by.get("cloudflare")
+            if p and _env(p["env"]) and _env(p.get("env2")) and (kind == "text" or (kind == "image" and vision_models("cloudflare"))): out.append(n)
+    return out
+
+
+# ---------------------------------------------------------------- call log (never holds prompt or response text)
+_lock = threading.Lock()
+RING = collections.deque(maxlen=5000)
+STATS = {}
+
+
+def _est(model, tin, tout):
+    pi, po = PRICES.get(model, (None, None))
+    if pi is None or po is None or tin is None or tout is None: return None
+    return round((tin * pi + tout * po) / 1e6, 6)
+
+
+def rec(provider, model, tag, latency, ok, tin=None, tout=None, err=None):
+    """Append one outcome. Never raises, never stores content."""
+    try:
+        e = {"ts": round(time.time(), 2), "provider": provider, "model": model, "tag": tag, "latency_s": round(latency, 2), "ok": bool(ok),
+             "tokens_in": tin, "tokens_out": tout, "est_usd": _est(model, tin, tout), "err": (str(err)[:60] if err else None)}
+        with _lock:
+            RING.append(e)
+            s = STATS.setdefault((provider, tag.split(":")[0]), {"calls": 0, "ok": 0, "lat": 0.0, "tin": 0, "tout": 0, "usd": 0.0})
+            s["calls"] += 1; s["ok"] += 1 if ok else 0; s["lat"] += latency
+            s["tin"] += tin or 0; s["tout"] += tout or 0; s["usd"] += e["est_usd"] or 0.0
+        p = os.environ.get("ROUTER_LOG", "").strip()
+        if p:
+            with _lock, open(p, "a", encoding="utf-8") as f: f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    except Exception: pass
+
+
+def summary():
+    with _lock:
+        return {"%s/%s" % k: {"calls": v["calls"], "success_rate": round(v["ok"] / v["calls"], 3) if v["calls"] else None,
+                              "avg_latency_s": round(v["lat"] / v["calls"], 2) if v["calls"] else None,
+                              "tokens_in": v["tin"], "tokens_out": v["tout"], "est_usd": round(v["usd"], 4)} for k, v in STATS.items()}
+
+
+# ---------------------------------------------------------------- per-tag counter (measures the real split from day one)
+TAGS = {}
+
+
+def count(tag, outcome):
+    """outcome: served | failed | legacy (no compliant provider available: the call ran as before). Never raises."""
+    try:
+        with _lock:
+            d = TAGS.setdefault(str(tag), {"served": 0, "failed": 0, "legacy": 0}); d[outcome] = d.get(outcome, 0) + 1
+    except Exception: pass
+
+
+def legacy(tag, kind, reason):
+    """No compliant provider is available for this tagged call: it runs the old way. Loud on purpose."""
+    count(tag, "legacy")
+    rec("LEGACY", "-", "%s:%s" % (tag, kind), 0.0, False, err=reason)
+    try: print("[router] LEGACY ROUTE: tagged call %r (%s) has no compliant provider (%s); using the old route" % (tag, kind, reason), flush=True)
+    except Exception: pass
+
+
+def tag_summary():
+    with _lock: return {k: dict(v) for k, v in TAGS.items()}

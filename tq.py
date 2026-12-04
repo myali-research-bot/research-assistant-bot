@@ -174,7 +174,7 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
         if tried >= 3: break
         txt = None
         for attempt in range(STRONG_TRIES if mi == 0 else 1):    # the strongest model is retried after a pause before any weaker one is used
-            try: txt = llm.audio_try(m, prompt, (part["mime"], raw), timeout); break
+            try: txt = llm.audio_try(m, prompt, (part["mime"], raw), timeout, fc=True); break
             except Exception:
                 if mi == 0 and attempt < STRONG_TRIES - 1: time.sleep(RETRY_WAIT)
         if txt is None: continue
@@ -185,7 +185,7 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
         if sc < best[2] or best[0] is None: best = (txt, fl, sc, m)
         if sc == 0: break
     if best[0] is None and hasattr(llm, "audio_fallback"):    # every main audio model failed: try the free speech-to-text providers
-        try: ftxt = llm.audio_fallback((part["mime"], raw), timeout)
+        try: ftxt = llm.audio_fallback((part["mime"], raw), timeout, fc=True)
         except Exception: ftxt = None
         if ftxt:
             ftxt = _strip_repeat(ftxt, ctx); fl, sc = check(ftxt, dur); best = (cleanup(ftxt), fl, sc, "fallback")
@@ -234,7 +234,7 @@ def relatinize(llm, txt, models=None, timeout=120):
     if not txt or len(txt) > 14000: return None, 0
     for m in (models or MODELS)[:2]:
         for attempt in range(2):
-            try: out = llm.text_try(m, RELAT_PROMPT.format(t=txt), timeout)
+            try: out = llm.text_try(m, RELAT_PROMPT.format(t=txt), timeout, fc=True)
             except Exception:
                 time.sleep(RETRY_WAIT); continue
             ok, ratio, repl = relat_guard(txt, out or "")

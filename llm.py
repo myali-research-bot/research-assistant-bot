@@ -1,4 +1,5 @@
 import os, json, time, base64, re, requests, threading
+import router
 _tls = threading.local()
 def set_pref(i):
     """Rotate which model/provider this thread tries FIRST (parallel batches spread over the free capacity). 0 = the default order."""
@@ -27,13 +28,25 @@ def health():
         except Exception: out[m] = ("timeout", round(time.time() - t, 1))
     return out
 _nothink = {"on": False}   # thinkingConfig breaks some models (400/429): never send it
-def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=60):
+def _usage(r):
+    try:
+        u = r.json().get("usageMetadata") or r.json().get("usage") or {}
+        return (u.get("promptTokenCount", u.get("prompt_tokens")), u.get("candidatesTokenCount", u.get("completion_tokens")))
+    except Exception: return (None, None)
+def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=60, tag="general"):
+    if tag != "general": raise LLMError("tagged call may not use the Gemini key")   # file content never goes to unpaid Gemini
     body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"temperature": temperature}}
     if _nothink["on"]: body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
     if system: body["systemInstruction"] = {"parts": [{"text": system}]}
     if json_mode: body["generationConfig"]["responseMimeType"] = "application/json"
-    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                      headers={"x-goog-api-key": KEY}, json=body, timeout=(10, timeout))
+    _t = time.time()
+    try:
+        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                          headers={"x-goog-api-key": KEY}, json=body, timeout=(10, timeout))
+    except Exception as e:
+        router.rec("gemini", model, tag, time.time() - _t, False, err=type(e).__name__); raise
+    _ti, _to = _usage(r) if r.status_code == 200 else (None, None)
+    router.rec("gemini", model, tag, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code)
     if r.status_code == 400 and "thinking" in r.text.lower() and _nothink["on"]:
         _nothink["on"] = False; return _call(model, parts, system, json_mode, temperature, timeout)
     return r
@@ -105,9 +118,13 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
                 if img: body["messages"][-1]["content"][0]["text"] += "\n\nReturn ONLY valid JSON, no markdown fences."
                 else: body["messages"][-1]["content"] += "\n\nReturn ONLY valid JSON, no markdown fences."
             try:
+                _t = time.time()
                 r = requests.post(_provider_url(p), headers={"Authorization": f"Bearer {key}"}, json=body, timeout=(10, timeout))
             except requests.exceptions.RequestException:
+                router.rec(p["name"], model, "general", time.time() - _t, False, err="network")
                 PFAIL[(p["name"], model)] = time.time() + 90; continue
+            _ti, _to = _usage(r) if r.status_code == 200 else (None, None)
+            router.rec(p["name"], model, "general", time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code)
             if r.status_code == 200:
                 try:
                     ch = r.json()["choices"][0]; t = ch["message"]["content"] or ""
@@ -126,8 +143,10 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
     return None
 
 AUDIO_MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
-def audio_try(model, prompt, media, timeout=150, temperature=0.1):
+def audio_try(model, prompt, media, timeout=150, temperature=0.1, fc=False):
     """One audio transcription call on ONE chosen model (no silent model switching). Returns text; raises LLMError on any failure."""
+    if fc and router._env("ROUTER_FILES") == "1" and router.groq_ok() and os.environ.get("GROQ_API_KEY", "").strip(): raise LLMError("file audio: Groq Whisper route")
+    if fc: router.legacy("audio", "audio", "Groq ZDR not confirmed or no key")
     parts = [{"text": prompt}, {"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}}]
     last = ""
     for attempt in range(2):
@@ -143,8 +162,10 @@ def audio_try(model, prompt, media, timeout=150, temperature=0.1):
         break
     raise LLMError(last)
 
-def text_try(model, prompt, timeout=120, temperature=0.0):
+def text_try(model, prompt, timeout=120, temperature=0.0, fc=False):
     """One text-only call on ONE chosen model. Raises LLMError on any failure."""
+    if fc and router.available("text", PROVIDERS): raise LLMError("file text: compliant route only")
+    if fc: router.legacy("text_try", "text", "none configured or enabled")
     r = None
     for attempt in range(2):
         try: r = _call(model, [{"text": prompt}], None, False, temperature, timeout)
@@ -157,7 +178,58 @@ def text_try(model, prompt, timeout=120, temperature=0.0):
         break
     raise LLMError(f"{model} {r.status_code if r is not None else 'none'}")
 
-def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None):
+def _files_post(p, model, body, key, timeout):
+    router.assert_allowed(p["name"])
+    return requests.post(_provider_url(p), headers={"Authorization": f"Bearer {key}"}, json=body, timeout=(10, timeout))
+def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, tag):
+    """Tagged call (content derived from a user's file). Only router.FILE_PROVIDERS, fixed order, never Gemini. Waits, then raises."""
+    img = None; kind = "text"
+    if media:
+        if str(media[0]).startswith("image/"): img = "data:%s;base64,%s" % (media[0], base64.b64encode(media[1]).decode()); kind = "image"
+        else: kind = "other"
+    allowed = router.available(kind, PROVIDERS)
+    if not allowed:    # nothing compliant is configured/enabled for this kind: behave exactly as before, loudly
+        router.legacy(tag, kind, "router off (ROUTER_FILES!=1) or no compliant provider enabled")
+        return ask(prompt, system, json_mode, media, temperature, timeout, budget)
+    by = {p["name"]: p for p in PROVIDERS}; last = None; t0 = time.time(); _budget = budget or 480
+    for rnd in range(5):
+        for name in allowed:
+            p = by[name]; key = _provider_key(p)
+            if not key or len(prompt) + len(system or "") > p["max_chars"]: continue
+            models = (router.vision_models(name) if name == "cloudflare" else p.get("vision", [])) if img else p["models"]
+            for model in models:
+                if PFAIL.get((name, model), 0) > time.time(): continue
+                if time.time() - t0 > _budget: router.count(tag, "failed"); raise LLMError(last or "timeout")
+                sysm = system or ""
+                if re.search(r"[\u0600-\u06FF]", prompt): sysm += ("\n" if sysm else "") + "Write in pure Arabic script only: do not insert English or other Latin-script words into Arabic sentences (use the Arabic term). Keep citations and DOIs exactly as given."
+                umsg = [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": img}}] if img else prompt
+                msgs = ([{"role": "system", "content": sysm}] if sysm else []) + [{"role": "user", "content": umsg}]
+                body = {"model": model, "messages": msgs, "temperature": temperature}; body.update(p["extra"])
+                if json_mode:
+                    if img: body["messages"][-1]["content"][0]["text"] += "\n\nReturn ONLY valid JSON, no markdown fences."
+                    else: body["messages"][-1]["content"] += "\n\nReturn ONLY valid JSON, no markdown fences."
+                _t = time.time()
+                try: r = _files_post(p, model, body, key, timeout)
+                except requests.exceptions.RequestException:
+                    router.rec(name, model, tag, time.time() - _t, False, err="network"); PFAIL[(name, model)] = time.time() + 90; last = f"{name} timeout"; continue
+                _ti, _to = _usage(r) if r.status_code == 200 else (None, None)
+                router.rec(name, model, tag, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code)
+                if r.status_code == 200:
+                    try:
+                        ch = r.json()["choices"][0]; t = ch["message"]["content"] or ""
+                        if ch.get("finish_reason") != "length":
+                            out = _json_loose(t) if json_mode else t
+                            if json_mode or t.strip(): last_provider[0] = f"{name}:{model}"; router.count(tag, "served"); return out
+                    except Exception: pass
+                    PFAIL[(name, model)] = time.time() + 60; last = f"{name} bad answer"; continue
+                last = f"{name} {r.status_code}"
+                PFAIL[(name, model)] = time.time() + (120 if r.status_code == 429 else 30 if r.status_code >= 500 else 900)
+        _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (rnd + 1))
+    router.count(tag, "failed")
+    raise LLMError(last or "no compliant provider answered")
+
+def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None, fc=False):
+    if fc: return _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, fc if isinstance(fc, str) else "files")
     parts = [{"text": prompt}]
     if media: parts.append({"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}})
     last = None; t0 = time.time(); _budget = budget or 480
@@ -200,24 +272,31 @@ AUDIO_PROVIDERS = [
     {"name": "groq", "env": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/audio/transcriptions", "models": ["whisper-large-v3", "whisper-large-v3-turbo"]},
     {"name": "mistral", "off": True, "env": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/audio/transcriptions", "models": ["voxtral-mini-latest"]},
 ]
-def audio_fallback(media, timeout=150):
+def audio_fallback(media, timeout=150, fc=False):
     """Transcribe audio on a free provider. Returns the text, or None when no provider is set up or none answered. Never raises."""
     mime, raw = media[0], media[1]
     ext = {"audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/wav": "wav", "audio/x-wav": "wav", "audio/ogg": "ogg", "audio/webm": "webm", "audio/flac": "flac"}.get(str(mime).split(";")[0], "mp3")
     for p in AUDIO_PROVIDERS:
         key = os.environ.get(p["env"], "").strip()
         if not key: continue
+        if fc and router._env("ROUTER_FILES") == "1" and router.groq_ok() and p["name"] != "groq": continue   # ZDR on: Groq only. ZDR off: the old route, unchanged
         for model in p["models"]:
             if PFAIL.get(("audio-" + p["name"], model), 0) > time.time(): continue
+            _t = time.time()
             try:
                 r = requests.post(p["url"], headers={"Authorization": f"Bearer {key}"}, data={"model": model, "response_format": "json"},
                                   files={"file": (f"audio.{ext}", raw, mime)}, timeout=(10, timeout))
             except requests.exceptions.RequestException:
+                router.rec(p["name"], model, "files:audio" if fc else "general", time.time() - _t, False, err="network")
                 PFAIL[("audio-" + p["name"], model)] = time.time() + 90; continue
+            router.rec(p["name"], model, "files:audio" if fc else "general", time.time() - _t, r.status_code == 200, err=None if r.status_code == 200 else r.status_code)
             if r.status_code == 200:
                 try:
                     t = (r.json().get("text") or "").strip()
-                    if t: last_provider[0] = f"{p['name']}:{model}"; return t
+                    if t:
+                        last_provider[0] = f"{p['name']}:{model}"
+                        if fc: router.count("audio", "served")
+                        return t
                 except Exception: pass
                 PFAIL[("audio-" + p["name"], model)] = time.time() + 60; continue
             PFAIL[("audio-" + p["name"], model)] = time.time() + (120 if r.status_code == 429 else 600 if r.status_code < 500 else 30)

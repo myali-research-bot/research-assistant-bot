@@ -1417,7 +1417,7 @@ def _llm_rewrite_one(par: str, mode: str, lang: str, timeout: float = 90.0) -> s
     last = par
     for attempt in (1, 2):
         try:
-            out = llm.ask(prompt, system=system, temperature=0.7, timeout=timeout)
+            out = llm.ask(prompt, system=system, temperature=0.7, timeout=timeout, fc="similarity:rewrite")
         except Exception as exc:
             if attempt == 2:
                 raise

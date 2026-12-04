@@ -1250,7 +1250,7 @@ def do_similarity(cid, msg, text):
     import modA_similarity
     path, mime = get_file(msg); src = {"path": None, "text": None}
     if path and mime.startswith("image/"):
-        src["text"] = llm.ask("استخرج كل النص الموجود في الصورة كما هو بدون أي تعليق.", media=("image/jpeg", open(path, "rb").read()))
+        src["text"] = llm.ask("استخرج كل النص الموجود في الصورة كما هو بدون أي تعليق.", media=("image/jpeg", open(path, "rb").read()), fc="similarity:ocr")
     elif path: src["path"] = path
     elif text and len(text.split()) >= 30: src["text"] = text
     else: return send(cid, "ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل).")
@@ -1294,8 +1294,8 @@ def do_translate_file(cid, msg, lang):
     import filetr
     path, mime = get_file(msg)
     if not path: return send(cid, "مقدرتش أنزّل الملف. ابعته تاني.")
-    def ask_(prompt, jm=False): return llm.ask(prompt, json_mode=jm, temperature=0.2)
-    def ocr_(p): return llm.ask("استخرج كل النص الموجود في الصورة كما هو بدون أي تعليق.", media=("image/jpeg" if not p.lower().endswith(".png") else "image/png", open(p, "rb").read()))
+    def ask_(prompt, jm=False): return llm.ask(prompt, json_mode=jm, temperature=0.2, fc="translate:file")
+    def ocr_(p): return llm.ask("استخرج كل النص الموجود في الصورة كما هو بدون أي تعليق.", media=("image/jpeg" if not p.lower().endswith(".png") else "image/png", open(p, "rb").read()), fc="translate:ocr")
     wd = tempfile.mkdtemp()
     def job(prog):
         r = filetr.translate_file(path, lang, ask_, wd, prog, convert=_ft_convert, ocr=ocr_)
@@ -1310,7 +1310,7 @@ def do_translate(cid, msg, text):
     if not src: return send(cid, "ابعتلي النص اللي عايز تترجمه (أو صوت أو صورة).")
     active[cid] = {"last": "بترجم"}
     try:
-        out = llm.ask(f"Translate the text inside <text> into {lang}. Reply with the translation only: no explanations, no notes, no introductions, no advice. Names and proper nouns: transliterate them the standard natural way, never explain them. Short phrase in, one line out.\n<text>\n{src}\n</text>")
+        out = llm.ask(f"Translate the text inside <text> into {lang}. Reply with the translation only: no explanations, no notes, no introductions, no advice. Names and proper nouns: transliterate them the standard natural way, never explain them. Short phrase in, one line out.\n<text>\n{src}\n</text>", fc=("translate:media" if any(msg.get(k) for k in ("document", "photo", "voice", "audio", "video_note")) else False))
         out = (out or "").strip()
         if not out: raise llm.LLMError("empty translation")
         if len(out) > 3500:
@@ -2514,10 +2514,10 @@ def tr_sweep():
 def _tsum_run(text, mode):
     title, inst = TSUM_MODES[mode]
     if len(text) <= TR_CHUNK * 1.2:
-        return (llm.ask(f"{inst}\nاعتمد على النص فقط ولا تضف أي معلومة من عندك. لا تغيّر أسماء أو أرقام أو تواريخ.\n<text>\n{text}\n</text>") or "").strip()
+        return (llm.ask(f"{inst}\nاعتمد على النص فقط ولا تضف أي معلومة من عندك. لا تغيّر أسماء أو أرقام أو تواريخ.\n<text>\n{text}\n</text>", fc="tsum") or "").strip()
     parts = [text[i:i + TR_CHUNK] for i in range(0, len(text), TR_CHUNK)]
-    notes = [(llm.ask(f"هذا جزء {i} من {len(parts)} من تفريغ محاضرة. استخرج منه بإيجاز كل ما يخص هذا الطلب: {inst}\nاعتمد على النص فقط.\n<text>\n{pt}\n</text>") or "").strip() for i, pt in enumerate(parts, 1)]
-    return (llm.ask(f"هذه ملاحظات مستخرجة من أجزاء محاضرة واحدة. ادمجها دون تكرار في ناتج واحد نهائي. {inst}\nاعتمد على الملاحظات فقط.\n<notes>\n" + "\n\n".join(notes) + "\n</notes>") or "").strip()
+    notes = [(llm.ask(f"هذا جزء {i} من {len(parts)} من تفريغ محاضرة. استخرج منه بإيجاز كل ما يخص هذا الطلب: {inst}\nاعتمد على النص فقط.\n<text>\n{pt}\n</text>", fc="tsum") or "").strip() for i, pt in enumerate(parts, 1)]
+    return (llm.ask(f"هذه ملاحظات مستخرجة من أجزاء محاضرة واحدة. ادمجها دون تكرار في ناتج واحد نهائي. {inst}\nاعتمد على الملاحظات فقط.\n<notes>\n" + "\n\n".join(notes) + "\n</notes>", fc="tsum") or "").strip()
 def tsum_press(cid, mode, tid):
     if mode not in TSUM_MODES: return menu(cid)
     ent = _tr_get(cid, tid)

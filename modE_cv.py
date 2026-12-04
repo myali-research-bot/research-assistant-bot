@@ -269,7 +269,7 @@ def format_summary(d, lang):
 def _ask(prompt):
     if llm is None:
         raise RuntimeError("llm unavailable")
-    return llm.ask(prompt)
+    return llm.ask(prompt, fc="cv")
 
 
 def _json_from(s):
