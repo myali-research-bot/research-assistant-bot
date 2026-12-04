@@ -1263,7 +1263,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         try:
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=f"✅ تم الانتهاء\n{'▓' * 10} 100%\nالمدة الفعلية: {el // 60}:{el % 60:02d}")
         except Exception: _elog()
-        send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل مرجع اتطابق رقم DOI وعنوانه ومؤلفينه مع سجل Crossref).\n" + integrity_note(res.get("integrity") or {}))
+        send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل مرجع اتطابق رقم DOI وعنوانه ومؤلفينه مع سجل Crossref).\n" + _refs_note(res) + integrity_note(res.get("integrity") or {}))
         _ok = sendfile(cid, res["docx"], "Word")
         _ok = sendfile(cid, res["pdf"], "PDF") and _ok
         if not _ok:   # one of the two files did not reach the user: not a delivered job (no work-log entry, no charge, no rating prompt); sendfile already told them
@@ -4021,6 +4021,14 @@ _LAST_Q = {}   # cid -> the last question text, so the same wording never lands 
 def _lastreq_ok(cid):
     r = LASTREQ.get(cid); return bool(r and time.time() - r["ts"] < 600)
 _GEN_ERR = "حصل عطل غير متوقع وماقدرتش أكمل الطلب ده. مفيش حاجة ضاعت منك: جرّب تاني من القائمة /menu، ولو اتكرر ابعت بلاغ من زر 🐞 وهنصلحه."
+def _refs_note(res):
+    """Honest line when the paper could not reach the reference target: never padded with unverified refs."""
+    try: short = int((res or {}).get("refs_short") or 0)
+    except Exception: short = 0
+    if short <= 0: return ""
+    return (f"\n⚠️ عدد المراجع أقل من المطلوب بـ {_ar(short)}. مش هزوّد مراجع مش متحقق منها؛ "
+            f"لو عايز مصادر أكتر، أقدر أوسّع البحث في طلب جديد.")
+
 def _err_text(ex):
     """User-facing wording for an unexpected failure: name the cause when we know it, never a bare 'error'."""
     t = str(ex)

@@ -141,6 +141,27 @@ def titled_paths(docx, pdf, title):
     except Exception:
         return docx, pdf
 
+REFS_MIN_DEFAULT = {"research": 5, "master": 8, "phd": 10}
+def refs_minimum(kind, pages=None):
+    """How many verified references a paper of this kind should carry. config/refs.json can change it:
+    {"min": {"research": 5, "master": 8, "phd": 10}, "per_5_pages": 1, "cap": 40}. Never below 1."""
+    base = REFS_MIN_DEFAULT.get(kind or "research", 5)
+    try:
+        import store as _st
+        c = _st.get("config/refs.json", None)
+        if isinstance(c, dict):
+            m = c.get("min") or {}
+            v = m.get(kind or "research")
+            if isinstance(v, int) and 1 <= v <= 200: base = v
+            per = c.get("per_5_pages")
+            if isinstance(per, (int, float)) and pages:
+                try: base = int(base + per * max(0.0, (int(pages) - 5) / 5.0))
+                except Exception: pass
+            cap = c.get("cap")
+            if isinstance(cap, int) and cap > 0: base = min(base, cap)
+    except Exception: pass
+    return max(1, int(base))
+
 def _page_fix(pages, floor, n, render, trim, snapshot, restore, maxit=3):
     """After the LAST content change (conclusion growth, sources floor, reference rendering) bring the delivered page
     count back to the ordered one. render() re-renders and returns the new count; trim(words) trims the prose;
@@ -172,6 +193,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     _cm = custommethod.parse(custom); _cx = custommethod.clause(_cm, lang)
     if _cm.get("max_pages"): pages = max(1, min(int(pages), _cm["max_pages"]))
     cache = {} if cache is None else cache
+    refs_min = refs_minimum(kind, pages)   # the reference target for this kind, before anything can fail
     _pref = llm.get_pref()   # feat-multijob: pool threads use the build thread's provider rotation
     cnt = {"d": 0, "t": 0}
     def memo(key, fn):
@@ -427,9 +449,10 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
             return "\n\n".join(x for x in out if x.strip())
         intro = _guard(intro); secs = [(h, _guard(t)) for h, t in secs]; concl = _guard(concl)
         drop_refs(len(ordered_live))          # trimming may have orphaned a reference: list only what is cited
-        if len(fmt) < 5:   # sources floor: re-cite dropped verified refs in the conclusion instead of going under 5
-            back = [r for r in ordered if r not in ordered_live][: 5 - len(fmt)]
-            for _try in range(2):
+        refs_min = refs_minimum(kind, pages)
+        if len(fmt) < refs_min:   # sources floor: re-cite dropped VERIFIED refs in the conclusion; never invent one
+            back = [r for r in ordered if r not in ordered_live][: refs_min - len(fmt)]
+            for _try in range(4):
                 if not back: break
                 add = wp(K_WEAVE, pl["title"], topic, 60 * len(back), back, heads, 1, lang).strip()
                 if not add: break
@@ -481,7 +504,7 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     else: _viol = []
     path, pdf = titled_paths(path, pdf, pl["title"])
     if _viol: rep_i = dict(rep_i or {}, custom_violations=list(_viol))
-    return dict(integrity=rep_i, docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"], heads=list(heads), custom_violations=_viol)
+    return dict(integrity=rep_i, docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_min=refs_min, refs_short=max(0, refs_min - len(fmt)), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"], heads=list(heads), custom_violations=_viol)
 
 def _learned(lang="ar"):
     """What the supervisor corrected before, added to the writing instruction. Nothing when there is nothing:
