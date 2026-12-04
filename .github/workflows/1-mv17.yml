@@ -1,0 +1,41 @@
+name: mv17
+on:
+  push:
+    paths: ['.github/workflows/*mv17.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: apply patch and push
+        run: |
+          set -e
+          git config user.name "mv17"
+          git config user.email "mv17@users.noreply.github.com"
+          cat > botfix7.patch <<'PATCH_EOF'
+          --- a/bot.py
+          +++ b/bot.py
+          @@ -1233,7 +1233,7 @@
+               """Download a document/photo from a Telegram message into a temp dir; returns (path, mime) or (None, None)."""
+               d = msg.get("document")
+               if d:
+          -        name = d.get("file_name") or "file"; path = os.path.join(tempfile.mkdtemp(), name); open(path, "wb").write(download(d["file_id"])); return path, d.get("mime_type", "")
+          +        name = os.path.basename(str(d.get("file_name") or "file").replace("\\", "/").replace("\x00", "")).strip().strip(".") or "file"; path = os.path.join(tempfile.mkdtemp(), name); open(path, "wb").write(download(d["file_id"])); return path, d.get("mime_type", "")
+               if msg.get("photo"):
+                   path = os.path.join(tempfile.mkdtemp(), "photo.jpg"); open(path, "wb").write(download(msg["photo"][-1]["file_id"])); return path, "image/jpeg"
+               return None, None
+          PATCH_EOF
+          git apply -v botfix7.patch
+          echo "BLOB bot.py $(git hash-object bot.py)"
+          rm -f botfix7.patch
+          git rm -q .github/workflows/*mv17.yml
+          git rm -q .github/workflows/*mv16.yml || true
+          git rm -q .github/workflows/*mv15.yml || true
+          git rm -q .github/workflows/*mv14.yml || true
+          git add -A
+          git commit -m "uploaded file name: keep only the last path part (no writes outside the temp folder)"
+          git push origin HEAD:main
