@@ -229,6 +229,9 @@ def _docx_text(path):
     return "\n".join(parts)
 
 
+docx_text = _docx_text   # public name: bot.py's extractor uses this one reader, so a table cannot be visible to one feature and invisible to another
+
+
 # ------------------------------------------------------- PDF text layer
 def _pdftotext(pdf, page, bbox=None, timeout=60):
     cmd = ["pdftotext", "-enc", "UTF-8", "-f", str(page), "-l", str(page)]

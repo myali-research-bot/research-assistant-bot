@@ -1526,8 +1526,8 @@ def _extract_text(path):
             with pdfplumber.open(path) as pdf:
                 return _repair_visual_rtl("\n".join((pg.extract_text() or "") for pg in pdf.pages))
         if low.endswith(".docx"):
-            from docx import Document
-            return "\n".join(p.text for p in Document(path).paragraphs)
+            import modB_convert
+            return modB_convert.docx_text(path)   # one reader for Word: paragraphs and tables, the same one summarise uses
     except Exception: _elog()
     return ""
 CONVERT_HARD_SECONDS = 720   # hard wall-clock limit for one conversion (module soft deadline is 540 s)
