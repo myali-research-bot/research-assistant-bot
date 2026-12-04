@@ -1,0 +1,1296 @@
+name: mv22
+on:
+  push:
+    paths: ['.github/workflows/*mv22.yml']
+permissions:
+  contents: write
+jobs:
+  branch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: patch part 1
+        run: |
+          cat >> /tmp/merge.patch <<'P1_EOF'
+          diff -ruN a/bot.py b/bot.py
+          --- a/bot.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/bot.py	2026-12-04 08:36:19.783027941 +0200
+          @@ -1237,6 +1237,28 @@
+               if msg.get("photo"):
+                   path = os.path.join(tempfile.mkdtemp(), "photo.jpg"); open(path, "wb").write(download(msg["photo"][-1]["file_id"])); return path, "image/jpeg"
+               return None, None
+          +FILE_WHY = {
+          +    "corrupt": "الملف ده تالف أو مش مقروء: مش ملف وورد/بوربوينت/إكسل سليم. افتحه على جهازك وتأكد إنه بيفتح، وبعدها ابعته تاني.",
+          +    "bomb": "الملف ده حجمه صغير بس جواه بيانات أكتر بكتير من حجمه، وفكه ممكن يعلّق الجهاز، فمش هأفتحه. لو الملف سليم فعلاً، ابعته على أجزاء.",
+          +    "notoffice": "الملف ده شكله مش ملف وورد أو بوربوينت أو إكسل سليم، فمش هأقدر أشتغل عليه.",
+          +}
+          +def _refuse_bad_file(msg, path):
+          +    """True when this file must not be opened. The reason is sent to the user once, here at the door, so no feature
+          +    ever unpacks a corrupt file or a zip bomb, and he gets a plain sentence instead of a vague failure later."""
+          +    try:
+          +        import filetr; why = filetr.zip_problem(path)
+          +    except Exception: why = ""
+          +    if not why: return False
+          +    try: send(msg["chat"]["id"], FILE_WHY.get(why, FILE_WHY["corrupt"]))
+          +    except Exception: _elog()
+          +    return True
+          +_get_file_raw = get_file
+          +def get_file(msg):
+          +    """Every uploaded document passes here once: a file that cannot be opened as the Office document it claims to be
+          +    (corrupt, a zip bomb, or a zip that is not Office at all) is refused before any feature touches it."""
+          +    path, mime = _get_file_raw(msg)
+          +    if path and _refuse_bad_file(msg, path): return None, None
+          +    return path, mime
+           def do_similarity(cid, msg, text):
+               import modA_similarity
+               path, mime = get_file(msg); src = {"path": None, "text": None}
+          @@ -1509,6 +1531,28 @@
+                       line = _fix_visual_line(line)
+                   out.append(line)
+               return "\n".join(out)
+          +def _docx_text_with_tables(path):
+          +    """The whole text of a docx in document order, with every table row as one line (cells joined by " | ").
+          +    Reading .paragraphs alone silently drops every table, and a student's results, numbers and questionnaire answers
+          +    usually sit in tables: the summary, the slides and the citations then work from an incomplete file with no warning."""
+          +    from docx import Document
+          +    from docx.table import Table
+          +    from docx.text.paragraph import Paragraph
+          +    d = Document(path)
+          +    out = []
+          +    for child in d.element.body.iterchildren():
+          +        tag = child.tag.rsplit("}", 1)[-1]
+          +        if tag == "p":
+          +            t = Paragraph(child, d).text.strip()
+          +            if t: out.append(t)
+          +        elif tag == "tbl":
+          +            for row in Table(child, d).rows:
+          +                cells = []
+          +                for c in row.cells:
+          +                    ct = c.text.strip().replace("\n", " ")
+          +                    if not cells or cells[-1] != ct: cells.append(ct)   # a merged cell repeats its neighbour: keep it once
+          +                if any(cells): out.append(" | ".join(cells))
+          +    return "\n".join(out)
+           def _extract_text(path):
+               low = path.lower()
+               try:
+          @@ -1524,8 +1568,7 @@
+                       with pdfplumber.open(path) as pdf:
+                           return _repair_visual_rtl("\n".join((pg.extract_text() or "") for pg in pdf.pages))
+                   if low.endswith(".docx"):
+          -            from docx import Document
+          -            return "\n".join(p.text for p in Document(path).paragraphs)
+          +            return _docx_text_with_tables(path)
+               except Exception: _elog()
+               return ""
+           CONVERT_HARD_SECONDS = 720   # hard wall-clock limit for one conversion (module soft deadline is 540 s)
+          @@ -2888,6 +2931,7 @@
+                           import chatintake
+                           _ci = chatintake.read(text, None, RECENT_USER.get(cid, [])[-6:-1], budget=6, where=_where(cid))
+                           if _ci and _ci.get("service") in chatintake.MULTI:
+          +                    if THESIS_WHATSAPP and _ci["service"] in ("master", "phd"): return _thesis_wa(cid)
+                               _job = {"type": _ci["service"]}
+                               for _k, _v in (_ci["slots"] or {}).items(): _job[_k] = _v
+                               if not _job.get("topic"): _job["topic"] = _topic_guess(text)
+          @@ -3020,16 +3064,45 @@
+                   if cid in _MENU_SAVED: _MENU_SAVED.discard(cid)
+                   else: _state_save(cid)
+           
+          +_TB = {}          # cid -> [count, window start]: about 20 messages a minute per chat, the rest is dropped quietly
+          +_TB_LOCK = threading.Lock()
+          +def _allow(cid):
+          +    now = time.time()
+          +    with _TB_LOCK:
+          +        e = _TB.get(cid)
+          +        if not e or now - e[1] > 60:
+          +            _TB[cid] = [1, now]
+          +            if len(_TB) > 2000: _TB.clear()
+          +            return True
+          +        e[0] += 1
+          +        if e[0] <= 20: return True
+          +        first = e[0] == 21
+          +    if first:
+          +        try: send(cid, "استنى شوية 🙏 وصلني كلام كتير ورا بعض، هرد على اللي وصلني وأكمل معاك بعد لحظة.")
+          +        except Exception: pass
+          +    return False
+          +
+          +
+          +_CHAT_LOCKS = {}
+          +_CHAT_LOCKS_G = threading.Lock()
+          +def _serial(cid, fn, *a):
+          +    """One update per chat at a time: a double tap or two quick messages can never run two flows on the same state."""
+          +    with _CHAT_LOCKS_G: lk = _CHAT_LOCKS.setdefault(cid, threading.Lock())
+          +    with lk: return fn(*a)
+          +
+          +
+           def dispatch(u):
+               LAST_ACT[0] = time.time()
+               if u.get("update_id") in seen: return
+               seen.add(u.get("update_id"))
+          +    if len(seen) > 5000: seen.clear()   # bounded: the id set must not grow for the whole run
+               if "message" in u:
+          -        m = u["message"]
+          -        threading.Thread(target=_run_then_save, args=(handle, m, m["chat"]["id"]), daemon=True).start()
+          +        m = u["message"]; _c = m["chat"]["id"]
+          +        if not _allow(_c): return
+          +        threading.Thread(target=_serial, args=(_c, _run_then_save, handle, m, _c), daemon=True).start()
+               elif "callback_query" in u:
+          -        q = u["callback_query"]
+          -        threading.Thread(target=_run_then_save, args=(on_callback, q, q["message"]["chat"]["id"]), daemon=True).start()
+          +        q = u["callback_query"]; _c = q["message"]["chat"]["id"]
+          +        threading.Thread(target=_serial, args=(_c, _run_then_save, on_callback, q, _c), daemon=True).start()
+           class H(BaseHTTPRequestHandler):
+               def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+               def do_POST(self):
+          @@ -3071,28 +3144,36 @@
+                   except Exception: pass
+           
+           
+          -# ---------------------------------------------------------------- user problem reports -> GitHub issues -> fixed notice
+          -def _gh_h():
+          -    return {"Authorization": "Bearer " + os.environ.get("GH_TOKEN", ""), "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+          +# ---------------------------------------------------------------- user problem reports -> private store -> fixed notice
+          +# A report, and who sent it, stays in the private store. It is never written to the public repository: an issue there is
+          +# world-readable forever, and the report text plus the reporter's chat id were being published that way.
+          +_REP_LOCK = threading.Lock()
+          +def _reports_for_write():
+          +    """(records, ok). ok is False when the store could not be read, so a new report can never overwrite the old ones."""
+          +    if hasattr(store, "get_checked"):
+          +        recs, ok = store.get_checked("reports.json", {})
+          +    else:
+          +        recs, ok = store.get("reports.json"), True
+          +    if not isinstance(recs, dict): recs, ok = {}, ok and not recs
+          +    return recs, ok
+           
+           
+           def report_open(cid, text):
+          -    """File a user problem report as a GitHub issue (label user-report) and remember who reported it. Returns the issue number or None."""
+          -    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+          -    if not repo or not os.environ.get("GH_TOKEN", "").strip(): return None
+          +    """Keep a user problem report in the private store under its own small number, and remember who reported it.
+          +    Returns the report number or None."""
+          +    if not store.ON: return None
+               try:
+                   st = state.get(cid) or {}
+                   ctx = st.get("await") or (active.get(cid) or {}).get("last") or "القائمة"
+          -        body = f"**User:** {cid}\n**Screen/step:** {ctx}\n**Time:** {time.strftime('%Y-%m-%d %H:%M UTC')}\n\n**Report:**\n{text[:3500]}"
+          -        r = requests.post(f"https://api.github.com/repos/{repo}/issues", headers=_gh_h(), timeout=30,
+          -                          json={"title": "بلاغ مستخدم: " + text[:60], "body": body, "labels": ["user-report"]})
+          -        if r.status_code not in (200, 201): return None
+          -        num = r.json()["number"]
+          -        if store.ON:
+          -            recs = store.get("reports.json") or {}
+          -            recs[str(num)] = {"cid": cid, "text": text[:120], "told": False, "ts": int(time.time()), "status": "open"}
+          -            store.put("reports.json", recs)
+          -        return num
+          +        with _REP_LOCK:
+          +            recs, ok = _reports_for_write()
+          +            if not ok: return None
+          +            nums = [int(k) for k in recs if str(k).isdigit()]
+          +            n = (max(nums) + 1) if nums else 1
+          +            recs[str(n)] = {"cid": cid, "text": text[:120], "full": text[:3500], "screen": ctx,
+          +                            "told": False, "ts": int(time.time()), "status": "open"}
+          +            if not store.put("reports.json", recs): return None
+          +        return n
+               except Exception:
+                   _elog(); return None
+           
+          @@ -3102,12 +3183,6 @@
+               return s if s in ("open", "solved") else ("solved" if rec.get("told") else "open")
+           def _rep_day(ts):
+               return time.strftime("%Y-%m-%d", time.gmtime(ts + 7200)) if ts else "-"
+          -def _gh_issue_state(num, st):
+          -    """Best effort: keep the GitHub issue in step with the owner's button. Returns True when GitHub accepted it."""
+          -    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+          -    if not repo or not os.environ.get("GH_TOKEN", "").strip(): return False
+          -    try: return requests.patch(f"https://api.github.com/repos/{repo}/issues/{num}", headers=_gh_h(), json={"state": st}, timeout=30).status_code == 200
+          -    except Exception: return False
+           def rep_screen(cid):
+               """Owner view: every report with its true status (open / solved with date and fix note) and a button to flip it."""
+               if cid != OWNER: return menu(cid)
+          @@ -3153,7 +3228,6 @@
+               except Exception: ok = False
+               if not ok:
+                   send(cid, "⚠️ مقدرتش أحفظ الحالة دلوقتي، ماحصلش تغيير. جرّب تاني بعد شوية."); return
+          -    gh = _gh_issue_state(n, "closed" if solved else "open")
+               msg = ""
+               if solved:
+                   txt = "✅ المشكلة اللي بلغت عنها اتصلحت: " + (r.get("text") or "")[:80] + ("\n" + note if note else "") + "\nجرّب تاني، ولو لسه فيه حاجة ابعت بلاغ جديد من القائمة."
+          @@ -3162,14 +3236,13 @@
+                   if (resp or {}).get("ok"):
+                       r["told"] = True; r["notified_id"] = ((resp.get("result") or {}).get("message_id")); store.put("reports.json", recs); msg = "وتم إبلاغ المستخدم."
+                   else: msg = "⚠️ لكن رسالة المستخدم ماوصلتش، هحاول تاني من «إعادة فتح» أو ابعتله بنفسك."
+          -    send(cid, f"تم: البلاغ #{n} " + ("اتحل. " if solved else "رجع مفتوح. ") + msg + ("" if gh else " (GitHub ماتحدّثش، الحالة هنا هي المعتمدة)"))
+          +    send(cid, f"تم: البلاغ #{n} " + ("اتحل. " if solved else "رجع مفتوح. ") + msg)
+               rep_screen(cid)
+           
+           def report_watch():
+          -    """Tell a reporter once their report's issue got closed. Called from the main loop. Never raises."""
+          +    """Deliver any message the owner queued for a reporter, once. Called from the main loop. Never raises."""
+               try:
+          -        repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+          -        if not repo or not os.environ.get("GH_TOKEN", "").strip() or not store.ON: return
+          +        if not store.ON: return
+                   recs = store.get("reports.json")
+                   if not isinstance(recs, dict): return
+                   _pending = False
+          @@ -3182,18 +3255,6 @@
+                           if (_r or {}).get("ok"): _rec["msg_sent"] = True
+                           _pending = True
+                   if _pending: store.put("reports.json", recs)
+          -        if not any(not v.get("told") for v in recs.values()): return
+          -        r = requests.get(f"https://api.github.com/repos/{repo}/issues?state=open&labels=user-report&per_page=100", headers=_gh_h(), timeout=30)
+          -        if r.status_code != 200: return
+          -        open_nums = {str(i["number"]) for i in r.json()}
+          -        changed = False
+          -        for num, rec in recs.items():
+          -            if rec.get("status") == "open" and rec.get("manual"): continue   # owner reopened it: only the owner's button closes it again
+          -            if not rec.get("told") and num not in open_nums:
+          -                try: send(rec["cid"], "✅ المشكلة اللي بلغت عنها اتصلحت: " + (rec.get("text") or "")[:80] + "\nجرّب تاني، ولو لسه فيه حاجة ابعت بلاغ جديد من القائمة.")
+          -                except Exception: pass
+          -                rec["told"] = True; rec["status"] = "solved"; rec["solved_ts"] = int(time.time()); changed = True
+          -        if changed: store.put("reports.json", recs)
+               except Exception: _elog()
+           
+           def _remote_file(name):
+          @@ -3286,6 +3347,39 @@
+               "cv_en": _b_cv_en,
+               "tsum": lambda cid, spec: do_tsum(cid, spec["tid"], spec["mode"]),
+           }
+          +def _live_hold_jobs():
+          +    """Job keys whose hold must be kept: every running job record (including each part of a batch) and every saved or
+          +    in-memory queue item. Anything else still held after hold_max_age is work that died with an earlier process."""
+          +    keys = set()
+          +    try:
+          +        for rec in store.list_jobs():
+          +            if (rec or {}).get("status") != "running": continue
+          +            j = rec.get("job") or {}
+          +            for one in [j] + list(j.get("jobs") or []):
+          +                p = (one or {}).get("_paid") or []
+          +                if len(p) >= 4: keys.add(str(p[3]))
+          +    except Exception: _elog()
+          +    try:
+          +        for q in store.listdir("queue"):
+          +            for it in (q or {}).get("items") or []:
+          +                p = ((it or {}).get("spec") or {}).get("_paid") or []
+          +                if len(p) >= 4: keys.add(str(p[3]))
+          +    except Exception: _elog()
+          +    for items in list(QUEUE.values()):
+          +        for it in items or []:
+          +            p = (it.get("spec") or {}).get("_paid") or []
+          +            if len(p) >= 4: keys.add(str(p[3]))
+          +    return keys
+          +def _sweep_holds():
+          +    """Startup: give back the points held for work that no longer exists (a crash, a killed batch, a restart).
+          +    Runs a few seconds after boot so the resumed jobs and the reloaded queues are counted as live first."""
+          +    try:
+          +        time.sleep(3)
+          +        freed = CU.release_orphan_holds(_live_hold_jobs())
+          +        if freed:
+          +            pts = sum(int(x[2] or 0) for x in freed)
+          +            CU.alert(f"اترجعت {pts} نقطة محجوزة لشغل قديم اتقطع ({len(freed)} حجز). العميل اتبلغ.")
+          +    except Exception: _elog()
+           def resume_jobs():
+               for rec in store.list_jobs():
+                   try:
+          @@ -3344,6 +3438,7 @@
+               _states_preload()
+               _menu_load(); threading.Thread(target=_menu_flusher, daemon=True).start()
+               threading.Thread(target=resume_jobs, daemon=True).start()
+          +    threading.Thread(target=_sweep_holds, daemon=True).start()
+          P1_EOF
+      - name: patch part 2
+        run: |
+          cat >> /tmp/merge.patch <<'P2_EOF'
+               threading.Thread(target=watchdog.loop, args=(send, CU.C, _wd_release_chat), daemon=True).start()
+               while True:
+                   if HEAD0 and time.time() - LAST_CHK[0] > 90:
+          diff -ruN a/commerce.py b/commerce.py
+          --- a/commerce.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/commerce.py	2026-12-04 08:36:05.820253598 +0200
+          @@ -216,6 +216,27 @@
+               return {"total": c["available"] + c["held"], "available": c["available"], "held": c["held"],
+                       "spent": spent(acct, now), "granted": granted(acct), "last": (ents[-1].get("ts") if ents else None), "count": len(ents)}
+           
+          +def sweep_stale(now=None):
+          +    """Release holds that outlived hold_max_age with no settle and no release: a crash or restart must never keep points locked.
+          +    Idempotent (the release key is fixed per hold) and it never touches a hold that was settled or released."""
+          +    now = now or time.time(); out = []
+          +    try: accts = S.dirs("ledger")
+          +    except Exception: accts = []
+          +    for acct in accts:
+          +        try: ents = entries(acct)
+          +        except Exception: continue
+          +        for h in stale_holds(acct, now):
+          +            hid = h.get("id") or ""
+          +            if not hid: continue
+          +            if any(e["type"] in ("settle", "release") and e.get("hold") == hid for e in ents): continue
+          +            job = h.get("job") or hid.replace("e-hold-", "")
+          +            try:
+          +                release(acct, job, now=now, why="stale hold swept after a restart")
+          +                out.append((acct, hid, h.get("amt")))
+          +            except Exception: pass
+          +    return out
+          +
+          +
+           def reconcile(now=None):
+               """Owner report: per merchant available, held, open holds, stale holds, last 5 entries, cache-vs-files mismatch."""
+               out = []
+          @@ -468,7 +489,7 @@
+                   ok = (pin_error(pin) in ("", "weak")) and hmac.compare_digest(_hash(pin, a["salt"]), a["h"])
+                   if not ok:
+                       a["fails"] = a.get("fails", 0) + 1
+          -            if a["fails"] >= c["freeze"]: a["status"] = "frozen"
+          +            if a["fails"] >= c["freeze"]: a["lock_until"] = now + 86400   # timed 24h lock, never a permanent freeze: a stranger typing his account name must not be able to lock him out for good
+                       elif a["fails"] >= c["t2"][0]: a["lock_until"] = now + c["t2"][1]
+                       elif a["fails"] >= c["t1"][0]: a["lock_until"] = now + c["t1"][1]
+                       _save_account(a); return ("bad",)
+          diff -ruN a/commerce_ui.py b/commerce_ui.py
+          --- a/commerce_ui.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/commerce_ui.py	2026-12-04 08:36:08.328950102 +0200
+          @@ -152,6 +152,42 @@
+               return no
+           
+           
+          +def release_orphan_holds(live_jobs=(), now=None):
+          +    """Startup sweep: give back the points held for work that no longer exists (a crash, a killed batch, a restart).
+          +
+          +    `live_jobs` = the job keys whose work is still running or still queued, and those are never touched. A hold is
+          +    released only when it is older than the configured hold_max_age, so a job that just started is safe even if its
+          +    record is not visible yet. Each release is an ordinary keyed ledger entry, so a second sweep cannot release twice.
+          +    The person is told in one short line. Returns [(account, job key, points)].
+          +    """
+          +    now = now or time.time()
+          +    live = set(str(x) for x in (live_jobs or ()))
+          +    out = []
+          +    try: rows = _all_accounts()
+          +    except Exception:
+          +        traceback.print_exc(); return out
+          +    for a in rows:
+          +        key = a.get("key")
+          +        if not key: continue
+          +        try: c = C.compute(C.entries(key), now)
+          +        except Exception: continue
+          +        for h in list((c.get("open_holds") or {}).values()):
+          +            job = str(h.get("job") or "")
+          +            if not job or job in live: continue          # live work keeps its hold
+          +            try:
+          +                if now - float(h.get("ts") or 0) <= C.cfg()["hold_max_age"]: continue
+          +                C.release(key, job, why="orphan hold released at startup")
+          +            except Exception:
+          +                traceback.print_exc(); continue
+          +            pts = h.get("amt") or 0
+          +            out.append((key, job, pts))
+          +            tg = a.get("tg")
+          +            if tg:
+          +                try: say(int(tg), f"رجعّتلك {B._ar(pts)} نقطة كانت محجوزة لطلب قديم اتقطع. رصيدك دلوقتي: {B._ar(C.balance(key))} نقطة.")
+          +                except Exception: pass
+          +    return out
+          +
+          +
+           # ------------------------------------------------------------------ pricing
+           def units_of(fn, spec):
+               if fn == "job":
+          @@ -741,7 +777,10 @@
+           
+           def show_balance(cid):
+               no = wallet(cid)
+          -    ents = C.entries(no); c = C.compute(ents)
+          +    try: ents = C.entries(no)
+          +    except Exception:
+          +        traceback.print_exc(); return B.ask(cid, "مقدرتش أقرأ رصيدك دلوقتي (مشكلة اتصال مؤقتة). جرّب تاني بعد شوية، ومفيش حاجة اتغيرت في حسابك.", [[("🔄 جرّب تاني", "cm:bal"), ("🏠 القائمة", "m:menu")]])
+          +    c = C.compute(ents)
+               lines = [f"رصيدك المتاح: {B._ar(c['available'])} نقطة", f"محجوز لطلبات شغالة: {B._ar(c['held'])} نقطة"]
+               exps = [b for b in c["buckets"] if b.get("exp") and b["rem"] > 0]
+               if exps: lines.append("ينتهي: " + B._cairo(min(b["exp"] for b in exps)))
+          @@ -1222,7 +1261,7 @@
+               """'فين القايمة' / 'الخدمات': the real menu with its sections."""
+               x = _norm_ar(t)
+               if not x or len(x) > 40 or _SVC_WORDS.search(x): return False
+          -    return bool(re.search(r"(قائمه|قائمة|اقسام|خدمات|بتعمل ايه|ايه اللي عندك)", x))
+          +    return bool(re.search(r"(قائمه|قائمة|اقسام|خدمات)", x))
+           
+           
+           def is_switch_q(t):
+          diff -ruN a/filetr.py b/filetr.py
+          --- a/filetr.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/filetr.py	2026-12-04 08:36:15.866211633 +0200
+          @@ -11,9 +11,30 @@
+               return {"عربي": "Arabic", "Français": "French", "Deutsch": "German", "Español": "Spanish", "Türkçe": "Turkish", "Italiano": "Italian"}.get(lang, lang)
+           def _has_letters(s): return bool(re.search(r"[A-Za-z\u0600-\u06FF\u00C0-\u024F]", s or ""))
+           
+          +# A zip bomb is a small file that declares a huge unpacked size. The declared size is in the zip directory, so it is known
+          +# before anything is decompressed: 425 KB that expands to 400 MB used 7 s and 787 MB of memory here.
+          +ZIP_MAX_UNCOMPRESSED = 150 * 1024 * 1024
+          +OFFICE_EXT = (".docx", ".pptx", ".xlsx", ".docm", ".pptm", ".xlsm")
+          +def zip_problem(path):
+          +    """Why this Office file must not be opened, or "" when it is fine: "corrupt" (not a readable zip), "bomb"
+          +    (declares more than ZIP_MAX_UNCOMPRESSED unpacked) or "notoffice" (a zip, but no Word/PowerPoint/Excel part).
+          +    Never raises, and reads only the zip directory."""
+          +    if not str(path or "").lower().endswith(OFFICE_EXT): return ""
+          +    try:
+          +        with zipfile.ZipFile(path) as z:
+          +            if sum(i.file_size for i in z.infolist()) > ZIP_MAX_UNCOMPRESSED: return "bomb"
+          +            names = set(z.namelist())
+          +            if not names & {"word/document.xml", "ppt/presentation.xml", "xl/workbook.xml"}: return "notoffice"
+          +        return ""
+          +    except zipfile.BadZipFile: return "corrupt"
+          +    except Exception: return "corrupt"
+          +
+           # ------------------------------------------------------------------ counting for pricing
+           def count_units(path):
+          -    """(kind, units) with units = real pages (docx/pdf via PDF render), slides, sheets, or ~1800-char blocks. Never raises: falls back to 1."""
+          +    """(kind, units) with units = real pages (docx/pdf via PDF render), slides, sheets, or ~1800-char blocks. Never raises: falls back to 1.
+          +    An Office file that is corrupt, a zip bomb or not really Office is never opened: it comes back as "other" so the caller
+          +    refuses it with its own message instead of the bot unpacking it."""
+          +    if zip_problem(path): return "other", 1
+               p = path.lower()
+               try:
+                   if p.endswith(".pdf"): return "pdf", max(1, _pdf_pages(path))
+          @@ -100,6 +121,24 @@
+                               if id(cell._tc) in seen: continue
+                               seen.add(id(cell._tc)); yield from walk_container(cell)
+               yield from walk_container(doc)
+          +    # text boxes (also inside headers/footers) and footnotes / endnotes: real text, so it must be translated too
+          +    from docx.text.paragraph import Paragraph
+          +    from docx.oxml.ns import qn
+          +    try:
+          +        for tb in doc.element.body.iter(qn("w:txbxContent")):
+          +            for pe in tb.iter(qn("w:p")):
+          +                if id(pe) not in seen: seen.add(id(pe)); yield Paragraph(pe, doc._body)
+          +    except Exception: pass
+          +    try:
+          +        from docx.oxml import parse_xml
+          +        doc._side_parts = []
+          +        for part in doc.part.package.iter_parts():
+          +            nm = str(part.partname).lower()
+          +            if nm in ("/word/footnotes.xml", "/word/endnotes.xml"):
+          +                root = parse_xml(part.blob); doc._side_parts.append((part, root))
+          +                for pe in root.iter(qn("w:p")):
+          +                    if id(pe) not in seen: seen.add(id(pe)); yield Paragraph(pe, doc._body)
+          +    except Exception: pass
+               for s in doc.sections:
+                   for part in (s.header, s.footer, s.first_page_header, s.first_page_footer, s.even_page_header, s.even_page_footer):
+                       try: yield from walk_container(part)
+          @@ -128,7 +167,7 @@
+           def _all_runs(p):
+               from docx.oxml.ns import qn
+               from docx.text.run import Run
+          -    return [Run(r, p) for r in p._p.xpath(".//w:r") if r.findall(qn("w:t"))]
+          +    return [Run(r, p) for r in p._p.xpath(".//w:r") if r.findall(qn("w:t")) and r.xpath("ancestor::w:p[1]")[0] is p._p]
+           def _fmt_key(r):
+               f = r.font
+               col = None
+          @@ -171,6 +210,10 @@
+                       for r in parts: r.text = tr.get(r.text)
+                       _rtl_flags(p, runs, rtl)
+                   n += 1
+          +    try:
+          +        from lxml import etree
+          +        for part, root in getattr(d, "_side_parts", []): part._blob = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+          +    except Exception: pass
+               d.save(out); return n
+           
+           # ------------------------------------------------------------------ pptx
+          @@ -186,7 +229,11 @@
+                               for c in row.cells: yield from c.text_frame.paragraphs
+               for sl in prs.slides:
+                   yield from shapes(sl.shapes)
+          -        if sl.has_notes_slide: yield from sl.notes_slide.notes_text_frame.paragraphs
+          +        try:
+          +            if sl.has_notes_slide:
+          +                _ntf = sl.notes_slide.notes_text_frame
+          +                if _ntf is not None: yield from _ntf.paragraphs
+          +        except Exception: pass
+           def translate_pptx(src, out, tr):
+               from pptx import Presentation
+               prs = Presentation(src); pars = list(_p_paragraphs(prs))
+          diff -ruN a/intent.py b/intent.py
+          --- a/intent.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/intent.py	2026-12-04 08:36:05.820347543 +0200
+          @@ -74,7 +74,8 @@
+                       else:
+                           LAT.append((p["name"] + ":" + model, round(time.time() - t0, 2), False))
+                           if r.status_code == 429 or r.status_code >= 500: llm.PFAIL[(p["name"], model)] = time.time() + 60
+          -                else: llm.PFAIL[(p["name"], model)] = time.time() + 900   # 400/401/402/403/404: bad key, no plan or retired model
+          +                elif r.status_code in (401, 402, 403): llm.PFAIL[(p["name"], model)] = time.time() + 900   # the key or the plan is the problem, not this request
+          +                else: llm.PFAIL[(p["name"], model)] = time.time() + 120   # 400/404: this model, this request: a short rest, not a 15-minute blackout
+                   except Exception:
+                       LAT.append((p["name"] + ":" + model, round(time.time() - t0, 2), False))
+               t0 = time.time()
+          diff -ruN a/llm.py b/llm.py
+          --- a/llm.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/llm.py	2026-12-04 08:36:05.820392263 +0200
+          @@ -187,7 +187,7 @@
+                               FAIL[model] = time.time() + 20
+                               if quick: break
+                               _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(4 * (attempt + 1)); continue
+          -                FAIL[model] = time.time() + 600; break
+          +                FAIL[model] = time.time() + (600 if r.status_code in (401, 403, 404) else 120); break   # a 400 is this request, not this model for ten minutes
+                   if True:   # every Gemini model failed this round: ask the other providers right away
+                       got = _fallback(prompt, system, json_mode, media, temperature, timeout)
+                       if got is not None: return got
+          diff -ruN a/modA_similarity.py b/modA_similarity.py
+          --- a/modA_similarity.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/modA_similarity.py	2026-12-04 08:36:05.819943714 +0200
+          @@ -1437,7 +1437,9 @@
+                                 prompt + "\n\nRewrite it keeping every double-bracket marker exactly.")
+                       last = restored
+                       continue
+          -        return par  # لم نحافظ على التوثيق: نرجع الأصل
+          +        raise ValueError("citations or numbers were not preserved")   # counted as a failed paragraph, so the user is told it was kept as written
+          +    if last != par:
+          +        raise ValueError("no usable rewrite")
+               return last
+           
+           
+          diff -ruN a/modC_pptx_quiz.py b/modC_pptx_quiz.py
+          --- a/modC_pptx_quiz.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/modC_pptx_quiz.py	2026-12-04 08:36:05.820054239 +0200
+          @@ -148,8 +148,8 @@
+           
+           # ================================================================ PPTX
+           def _bullets_extractive(text, k):
+          +    text = re.sub(r"(?m)^[ \t]*[0-9\u0660-\u0669]{1,3}[ \t]*$", "", text)   # a line holding only a page number; numbers inside a sentence are facts and stay
+               flow = re.sub(r"\s*\n\s*", " ", text)
+          -    flow = re.sub(r"(?<![0-9A-Za-z\u0621-\u064A])[0-9]{1,3}(?![0-9A-Za-z\u0621-\u064A])", " ", flow)
+               flow = re.sub(r"\s+(مقدمة|تمهيد|خاتمة|الخلاصة)\s+", r". \1 ", flow)
+               raw = []
+               for s in re.split(r"(?<=[.!؟?…])\s+", flow):
+          diff -ruN a/modD_cite_history_grammar.py b/modD_cite_history_grammar.py
+          --- a/modD_cite_history_grammar.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/modD_cite_history_grammar.py	2026-12-04 08:36:05.819796949 +0200
+          @@ -209,6 +209,11 @@
+               return res
+           
+           
+          +def _tp(t):
+          +    """title + the closing period, unless the title already ends in ? ! or ."""
+          +    return t if t[-1:] in ".?!؟" else t + "."
+          +
+          +
+           def _apa(r, n):
+               ar = r.ar
+               names = [_name_last_first_initials(a, ar) for a in r.authors]
+          @@ -225,9 +230,9 @@
+               year = "(%s)" % (r.year or ("د.ت." if ar else "n.d."))
+               segs = []
+               if auth:
+          -        segs += [_T(auth + ("" if auth.endswith(".") else ".") + " "), _T(year + ". "), _T(r.title + ". ") if r.title else _T("")]
+          +        segs += [_T(auth + ("" if auth.endswith(".") else ".") + " "), _T(year + ". "), _T(_tp(r.title) + " ") if r.title else _T("")]
+               else:
+          -        segs += [_T(r.title + ". ") if r.title else _T(""), _T(year + ". ")]
+          +        segs += [_T(_tp(r.title) + " ") if r.title else _T(""), _T(year + ". ")]
+               if r.venue:
+                   segs.append(_I(r.venue))
+                   segs.append(_T(". "))
+          @@ -251,7 +256,7 @@
+               if auth:
+                   segs.append(_T(auth + ("" if auth.endswith(".") else ".") + " "))
+               if r.title:
+          -        segs.append(_T('"%s." ' % r.title))
+          +        segs.append(_T('"%s" ' % _tp(r.title)))
+               tail = []
+               if r.venue:
+                   tail.append(_I(r.venue))
+          @@ -372,7 +377,7 @@
+          P2_EOF
+      - name: patch part 3
+        run: |
+          cat >> /tmp/merge.patch <<'P3_EOF'
+                   segs.append(_T(auth + ("" if auth.endswith(".") else ".") + " "))
+               segs.append(_T((r.year or ("د.ت" if ar else "n.d.")) + ". "))
+               if r.title:
+          -        segs.append(_T('"%s." ' % r.title))
+          +        segs.append(_T('"%s" ' % _tp(r.title)))
+               if r.venue:
+                   segs += [_I(r.venue), _T(". ")]
+               if r.url:
+          @@ -904,6 +909,10 @@
+               progress("🧠 أحلل طلب التعديل...")
+               plan = _llm_plan(new, instruction, forced) or _heuristic_plan(new, instruction, forced)
+               op, target = plan["op"], plan["target"]
+          +    if op == "delete_section" and forced is None and not re.search(r"قسم|فصل|باب|section|chapter|heading|عنوان", instruction, re.I):
+          +        # "delete the repeated sentence in X" is a text edit, not a request to drop the whole section
+          +        op = "rewrite_section"
+          +        notes.append("فهمت الطلب كتعديل داخل النص وليس حذف قسم كامل، فلم أحذف أي قسم.")
+               if op == "add_section" and target[0] not in ("end", "sec"):
+                   target = ("end", None)
+           
+          @@ -1041,7 +1050,7 @@
+                   R.append(("p", "spacing", "إضافة مسافة بعد النقطة", re.compile(r"(?<=[a-z]{2})\.(?=[A-Z][a-z])"), ". "))
+                   R.append(("p", "spacing", "حذف المسافات المتكررة", re.compile(r"(?<=\S)[ \t]{2,}(?=\S)"), " "))
+                   R.append(("p", "spacing", "حذف مسافات زائدة في آخر الفقرة", re.compile(r"(?<=\S)[ \t]+$"), ""))
+          -        R.append(("dict", "grammar", "الضمير I يُكتب بحرف كبير", re.compile(r"(?<![\w'(])i(?=[\s,.!?']|$)"), "I"))
+          +        R.append(("dict", "grammar", "الضمير I يُكتب بحرف كبير", re.compile(r"(?<![\w'(.])i(?=[\s,!?']|\.(?![A-Za-z])|$)"), "I"))
+               return R
+           
+           
+          @@ -1355,7 +1364,49 @@
+               return {"files": files, "text": msg[:3500], "corrected": r["corrected"], "notes": " ".join(r["notes"])}
+           
+           
+          +_DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>]+", re.I)
+          +def parse_ref_line(line):
+          +    """A pasted reference line (text) -> the dict _prep expects. Best effort: DOI, year, 'authors (year). title. venue.' Never raises."""
+          +    t = re.sub(r"\s+", " ", str(line or "")).strip()
+          +    d = {"authors": [], "title": "", "venue": "", "year": "", "doi": ""}
+          +    m = _DOI_RE.search(t)
+          +    if m: d["doi"] = m.group(0).rstrip(".,;)"); t = (t[:m.start()] + t[m.end():]).strip()
+          +    t = re.sub(r"(?i)(https?://(dx\.)?doi\.org/|doi:)\s*$", "", t).strip()
+          +    y = re.search(r"[(\[]?\b((?:19|20)\d{2})[a-z]?\b[)\]]?", t)
+          +    head, tail = t, ""
+          +    if y:
+          +        d["year"] = y.group(1); head, tail = t[:y.start()].strip(" .,;"), t[y.end():].strip(" .,;")
+          +    if tail:
+          +        parts = [p.strip() for p in re.split(r"\.\s+|\u061f|\u060c\s", tail) if p.strip()]
+          +        d["title"] = parts[0] if parts else tail
+          +        d["venue"] = ", ".join(parts[1:]) if len(parts) > 1 else ""
+          +    else:   # no year found: first sentence = authors, second = title
+          +        parts = [p.strip() for p in re.split(r"\.\s+", t) if p.strip()]
+          +        head = parts[0] if parts else t; d["title"] = parts[1] if len(parts) > 1 else ""; d["venue"] = ", ".join(parts[2:])
+          +    head = re.sub(r"^\s*(?:\[\d+\]|\d+[.)])\s*", "", head)
+          +    names = [n.strip() for n in re.split(r"\s*(?:&|\band\b|;|\u0648(?=\s))\s*", head) if n.strip()]
+          +    out = []
+          +    for n in names:
+          +        n = n.strip(" .,;")
+          +        if not n: continue
+          +        if "," in n:
+          +            pieces = [x.strip() for x in n.split(",") if x.strip()]
+          +            if all(" " in x and not re.fullmatch(r"(?:[A-Z]\.?\s?)+", x) for x in pieces):
+          +                for x in pieces:
+          +                    w = x.split(); out.append((" ".join(w[1:]), w[0]))
+          +                continue
+          +            for i in range(0, len(pieces) - 1, 2): out.append((pieces[i + 1], pieces[i]))
+          +            if len(pieces) % 2 == 1 and len(pieces) > 1: out.append(("", pieces[-1]))
+          +        else:
+          +            w = n.split()
+          +            out.append((" ".join(w[:-1]), w[-1]) if len(w) > 1 else ("", w[0]))
+          +    d["authors"] = out[:12]
+          +    if not d["title"]: d["title"] = head
+          +    return d
+          +
+          +
+           def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None):
+          +    refs = [parse_ref_line(r) if isinstance(r, str) else r for r in (refs or [])]   # bot.do_cite sends text lines; the formatters need dicts
+               os.makedirs(workdir, exist_ok=True)
+               progress("📚 أنسق المراجع...")
+               names = {"apa": "APA 7", "mla": "MLA 9", "harvard": "Harvard", "ieee": "IEEE", "chicago": "Chicago"}
+          diff -ruN a/ocr_layout.py b/ocr_layout.py
+          --- a/ocr_layout.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/ocr_layout.py	2026-12-04 08:36:05.820101948 +0200
+          @@ -167,8 +167,8 @@
+                   out.append(b); i += 1
+               return out
+           
+          -def _finish(kind, lang, blocks, border=False):
+          -    blocks = _merge_row_runs([x for x in (_norm_block(b) for b in blocks[:MAX_BLOCKS]) if x])
+          +def _finish(kind, lang, blocks, border=False, cap=MAX_BLOCKS):
+          +    blocks = _merge_row_runs([x for x in (_norm_block(b) for b in blocks[:cap]) if x])
+               unc = sum(b["text"].count(UNC) + sum(c.count(UNC) for r in b["rows"] for c in r)
+                         + sum(g["text"].count(UNC) for g in b.get("segments", [])) for b in blocks)
+               kind = kind if kind in ("printed", "handwritten", "mixed") else (
+          @@ -552,7 +552,7 @@
+                   blocks += d["blocks"]; kinds.add(d.get("kind")); langs.add(d.get("language"))
+               kind = "printed" if kinds <= {"printed"} else ("handwritten" if kinds <= {"handwritten"} else "mixed")
+               lang = langs.pop() if len(langs) == 1 else "mixed"
+          -    return _finish(kind, lang, blocks, any(x.get("border") for x in docs if x))
+          +    return _finish(kind, lang, blocks, any(x.get("border") for x in docs if x), cap=MAX_BLOCKS * 40)   # the cap is per page; a long scan must not lose its last pages
+           
+           
+           def render(raw, docx_path):
+          diff -ruN a/pipeline.py b/pipeline.py
+          --- a/pipeline.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/pipeline.py	2026-12-04 08:36:05.820303806 +0200
+          @@ -48,7 +48,23 @@
+                        f"أعد JSON بالمفاتيح: title (عنوان رئيسي قصير فقط، بدون عنوان فرعي وبدون نقطتين), sections (قائمة من {nsec} عناوين مباحث عربية{STRUCT_AR.get(kind, '')} - كل عنوان هو موضوع المبحث فقط، بدون أي ترقيم وبدون كلمات مثل 'المبحث الأول' إطلاقاً), "
+                        "queries (4 عبارات بحث إنجليزية قصيرة للعثور على دراسات سابقة), arabic_queries (4 عبارات بحث عربية قصيرة).")
+                   pl = llm.ask(p, SYS_AR, json_mode=True, temperature=0.3)
+          -    pl["sections"] = [strip_prefix(h) for h in pl["sections"]]
+          +    if not (isinstance(pl, dict) and str(pl.get("title") or "").strip() and isinstance(pl.get("sections"), list) and len([h for h in pl["sections"] if str(h).strip()]) >= 2):
+          +        pl = _plan_retry(topic, field, kind, pages, lang, avoid)   # a model answer with no title or fewer than two sections is not a plan
+          +    pl["sections"] = [strip_prefix(h) for h in pl["sections"] if str(h).strip()]
+          +    pl["title"] = str(pl.get("title") or topic).strip()
+          +    return pl
+          +
+          +
+          +def _plan_retry(topic, field, kind, pages, lang, avoid=None):
+          +    """One more ask with the shape spelled out; a second bad answer is an honest error, never a half-built document."""
+          +    nsec = max(2, min(12, round((pages - 3) / (1.1 if kind == "phd" else 1.4))))
+          +    if lang == "en":
+          +        p = f"Plan a {KIND_EN.get(kind, 'research paper')} on: {topic}\nField: {field}\nReturn JSON only with keys: \"title\" (non-empty string), \"sections\" (list of {nsec} string headings), \"queries\" (4 strings), \"arabic_queries\" (4 strings)."
+          +    else:
+          +        p = f"ضع خطة {KIND_AR.get(kind, 'بحث')} في موضوع: {topic}\nالتخصص: {field}\nأعد JSON فقط بالمفاتيح: \"title\" (نص غير فارغ), \"sections\" (قائمة من {nsec} عناوين نصية), \"queries\" (4 عبارات), \"arabic_queries\" (4 عبارات)."
+          +    pl = llm.ask(p, SYS_AR if lang != "en" else SYS_EN, json_mode=True, temperature=0.2)
+          +    if not (isinstance(pl, dict) and str(pl.get("title") or "").strip() and isinstance(pl.get("sections"), list) and len([h for h in pl["sections"] if str(h).strip()]) >= 2):
+          +        raise llm.LLMError("plan: no usable title/sections from the model")
+               return pl
+           def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="ar", extra=""):
+               def _cl(r):
+          @@ -187,7 +203,7 @@
+               heads = [strip_prefix(h) for h in heads]
+               with ThreadPoolExecutor(3) as ex:
+                   fi = ex.submit(memo, "intro", lambda: wp(K_INTRO, pl["title"], topic, intro_w, intro_refs, heads, 2, lang))
+          -        fs = [ex.submit(memo, "sec:" + h, lambda h=h: wp(f"{K_SEC} {h}", pl["title"], topic, body_w, sub.get(h, []), heads, paras, lang)) for h in heads]
+          +        fs = [ex.submit(memo, "sec:%d:%s" % (i, h), lambda h=h: wp(f"{K_SEC} {h}", pl["title"], topic, body_w, sub.get(h, []), heads, paras, lang)) for i, h in enumerate(heads)]
+                   fc = ex.submit(memo, "concl", lambda: wp(K_CONCL, pl["title"], topic, concl_w, [], heads, 2, lang))
+                   secs = [(h, f.result()) for h, f in zip(heads, fs)]; concl = fc.result(); intro = fi.result()
+               def clean_body(h, t):
+          diff -ruN a/promo.py b/promo.py
+          --- a/promo.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/promo.py	2026-12-04 08:36:05.818793895 +0200
+          @@ -18,6 +18,44 @@
+           def _codes():
+               d = S.get("config/codes.json", None); return d if isinstance(d, dict) else {}
+           
+          +# ------------------------------------------------------------------ how often a code was used, and how often a chat guessed wrong
+          +# A code's remaining uses live in a counter file, never in a folder listing: a listing that fails comes back empty, and an
+          +# empty count means "unused", so a single store hiccup used to hand the same one-use code out again. The counter is
+          +# written with the same lock as the credit and read before the credit, so two chats cannot both take the last use.
+          +NO_CODE = "الكود ده مش صحيح أو مش متاح دلوقتي. لو متأكد إنه صح، كلّم الإدارة."
+          +BUSY = "معرفتش أسجّل الكود دلوقتي، جرّب تاني بعد شوية."
+          +BLOCKED = "محاولات كتير غلط. جرّب تاني بعد ساعة."
+          +TRIES_MAX, TRIES_WINDOW, TRIES_BLOCK = 5, 3600, 3600
+          +
+          +def _tries_path(acct): return "code_tries/%s.json" % C._safe(acct)
+          +def _tries(acct):
+          +    d = S.get(_tries_path(acct), None); return d if isinstance(d, dict) else {}
+          +def blocked(acct, now=None):
+          +    """True while this account is locked out after too many wrong codes."""
+          +    now = now or time.time()
+          +    try: return float(_tries(acct).get("until") or 0) > now
+          +    except Exception: return False
+          +def _fail(acct, now):
+          +    """One more wrong guess: five inside an hour blocks the account for an hour (never the code itself)."""
+          +    d = _tries(acct); first = float(d.get("first") or 0); n = int(d.get("fails") or 0)
+          +    if not first or now - first > TRIES_WINDOW: first, n = now, 0
+          +    n += 1
+          +    rec = {"fails": n, "first": first} if n < TRIES_MAX else {"fails": 0, "first": now, "until": now + TRIES_BLOCK}
+          +    S.put(_tries_path(acct), rec)
+          +def _clear(acct):
+          +    try:
+          +        if _tries(acct): S.delete(_tries_path(acct))
+          +    except Exception: pass
+          +def _count_path(code): return "codes_used_count/%s.json" % code
+          +def _used(code):
+          +    """Uses so far. A counter file; codes that predate it are counted once from their folder, and a failed read raises
+          +    (the caller refuses) instead of looking like zero."""
+          +    d = S.get(_count_path(code), None)
+          +    if isinstance(d, dict) and isinstance(d.get("n"), int) and d["n"] >= 0: return d["n"]
+          +    n = len(S.listdir("codes_used/%s" % code, strict=True))
+          +    S.put(_count_path(code), {"n": n})
+          +    return n
+          +
+           # ------------------------------------------------------------------ owner side
+           def create_code(code, value, max_uses=None, days=None):
+               code = norm(code); c = cfg()
+          @@ -48,25 +86,37 @@
+               return "\n".join(out)
+           
+           # ------------------------------------------------------------------ user side
+          -def redeem(acct, code):
+          -    """(ok, user text). One use per account, global max, expiry, active flag. A ledger failure leaves nothing behind."""
+          +def redeem(acct, code, now=None):
+          +    """(ok, user text). One use per account, global max from a counter, expiry, active flag, and a lockout after five
+          +    wrong guesses. A wrong, disabled, expired or exhausted code gives one and the same answer, so a guesser learns
+          +    nothing from it; "you used this before" is only ever said to the account that used it. A ledger failure leaves
+          +    nothing behind."""
+          +    now = now or time.time()
+               code = norm(code)
+               if not code: return False, "اكتب الكود صح (حروف إنجليزي وأرقام)."
+          +    if blocked(acct, now): return False, BLOCKED
+               d = _codes(); c = d.get(code)
+          -    if not c or not c.get("active"): return False, "الكود ده مش صحيح أو مش شغال."   # same answer for wrong and disabled: no guessing hints
+          -    if c.get("exp") and c["exp"] < time.time(): return False, "الكود ده انتهت صلاحيته."
+          -    path = f"codes_used/{code}/{C._safe(acct)}.json"
+          -    r = S.create(path, {"acct": acct, "ts": int(time.time())})
+          -    if r == "exists": return False, "انت استخدمت الكود ده قبل كده."
+          -    if r is not True: return False, "معرفتش أسجّل الكود دلوقتي، جرّب تاني بعد شوية."
+          -    try:
+          -        if len(S.listdir(f"codes_used/{code}")) > c["max"]:
+          -            S.delete(path); return False, "الكود ده خلص عدد استخداماته."
+          -        C.append(acct, "topup", c["value"], key=f"code-{code}-{acct}", pack="G", exp=None, ref=code, egp=c["value"], note="gift code")
+          -    except Exception:
+          -        try: S.delete(path)
+          -        except Exception: pass
+          -        return False, "معرفتش أضيف الرصيد دلوقتي، جرّب تاني. مفيش حاجة اتسجلت."
+          +    if not c or not c.get("active") or (c.get("exp") and c["exp"] < now):
+          +        _fail(acct, now); return False, NO_CODE
+          +    with LOCK:
+          +        try: used = _used(code)
+          +        except Exception: return False, BUSY          # cannot count the uses: refuse rather than over-grant
+          +        if used >= c["max"]:
+          +            _fail(acct, now); return False, NO_CODE
+          +        path = "codes_used/%s/%s.json" % (code, C._safe(acct))
+          +        r = S.create(path, {"acct": acct, "ts": int(now)})
+          +        if r == "exists": return False, "انت استخدمت الكود ده قبل كده."
+          +        if r is not True: return False, BUSY
+          +        if not S.put(_count_path(code), {"n": used + 1}):
+          +            S.delete(path); return False, BUSY
+          +        try:
+          +            C.append(acct, "topup", c["value"], key=f"code-{code}-{acct}", pack="G", exp=None, ref=code, egp=c["value"], note="gift code")
+          +        except Exception:
+          +            try:
+          +                S.delete(path); S.put(_count_path(code), {"n": used})   # give the use back: nothing was credited
+          +            except Exception: pass
+          +            return False, "معرفتش أضيف الرصيد دلوقتي، جرّب تاني. مفيش حاجة اتسجلت."
+          +    _clear(acct)
+               return True, f"🎉 اتضاف {c['value']} لرصيدك.\nرصيدك دلوقتي: {C.balance(acct)}"
+           
+           def capture_ref(cid, payload, is_new):
+          diff -ruN a/refs.py b/refs.py
+          --- a/refs.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/refs.py	2026-12-04 08:36:05.817632824 +0200
+          @@ -204,9 +204,23 @@
+               print(f"[refs] verified {len(good)} of {min(len(cands), want * 4)} checked", flush=True)
+               return good
+           
+          +def _apa_name(g, fam):
+          +    """One author: Family, G. I. (APA 7). No initials when the given name is missing."""
+          P3_EOF
+      - name: patch part 4
+        run: |
+          cat >> /tmp/merge.patch <<'P4_EOF'
+          +    fam = (fam or "").strip()
+          +    fam = fam[:1].upper() + fam[1:]
+          +    ini = "".join(p[0].upper() + "." for p in (g or "").replace("-", " ").split() if p)
+          +    return f"{fam}, {ini}" if (fam and ini) else fam
+          +
+           def fmt_apa(r):
+          -    names = [f"{fam[:1].upper() + fam[1:]}, {''.join(p[0].upper()+'.' for p in g.replace('-', ' ').split() if p)}" if g else fam[:1].upper() + fam[1:] for g, fam in r["authors"][:7]]
+          -    a = ", ".join(names[:-1]) + (", & " if len(names) > 1 else "") + names[-1] if names else ""
+          +    # APA 7: up to 20 authors are all listed; 21 or more = first 19, an ellipsis, then the last author.
+          +    au = list(r.get("authors") or [])
+          +    if len(au) > 20:
+          +        a = ", ".join(_apa_name(g, fam) for g, fam in au[:19]) + ", ... " + _apa_name(*au[-1])
+          +    elif au:
+          +        names = [_apa_name(g, fam) for g, fam in au]
+          +        a = names[0] if len(names) == 1 else ", ".join(names[:-1]) + ", & " + names[-1]
+          +    else:
+          +        a = ""
+               ven = (r.get("venue") or "").strip()
+               if _norm(ven) == _norm(r["title"]): ven = ""
+               if ven:
+          diff -ruN a/store.py b/store.py
+          --- a/store.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/store.py	2026-12-04 08:36:10.599094972 +0200
+          @@ -10,6 +10,10 @@
+           def _lp(path): return os.path.join(LDIR, path)
+           _lock = threading.Lock(); _sha = {}
+           _plocks = {}
+          +_READFAIL = set()   # paths whose last read failed: the data may well be there, so they must never be written over
+          +class StoreError(Exception):
+          +    """The store could not be read. Unlike a missing file, the data may exist, so nothing may overwrite it."""
+          +def read_failed(path): return path in _READFAIL
+           def _pl(path):
+               """One lock per file: slow GitHub calls on one file never block reads or writes of another."""
+               with _lock: return _plocks.setdefault(path, threading.Lock())
+          @@ -28,21 +32,41 @@
+                   except Exception: return v
+               return v
+           def get(path, default=None):
+          -    """JSON read helper: _get returns raw text; get parses it. default when missing or unparseable."""
+          +    """JSON read helper: _get returns raw text; get parses it. default when missing or unparseable.
+          +    A failed read is remembered (see read_failed) so a later write cannot erase a file that is still there."""
+               if not ON: return default
+               if LOCAL:
+          -        try: return _unwrap(json.load(open(_lp(path), encoding="utf-8")))
+          -        except Exception: return default
+          +        try: v = _unwrap(json.load(open(_lp(path), encoding="utf-8")))
+          +        except FileNotFoundError: _READFAIL.discard(path); return default
+          +        except Exception: _READFAIL.add(path); return default
+          +        _READFAIL.discard(path); return v
+               try:
+                   t, _s = _get(path)
+          -        return _unwrap(json.loads(t)) if t else default
+          -    except Exception: return default
+          +        v = _unwrap(json.loads(t)) if t else default
+          +        _READFAIL.discard(path); return v
+          +    except Exception:
+          +        _READFAIL.add(path); return default
+          +def get_checked(path, default=None):
+          +    """(value, ok). ok is False only when the store could not be read, so the caller knows the value it holds is not the
+          +    real one and must not be written back. A file that simply does not exist is (default, True)."""
+          +    v = get(path, default)
+          +    return v, not read_failed(path)
+          +def update(path, default, fn):
+          +    """Read-modify-write that never writes over a file it could not read: fn(current) -> new value (None = leave it alone).
+          +    Returns True when it wrote. Use this instead of get() + put() for anything the bot must not lose."""
+          +    cur, ok = get_checked(path, default)
+          +    if not ok: return False
+          +    new = fn(cur)
+          +    if new is None: return False
+          +    return put(path, new)
+           def put(path, data):
+               if not ON: return False
+          +    if path in _READFAIL: return False   # the last read of this file failed: it may hold the only copy, never write over it
+               if LOCAL:
+                   try:
+                       os.makedirs(os.path.dirname(_lp(path)), exist_ok=True); tmp = _lp(path) + ".tmp"
+                       with _lock: json.dump(data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False); os.replace(tmp, _lp(path))
+          +            _READFAIL.discard(path)
+                       return True
+                   except Exception: return False
+               with _pl(path):
+          @@ -53,8 +77,14 @@
+                               _, s = _get(path); _sha[path] = s
+                           if _sha.get(path): body["sha"] = _sha[path]
+                           r = requests.put(API + path, headers=H, json=body, timeout=40)
+          -                if r.status_code in (200, 201): _sha[path] = r.json()["content"]["sha"]; return True
+          -                if r.status_code in (409, 422): _sha.pop(path, None); body.pop("sha", None); continue
+          +                if r.status_code in (200, 201): _sha[path] = r.json()["content"]["sha"]; _READFAIL.discard(path); return True
+          +                if r.status_code in (409, 422):   # someone wrote it first: take their version and retry WITH it, never overwrite blind
+          +                    try:
+          +                        _, s2 = _get(path); _sha[path] = s2
+          +                    except Exception: _sha.pop(path, None)
+          +                    if _sha.get(path): body["sha"] = _sha[path]
+          +                    else: body.pop("sha", None)
+          +                    continue
+                           return False
+                       except Exception: time.sleep(2)
+               return False
+          @@ -98,6 +128,19 @@
+               except Exception:
+                   if strict: raise
+                   return []
+          +def dirs(prefix):
+          +    """Sub-folder names under a prefix (ledger/, accounts/ ...): find every account without a cap on files."""
+          +    if not ON: return []
+          +    if LOCAL:
+          +        try: return sorted(n for n in os.listdir(_lp(prefix)) if os.path.isdir(os.path.join(_lp(prefix), n)))
+          +        except Exception: return []
+          +    try:
+          +        r = requests.get(API + prefix, headers=H, timeout=30)
+          +        if r.status_code != 200: return []
+          +        return sorted(f["name"] for f in r.json() if f.get("type") == "dir")
+          +    except Exception: return []
+          +
+          +
+           def list_jobs():
+               return listdir("jobs")
+           class Cache(dict):
+          diff -ruN a/t_front9.py b/t_front9.py
+          --- a/t_front9.py	1970-01-01 02:00:00.000000000 +0200
+          +++ b/t_front9.py	2026-12-04 08:36:21.298956319 +0200
+          @@ -0,0 +1,41 @@
+          +# -*- coding: utf-8 -*-
+          +import os, sys, json, tempfile
+          +os.environ.setdefault("TELEGRAM_TOKEN","123:abc"); os.environ.setdefault("OWNER_ID","5550669288")
+          +os.environ["NO_SELF_UPDATE"]="1"; os.environ["STORE_LOCAL_DIR"]=tempfile.mkdtemp()
+          +sys.path.insert(0, os.getcwd())
+          +import store, llm, intent, bot, pipeline
+          +SENT=[]
+          +def tg(method, **kw):
+          +    if method in ("sendMessage","editMessageText"): SENT.append((kw.get("text",""), kw.get("reply_markup")))
+          +    return {"ok":True,"result":{"message_id":len(SENT)}}
+          +bot.tg=tg
+          +CID=5550669288
+          +WARM={"الووو":"معاك يا فندم 👋","سلام عليكم":"وعليكم السلام 🌟","اهلا":"أهلاً بيك 🌟",
+          +      "تعرف تعمل اي":"أنا مساعد مكتب الأستاذ: أبحاث، ترجمة، تلخيص، إعادة صياغة، عروض، سيرة ذاتية، تنسيق، توثيق مراجع، أسئلة استذكار.",
+          +      "فاهميني؟":"فاهمك 👌","رد":"معاك 🙂","عايز بحث عن الذكاء الاصطناعي":"تمام، بحث عن الذكاء الاصطناعي.","الأسعار":"","الرصيد":""}
+          +def ask(prompt, system=None, json_mode=False, media=None, **kw):
+          +    p = prompt if isinstance(prompt,str) else str(prompt)
+          +    for k,v in WARM.items():
+          +        if k and k in p: return v
+          +    return "تحت أمرك 👌"
+          +llm.ask=ask
+          +def cls(text, media=None, budget=None):
+          +    if "بحث" in (text or ""): return {"type":"research","topic":"الذكاء الاصطناعي"}
+          +    return {}
+          +pipeline.classify=cls
+          +MSGS=list(WARM.keys())
+          +for m in MSGS:
+          +    SENT.clear(); bot.state.pop(CID,None)
+          +    try: bot.handle({"chat":{"id":CID},"from":{"id":CID},"message_id":1,"text":m})
+          +    except Exception as ex:
+          +        print("=== "+m+"\n  RAISED "+type(ex).__name__+": "+str(ex)); continue
+          +    menu=any("اختار القسم" in (t or "") for t,_k in SENT)
+          +    print("=== "+m+("   [MENU CARD!]" if menu else ""))
+          +    for t,rm in SENT:
+          +        print("  TXT: "+(t or "").replace("\n"," ⏎ "))
+          +        if rm:
+          +            if isinstance(rm,str):
+          +                try: rm=json.loads(rm)
+          +                except Exception: rm={}
+          +            rows=(rm or {}).get("inline_keyboard") or []
+          +            print("  BTN: "+" | ".join(" / ".join(b.get("text","")+" -> "+str(b.get("callback_data","")) for b in r) for r in rows))
+          diff -ruN a/t_integ_real.py b/t_integ_real.py
+          --- a/t_integ_real.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/t_integ_real.py	2026-12-04 08:41:45.166668979 +0200
+          @@ -33,3 +33,14 @@
+                   L(f"FAILED {tag} attempt {_att} after {time.time()-t1:.0f}s:\n" + traceback.format_exc())
+                   if _att == 1: time.sleep(45); continue
+               open(f"{O}/timing.log", "w").write("\n".join(log))
+          +
+          +# ---------------------------------------------------------------- review scenarios (restart, holds, provider failure, concurrency, translation, deck)
+          +if os.environ.get("REVIEW_EXTRA", "1") == "1":
+          +    try:
+          +        import runpy
+          +        os.environ.setdefault("RV_OUTDIR", "testout_integ/review")
+          +        L("=== review scenarios start ===")
+          +        runpy.run_path("t_review_extra.py", run_name="__main__")
+          +        L("=== review scenarios done ===")
+          +    except Exception:
+          +        L("review scenarios crashed:\n" + traceback.format_exc())
+          diff -ruN a/t_review_extra.py b/t_review_extra.py
+          --- a/t_review_extra.py	1970-01-01 02:00:00.000000000 +0200
+          +++ b/t_review_extra.py	2026-12-04 08:41:45.166527070 +0200
+          @@ -0,0 +1,218 @@
+          +# -*- coding: utf-8 -*-
+          +"""Real-provider scenario tests for the review merge.
+          +Telegram is stubbed. The model providers, Crossref and LibreOffice are real.
+          +Scenarios: restart in the middle of a research job (resume), money holds across a restart,
+          +provider failure and failover, concurrent jobs, real file translation, real presentation.
+          +Prints PASS/FAIL per check and writes testout_review/SUMMARY.txt. Never exits non-zero."""
+          +import os, sys, json, time, tempfile, threading, shutil, subprocess, traceback
+          +
+          +CID = int(os.environ.get("OWNER_ID", "5550669288"))
+          +OUT = os.environ.get("RV_OUTDIR", "testout_review")
+          +os.makedirs(OUT, exist_ok=True)
+          +T0 = time.time()
+          +LOG = []
+          +def L(m):
+          +    s = "[%6.1fs] %s" % (time.time() - T0, m)
+          +    print(s, flush=True); LOG.append(s)
+          +def chk(name, ok, note=""):
+          +    L(("PASS " if ok else "FAIL ") + name + ((" | " + str(note)[:300]) if note else ""))
+          +    RESULTS.append((name, bool(ok), str(note)))
+          +
+          +RESULTS = []
+          +
+          +os.environ["STORE_LOCAL_DIR"] = os.environ.get("RV_STORE") or tempfile.mkdtemp(prefix="rv_store_")
+          +os.environ["NO_SELF_UPDATE"] = "1"
+          +os.environ.setdefault("TELEGRAM_TOKEN", "1:a")
+          +sys.path.insert(0, os.getcwd())
+          +
+          +import store, llm, commerce as C
+          +store.ON = True
+          +import bot, filetr, docx
+          +
+          +def stub_bot(files):
+          +    """Telegram out of the way: messages printed, files copied to `files`."""
+          +    os.makedirs(files, exist_ok=True)
+          +    def tg(method, **kw):
+          +        if method in ("sendMessage", "editMessageText"):
+          +            print("MSG", (kw.get("text") or "")[:300].replace("\n", " "), flush=True)
+          +        return {"ok": True, "result": {"message_id": 1}}
+          +    def sendfile(cid, path, cap="", **kw):
+          +        dst = os.path.join(files, os.path.basename(str(path)))
+          +        shutil.copy(path, dst); print("FILE", dst, flush=True); return True
+          +    bot.tg = tg; bot.sendfile = sendfile
+          +
+          +CHILD = r'''
+          +import os, sys, json, time, shutil
+          +sys.path.insert(0, os.getcwd())
+          +CID = int(os.environ.get("RV_CID", "5550669288")); OUTD = os.environ["RV_OUT"]
+          +os.makedirs(OUTD, exist_ok=True)
+          +import bot
+          +def tg(method, **kw):
+          +    if method in ("sendMessage", "editMessageText"):
+          +        print("MSG", (kw.get("text") or "")[:300].replace("\n", " "), flush=True)
+          +    return {"ok": True, "result": {"message_id": 1}}
+          +def sendfile(cid, path, cap="", **kw):
+          +    dst = os.path.join(OUTD, os.path.basename(str(path))); shutil.copy(path, dst)
+          +    print("FILE", dst, flush=True); return True
+          +bot.tg = tg; bot.sendfile = sendfile
+          +mode = os.environ.get("RV_MODE", "run")
+          +if mode == "run":
+          +    bot.active[CID] = {}
+          +    job = {"type": "research", "topic": "أثر استخدام وسائل التواصل الاجتماعي على التحصيل الدراسي لدى طلاب الجامعة",
+          +           "field": "علم النفس التربوي", "pages": int(os.environ.get("RV_PAGES", "4")), "language": "ar",
+          +           "university": "جامعة الزقازيق", "faculty": "كلية الآداب", "student": "محمد علي", "year": "2026"}
+          +    bot.run_job(CID, job)
+          +elif mode == "resume":
+          +    print("JOBS", json.dumps([{k: v for k, v in r.items() if k != "cache"} for r in bot.store.list_jobs()], ensure_ascii=False), flush=True)
+          +    bot.resume_jobs()
+          +    t0 = time.time()
+          +    while bot.active and time.time() - t0 < 900:
+          +        time.sleep(3)
+          +    time.sleep(5)
+          +elif mode == "holds":
+          +    import commerce as C
+          +    print("LIVE", json.dumps(sorted(bot._live_hold_jobs())), flush=True)
+          +    print("SWEPT", json.dumps(bot.CU.release_orphan_holds(bot._live_hold_jobs())), flush=True)
+          +    print("BAL", json.dumps(C.balance(os.environ["RV_ACCT"])), flush=True)
+          +elif mode == "ask":
+          +    import llm
+          +    try:
+          +        t = llm.ask("قل: تمام", timeout=30)
+          +        print("ASK_OK", json.dumps({"text": (t or "")[:40], "provider": llm.last_provider[0]}), flush=True)
+          +    except Exception as e:
+          +        print("ASK_FAIL", type(e).__name__, str(e)[:120], flush=True)
+          +print("CHILD_DONE", mode, flush=True)
+          +'''
+          +CHILD_PATH = os.path.join(tempfile.mkdtemp(), "rv_child.py")
+          +open(CHILD_PATH, "w", encoding="utf-8").write(CHILD)
+          +
+          +def child(mode, out, extra_env=None, timeout=1500, wait=True):
+          +    env = dict(os.environ)
+          +    env.update({"RV_MODE": mode, "RV_OUT": out, "RV_CID": str(CID)})
+          +    if extra_env: env.update(extra_env)
+          +    p = subprocess.Popen([sys.executable, "-u", CHILD_PATH], env=env,
+          +                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+          +    if not wait:
+          +        return p
+          +    try:
+          +        out_s, _ = p.communicate(timeout=timeout)
+          +    except subprocess.TimeoutExpired:
+          +        p.kill(); out_s, _ = p.communicate()
+          +    return p.returncode, out_s
+          +
+          +# ---------------------------------------------------------------- 1. restart in the middle of a research job
+          +run1, run2 = os.path.join(OUT, "restart_run1"), os.path.join(OUT, "restart_run2")
+          +rec_before = len(store.list_jobs())
+          +p = child("run", run1, wait=False)
+          +L("research job started (pid %d), killing it in 100s to simulate a crash" % p.pid)
+          +time.sleep(100)
+          +p.kill()
+          +try: p.communicate(timeout=60)
+          +except Exception: pass
+          +recs = store.list_jobs()
+          +chk("restart: the killed job left a running record in the store",
+          +    len(recs) > rec_before and any(r.get("status") == "running" for r in recs),
+          +    "jobs=%d status=%s" % (len(recs), [r.get("status") for r in recs]))
+          +cache_keys = sorted((recs[0].get("cache") or {}).keys()) if recs else []
+          +L("cached parts after the kill: %s" % (cache_keys,))
+          +rc, out2 = child("resume", run2, timeout=1500)
+          +files2 = sorted(os.listdir(run2)) if os.path.isdir(run2) else []
+          +chk("restart: the restarted bot picks the job up and finishes it",
+          P4_EOF
+      - name: patch part 5
+        run: |
+          cat >> /tmp/merge.patch <<'P5_EOF'
+          +    any(f.endswith(".docx") for f in files2) and any(f.endswith(".pdf") for f in files2),
+          +    "files=%s rc=%s" % (files2, rc))
+          +chk("restart: it tells the user it resumed from the saved point", "رجعت كملت" in (out2 or ""), (out2 or "")[-300:])
+          +
+          +# ---------------------------------------------------------------- 2. money holds survive a restart
+          +acct = "rv1"
+          +C.append(acct, "topup", 300, key="rv-topup")
+          +OLD = time.time() - 3 * 86400          # both holds are older than hold_max_age: only the live-jobs list can save one
+          +C.hold(acct, "rv-live", 60, now=OLD)
+          +C.hold(acct, "rv-dead", 40, now=OLD)
+          +store.put("jobs/rv-live.json", {"jid": "rv-live", "cid": CID, "status": "running", "started": time.time(),
+          +                               "job": {"type": "research", "pages": 4, "_paid": ["job", 60, None, "rv-live"]}})
+          +bal_before = C.balance(acct)
+          +rc, out3 = child("holds", os.path.join(OUT, "holds"), {"RV_ACCT": acct})
+          +swept = []
+          +for line in (out3 or "").splitlines():
+          +    if line.startswith("SWEPT"):
+          +        try: swept = json.loads(line[6:])
+          +        except Exception: swept = []
+          +names = [h for _a, h, _m in swept]
+          +chk("holds: a restart releases only the dead hold", ("rv-dead" in " ".join(str(x) for x in names)) and ("rv-live" not in " ".join(str(x) for x in names)), "swept=%s" % (swept,))
+          +bal_after = None
+          +for line in (out3 or "").splitlines():
+          +    if line.startswith("BAL"):
+          +        try: bal_after = int(json.loads(line[4:]))
+          +        except Exception: bal_after = None
+          +chk("holds: after the restart the live job's 60 points are still held, the dead 40 are back", bal_after == 260, "before=%s after=%s" % (bal_before, bal_after))
+          +L("balance before restart: %s after: %s" % (bal_before, bal_after))
+          +
+          +# ---------------------------------------------------------------- 3. provider failure and failover
+          +rc, out4 = child("ask", os.path.join(OUT, "failover"),
+          +                 {"GEMINI_API_KEY": "bad-key-for-test-000", "MISTRAL_API_KEY": "", "OPENROUTER_API_KEY": ""}, timeout=300)
+          +ok4 = any(l.startswith("ASK_OK") for l in (out4 or "").splitlines())
+          +prov = ""
+          +for l in (out4 or "").splitlines():
+          +    if l.startswith("ASK_OK"): prov = l
+          +chk("providers: the primary key is dead, a fallback provider answers", ok4, prov)
+          +env_down = {"GEMINI_API_KEY": "bad-key-for-test-000", "GROQ_API_KEY": "", "MISTRAL_API_KEY": "",
+          +            "OPENROUTER_API_KEY": "", "NVIDIA_API_KEY": "", "CF_API_TOKEN": "", "CF_ACCOUNT_ID": ""}
+          +rc, out5 = child("ask", os.path.join(OUT, "alldown"), env_down, timeout=300)
+          +chk("providers: with every provider down the call fails cleanly (LLMError, no crash)",
+          +    "ASK_FAIL LLMError" in (out5 or ""), (out5 or "")[-200:])
+          +
+          +# ---------------------------------------------------------------- 4. two research jobs and a translation at once
+          +def one_build(tag, pages, res):
+          +    try:
+          +        import pipeline
+          +        r = pipeline.build("دور الذكاء الاصطناعي في تحسين جودة التعليم الجامعي", "تكنولوجيا التعليم", "research",
+          +                           pages, "ar", {"university": "جامعة الزقازيق", "faculty": "كلية الآداب", "student": "محمد علي"},
+          +                           os.path.join(OUT, "conc_" + tag), lambda m: None, {})
+          +        res[tag] = {"ok": True, "pages": r.get("pages"), "refs": r.get("refs"), "docx": r.get("docx"), "pdf": r.get("pdf")}
+          +    except Exception as e:
+          +        res[tag] = {"ok": False, "err": "%s: %s" % (type(e).__name__, e)}
+          +
+          +def one_translate(res):
+          +    try:
+          +        src = os.path.join(OUT, "tr_src.docx"); d = docx.Document()
+          +        d.add_paragraph("يعد التحصيل الدراسي من أهم مؤشرات جودة التعليم الجامعي، وتؤثر فيه عوامل متعددة.")
+          +        d.add_paragraph("تهدف هذه الدراسة إلى بيان أثر وسائل التواصل الاجتماعي على تحصيل طلاب الجامعة.")
+          +        d.save(src)
+          +        out = os.path.join(OUT, "tr_out.docx")
+          +        tr = filetr.Translator(lambda p, jm=False: llm.ask(p, json_mode=jm, temperature=0.2), "English")
+          +        n = filetr.translate_docx(src, out, tr)
+          +        txt = "\n".join(p.text for p in docx.Document(out).paragraphs)
+          +        res["tr"] = {"ok": bool(n) and os.path.exists(out), "paras": n, "sample": txt[:120]}
+          +    except Exception as e:
+          +        res["tr"] = {"ok": False, "err": "%s: %s" % (type(e).__name__, e)}
+          +
+          +res = {}
+          +ths = [threading.Thread(target=one_build, args=("a", 3, res)), threading.Thread(target=one_build, args=("b", 3, res)),
+          +       threading.Thread(target=one_translate, args=(res,))]
+          +[t.start() for t in ths]; [t.join() for t in ths]
+          +L("concurrency results: " + json.dumps(res, ensure_ascii=False, default=str)[:800])
+          +chk("concurrency: two research jobs and a translation at once all finish",
+          +    all(v.get("ok") for v in res.values()) and len(res) == 3, json.dumps({k: v.get("ok") for k, v in res.items()}))
+          +chk("concurrency: each job keeps its own files",
+          +    res.get("a", {}).get("docx") != res.get("b", {}).get("docx") and os.path.exists(str(res.get("a", {}).get("pdf", ""))),
+          +    "%s | %s" % (res.get("a", {}).get("docx"), res.get("b", {}).get("docx")))
+          +chk("translation: a real docx comes back in English",
+          +    bool(res.get("tr", {}).get("ok")) and any(c.isalpha() and ord(c) < 128 for c in str(res.get("tr", {}).get("sample", ""))),
+          +    res.get("tr", {}).get("sample", ""))
+          +
+          +# ---------------------------------------------------------------- 5. real presentation
+          +try:
+          +    import modC_pptx_quiz as mc
+          +    text = "أثر وسائل التواصل الاجتماعي على التحصيل الدراسي\n\nمقدمة\n\nتشهد بيئة التعليم العالي تحولات متسارعة نتيجة التوغّل المتزايد لتقنيات العصر الرقمي في حياة الطلبة.\n\nالخاتمة\n\nيوصي البحث بترشيد أوقات استخدام شبكات التواصل وتصميم برامج إرشادية للطلاب."
+          +    doc = {"title": "أثر وسائل التواصل الاجتماعي على التحصيل الدراسي", "intro": "", "sections": [("النص", text)], "conclusion": "", "refs": [], "meta": {}}
+          +    r = mc.make_pptx(doc, os.path.join(OUT, "pptx"), progress=lambda m: None, render_pdf=False)
+          +    chk("presentation: a real deck is built", int(r.get("n_slides") or 0) > 0, "slides=%s" % r.get("n_slides"))
+          +except Exception as e:
+          +    chk("presentation: a real deck is built", False, "%s: %s" % (type(e).__name__, e))
+          +
+          +# ---------------------------------------------------------------- summary
+          +ok_n = sum(1 for _n, ok, _x in RESULTS if ok)
+          +open(os.path.join(OUT, "SUMMARY.txt"), "w", encoding="utf-8").write(
+          +    "\n".join(("PASS " if ok else "FAIL ") + n + (" | " + x if x else "") for n, ok, x in RESULTS)
+          +    + "\n\nTOTAL %d/%d\n" % (ok_n, len(RESULTS)) + "\n".join(LOG))
+          +L("TOTAL %d/%d" % (ok_n, len(RESULTS)))
+          diff -ruN a/tq.py b/tq.py
+          --- a/tq.py	2026-12-04 08:25:35.000000000 +0200
+          +++ b/tq.py	2026-12-04 08:36:05.820207995 +0200
+          @@ -115,7 +115,8 @@
+                           if grams[i] == grams[i - n]: run += 1; best = max(best, run)
+                           else: run = 1
+                       if (n == 1 and best >= 7) or (n == 3 and best >= 8): fl["loop"] = best
+          -    tl = len(_TRANSLIT.findall(t))
+          +    _OK = ("اكسج", "أكسج", "اكسيد", "أكسيد", "اكسل", "اكسسوار", "اكسبر", "اكستر", "اكسير", "إكسير")
+          +    tl = len([w for w in _TRANSLIT.findall(t) if not any(k in w for k in _OK)])
+               if tl >= 2: fl["translit"] = tl
+               score = (min(tl, 5) * 2 if tl >= 2 else 0) + fl.get("foreign", 0) * 3 + (2 * fl.get("unclear", 0)) + (5 if "loop" in fl else 0) + (3 if "rate" in fl else 0)
+               return fl, score
+          P5_EOF
+      - name: apply, put it on its own branch, then take the helpers off main
+        run: |
+          set -e
+          git config user.name "mv22"
+          git config user.email "mv22@users.noreply.github.com"
+          echo "PATCH_BYTES $(wc -c < /tmp/merge.patch)"
+          patch -p1 --dry-run < /tmp/merge.patch
+          patch -p1 < /tmp/merge.patch
+          echo "BLOB bot.py $(git hash-object bot.py)"
+          echo "BLOB commerce_ui.py $(git hash-object commerce_ui.py)"
+          echo "BLOB store.py $(git hash-object store.py)"
+          echo "BLOB filetr.py $(git hash-object filetr.py)"
+          git checkout -B review-merge
+          git add -A
+          git commit -m "engineering review: merged review patches + review fixes (branch only, not main)"
+          git push -f origin HEAD:refs/heads/review-merge
+          echo "BRANCH_READY $(git rev-parse review-merge)"
+          git checkout -B main origin/main
+          git rm -q .github/workflows/*mv20.yml .github/workflows/*mv21.yml .github/workflows/*mv22.yml
+          git commit -m "one-shot helpers removed"
+          git push origin HEAD:main
