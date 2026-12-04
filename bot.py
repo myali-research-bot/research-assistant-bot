@@ -420,6 +420,41 @@ def _menu_load():
                 try: MENU_MID[int(k)] = int(v)
                 except Exception: pass
     except Exception: _elog()
+_LAST_ASK = {}   # cid -> the question screen this chat is on, mirrored in the store so a restart does not lose it
+def _ask_remember(cid, text, rows):
+    """Remember the question screen the chat is on, durably. Real steps only: never the main menu or a section list."""
+    try:
+        if not rows: return
+        flat = [d for r in rows for _t, d in r]
+        if not flat or all(d in ("m:menu", "m:back") for d in flat): return
+        if ("اختار القسم" in text) or ("اختار الخدمة" in text): return
+        a = {"t": text[:1800], "r": [[[str(t), str(d)] for t, d in r] for r in rows][:8], "ts": int(time.time())}
+        _LAST_ASK[cid] = a
+        if store.ON: store.put(f"ask/{cid}.json", a)
+    except Exception: _elog()
+def _ask_recall(cid):
+    """The step this chat is on, from memory or from the durable copy, so a restart does not lose it."""
+    a = _LAST_ASK.get(cid)
+    if a: return a
+    try:
+        d = store.get(f"ask/{cid}.json") if store.ON else None
+        if isinstance(d, dict) and d.get("t") and d.get("r"):
+            _LAST_ASK[cid] = d; return d
+    except Exception: _elog()
+    return None
+def _ask_forget(cid):
+    """He asked for the menu (or the request ended): the old step is no longer the thing to come back to."""
+    _LAST_ASK.pop(cid, None)
+    try:
+        if store.ON: store.delete(f"ask/{cid}.json")
+    except Exception: _elog()
+def _reask_or_menu(cid):
+    """A message we did not understand never costs him his step: same question again, the menu only when there is no step."""
+    a = _ask_recall(cid)
+    if a and time.time() - float(a.get("ts") or 0) < 6 * 3600:
+        return ask(cid, a["t"], a["r"])
+    return menu(cid)
+
 def ask(cid, text, rows, push=True, nav=True, fresh=False):
     """Render a button screen; auto-adds 🔙 رجوع (when there is history) and 🏠 القائمة unless already present."""
     rows = [list(r) for r in (rows or [])]
@@ -435,6 +470,7 @@ def ask(cid, text, rows, push=True, nav=True, fresh=False):
         if "m:menu" not in flat: extra.append(NAV_MENU)
         if extra: rows.append(extra)
     CURRENT[cid] = (text, rows); _note_bot(cid, text)
+    _ask_remember(cid, text, rows)
     with _ask_lock(cid): return _ask_send(cid, text, rows, fresh)
 _ASK_LOCKS = {}; _ASK_L0 = threading.Lock()
 def _ask_lock(cid):
@@ -544,7 +580,7 @@ def menu(cid):
     try: _tr("menu", c=_ct(cid), had_state=int(bool(state.get(cid))), by=_callers(5, 2))
     except Exception: pass
     _state_save(cid); _MENU_SAVED.add(cid)
-    state.pop(cid, None)
+    state.pop(cid, None); _ask_forget(cid)
     _role = CU.get_role(cid) if CU.active_for(cid) else "-"
     if _role is None: return CU.first_screen(cid)   # owner-test mode: first screen student / merchant
     if _role == "m" and not CU.acct_of(cid): return CU.merchant_entry(cid)   # merchants log in first
@@ -3956,7 +3992,7 @@ def handle(msg):
         if _inflow and not media:   # unrecognized text in the middle of a request: show the same question again, keep what he already answered
             send(cid, _pol(cid, "menu", "اختار من الأزرار اللي تحت، أو اضغط 🏠 القائمة لو عايز تبدأ حاجة تانية.", text or "", must=r"(الأزرار|القائمة|زرار)"))
             return step(cid)
-        menu(cid)
+        _reask_or_menu(cid)
     except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
     except Exception as _ex: _elog(); send(cid, _err_text(_ex))
 MULTIJOB_ON = False   # flipped when the batch feature is merged
