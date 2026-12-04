@@ -315,7 +315,7 @@ def run_batch(cid, spec):
         try:
             el = int(s["secs"])
             B.send(cid, f"✅ البحث {i + 1} من {n} جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\n"
-                        f"المراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).\n"
+                        f"المراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل مرجع اتطابق رقم DOI وعنوانه ومؤلفينه مع سجل Crossref).\n"
                         f"مدة التنفيذ: {el // 60}:{el % 60:02d}\n" + B.integrity_note(res.get("integrity") or {}))
             B.hist_begin(cid)
             ok = B.sendfile(cid, res["docx"], "Word")

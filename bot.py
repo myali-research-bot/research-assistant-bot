@@ -1263,7 +1263,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         try:
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=f"✅ تم الانتهاء\n{'▓' * 10} 100%\nالمدة الفعلية: {el // 60}:{el % 60:02d}")
         except Exception: _elog()
-        send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل DOI اتفتح وتطابق العنوان والمؤلفين).\n" + integrity_note(res.get("integrity") or {}))
+        send(cid, f"جاهز. «{res['title']}»\nعدد الصفحات الفعلي بعد الإخراج: {res['pages']} (المطلوب {job['pages']}).\nالمراجع الموثقة: {res['refs']} (عربي {res.get('refs_ar', 0)}، أجنبي {res.get('refs_en', 0)}؛ كل مرجع اتطابق رقم DOI وعنوانه ومؤلفينه مع سجل Crossref).\n" + integrity_note(res.get("integrity") or {}))
         _ok = sendfile(cid, res["docx"], "Word")
         _ok = sendfile(cid, res["pdf"], "PDF") and _ok
         if not _ok:   # one of the two files did not reach the user: not a delivered job (no work-log entry, no charge, no rating prompt); sendfile already told them
