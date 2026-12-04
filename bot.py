@@ -3067,6 +3067,18 @@ def handle(msg):
     if text.startswith("/stats"):
         if uid != OWNER: return menu(cid)   # owner-only
         return stats_screen(cid)
+    if text.startswith("/learn"):
+        if uid != OWNER: return menu(cid)   # owner-only
+        import learn
+        rest = text.split(" ", 1)[1].strip() if " " in text else ""
+        if not rest: return send(cid, learn.list_text())
+        if rest.lower().startswith("del "):
+            i = rest.split(" ", 1)[1].strip()
+            return send(cid, "✅ اتشالت." if learn.remove(i) else "مفيش ملاحظة بالرقم ده.")
+        if rest.lower() in ("clear", "مسح"):
+            learn.clear(); return send(cid, "✅ اتمسحت كل الملاحظات.")
+        learn.add(rest)
+        return send(cid, "✅ حفظتها وهتتطبق على الطلبات الجاية.\n\n" + learn.list_text())
     if text.split(" ")[0].split("@")[0].lower() in ("/ban", "/unban", "/banned"):
         if uid != OWNER: return menu(cid)   # owner-only
         return owner_ban(cid, text)
@@ -3183,7 +3195,13 @@ def handle(msg):
         if st and aw == "custom" and text:
             t = " ".join((text or "").split())
             if len(t) < 3: return send(cid, "اكتب الطريقة اللي في دماغك في سطر أو اتنين، أو اضغط تخطي.")
-            st["job"]["custom"] = t[:400]; st["await"] = None; return step(cid)
+            st["job"]["custom"] = t[:400]; st["await"] = None
+            if cid == OWNER:
+                try:
+                    import learn; learn.add(t[:400], (st.get("job") or {}).get("type") or "")
+                except Exception: _elog()
+                except Exception: _elog()
+            return step(cid)
         if st and aw == "custom" and not text:
             return send(cid, "اكتب الطريقة كنص، أو اضغط تخطي.")
         if st and aw in ("uni", "fac") and text:

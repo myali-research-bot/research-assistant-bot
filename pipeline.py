@@ -99,12 +99,12 @@ def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="a
              "Cite EACH of these verified studies at least once, in-text as (Surname, year) with the surname in Latin letters exactly as given, and mention no other study. Everything must be original wording: never copy sentences or phrases from the abstracts, and attribute to a study only what its abstract states:\n" + cites +
              f"\nOther parts of the paper: {', '.join(prev_heads)}. Separate paragraphs with a blank line. No sub-headings. Start directly with the prose: do NOT write the heading itself, and no 'Chapter'/'Section' labels or numbering in the output." + (f" Write exactly {paras} paragraphs, each about {words // paras} words, no more." if paras else ""))
         p += extra
-        return llm.ask(p, SYS_EN, temperature=0.7).replace("*", "").replace("#", "").strip()
+        return llm.ask(p, SYS_EN + _learned("en"), temperature=0.7).replace("*", "").replace("#", "").strip()
     p = (f"اكتب {kind} في بحث عنوانه «{title}» (الموضوع: {topic}) بطول حوالي {words} كلمة.\n"
          "استشهد بكل دراسة من هذه الدراسات الموثقة مرة واحدة على الأقل داخل النص بصيغة (اسم العائلة، السنة) واكتب اسم العائلة بالحروف اللاتينية كما هو مذكور بالضبط، ولا تذكر أي دراسة غيرها. كل الصياغة لازم تكون أصلية: ممنوع نسخ جمل أو عبارات من الملخصات، ولا تنسب لأي دراسة إلا ما يذكره ملخصها صراحة:\n" + cites +
          f"\nالأجزاء الأخرى في البحث: {', '.join(prev_heads)}. افصل الفقرات بسطر فارغ. بدون عناوين فرعية. ابدأ بالنص مباشرة: لا تكتب العنوان نفسه ولا كلمة 'المبحث' ولا أي ترقيم في بداية النص أو داخله." + (f" اكتب {paras} فقرات بالضبط، كل فقرة حوالي {words // paras} كلمة، ولا تزد." if paras else ""))
     p += extra
-    return llm.ask(p, SYS_AR, temperature=0.7).replace("*", "").replace("#", "").strip()
+    return llm.ask(p, SYS_AR + _learned("ar"), temperature=0.7).replace("*", "").replace("#", "").strip()
 def pad_words(pages): return int(pages * 230)  # ~230 words/page at 14pt, 1.5 spacing, A4
 def keep_relevant(topic, cands):
     """Drop sources whose subject is not the research topic (a DOI-valid paper can still be off-topic). Model-judged; never raises.
@@ -445,3 +445,13 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
     path, pdf = titled_paths(path, pdf, pl["title"])
     if _viol: rep_i = dict(rep_i or {}, custom_violations=list(_viol))
     return dict(integrity=rep_i, docx=path, pdf=pdf, pages=n, refs=len(fmt), refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)), refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)), title=pl["title"], heads=list(heads), custom_violations=_viol)
+
+def _learned(lang="ar"):
+    """What the supervisor corrected before, added to the writing instruction. Nothing when there is nothing:
+    a document with no corrections on file is written exactly as before."""
+    try:
+        import learn
+        b = learn.prompt_block(lang)
+        return ("\n" + b) if b else ""
+    except Exception:
+        return ""
