@@ -7,6 +7,32 @@ import store
 
 B = None            # the bot module (set by init)
 PENDING = {}        # cid -> {fn, spec, label}: a request waiting for the price confirmation
+def _pend_put(cid, p):
+    """Remember the request waiting for a price confirmation, in memory AND in the store: a restart must not lose it."""
+    try:
+        p = dict(p); p["ts"] = p.get("ts") or time.time(); p["tok"] = p.get("tok") or secrets.token_hex(4)
+        PENDING[cid] = p
+        if store.ON: store.put(f"pending/{cid}.json", p)
+        return p
+    except Exception:
+        traceback.print_exc(); PENDING[cid] = dict(p); return PENDING[cid]
+def _pend_get(cid):
+    """The pending request: memory first, then the durable copy (after a restart), expired after 6 hours."""
+    p = PENDING.get(cid)
+    if not p:
+        try:
+            d = store.get(f"pending/{cid}.json") if store.ON else None
+            if isinstance(d, dict) and d.get("fn"):
+                if time.time() - float(d.get("ts") or 0) > 6 * 3600: _pend_drop(cid); return None
+                PENDING[cid] = d; p = d
+        except Exception: traceback.print_exc()
+    return p
+def _pend_drop(cid):
+    """The request was confirmed, cancelled or expired: drop both copies so a stale card can never run it twice."""
+    PENDING.pop(cid, None)
+    try:
+        if store.ON: store.delete(f"pending/{cid}.json")
+    except Exception: traceback.print_exc()
 SESS = {}           # cid -> merchant account number (cache; the account record in the store is the truth)
 class _ThreadOutcome:
     """cid -> True when the job RUNNING IN THIS THREAD delivered its result. Keyed by (cid, thread) so that the next queued job of the same
@@ -209,9 +235,9 @@ def gate(cid, fn, spec, label):
         # a merchant who paid for a balance is charged even while owner-test mode keeps everyone else free
         if not active_for(cid) and not (get_role(cid) == "m" and acct_of(cid)): return False
         if get_role(cid) == "m" and not acct_of(cid):
-            PENDING[cid] = {"fn": fn, "spec": spec, "label": label}; merchant_entry(cid); return True
+            _pend_put(cid, {"fn": fn, "spec": spec, "label": label}); merchant_entry(cid); return True
         role = get_role(cid)
-        PENDING[cid] = {"fn": fn, "spec": spec, "label": label}
+        _pend_put(cid, {"fn": fn, "spec": spec, "label": label})
         if role is None: first_screen(cid); return True
         if role == "m":
             no = acct_of(cid)
@@ -244,12 +270,13 @@ def merchant_entry(cid):
 
 
 def price_screen(cid):
-    p = PENDING.get(cid)
+    p = _pend_get(cid)
     if not p: return B.menu(cid)
+    _tok = p.get("tok") or ""
     fn, spec = p["fn"], p["spec"]; svc = service_of(fn, spec); u = units_of(fn, spec); role = get_role(cid)
     egp = C.student_price(svc, u)
     if egp is None:
-        PENDING.pop(cid, None)
+        _pend_drop(cid)
         return say(cid, "حجم الطلب ده أكبر من اللي بنبيعه في طلب واحد. قسّمه لأجزاء أصغر وابعت كل جزء لوحده.")
     mx = tier_text(svc, u)
     size = ""
@@ -261,18 +288,18 @@ def price_screen(cid):
         if not no: return merchant_entry(cid)
         pts = C.points_for(svc, u, True); bal = C.balance(no)
         txt = f"{NAMES[svc]}{size}\nالتكلفة: {pts} نقطة\nرصيدك: {bal} نقطة"
-        rows = [[("✅ موافق وابدأ", "cm:go")]] if bal >= pts else [[("➕ شحن رصيد", "cm:recharge")]]
+        rows = [[("✅ موافق وابدأ", "cm:go:" + _tok)]] if bal >= pts else [[("➕ شحن رصيد", "cm:recharge")]]
         if bal < pts: txt += "\nرصيدك مش كفاية للطلب ده."
     else:
         credit = C.balance(wallet(cid))   # the same balance the statement and the charge read
         txt = f"{NAMES[svc]}{size}\nالسعر: {egp} جنيه"
         if credit >= egp: txt += f"\nعندك رصيد {credit} جنيه من قبل، هيتخصم منه."
-        rows = [[("✅ موافق" + (" وابدأ" if credit >= egp else " وأدفع"), "cm:go")]]
+        rows = [[("✅ موافق" + (" وابدأ" if credit >= egp else " وأدفع"), "cm:go:" + _tok)]]
     if spec.get("_units"):
         txt += f"\n(الملف: {spec['_units']} {spec.get('_unit') or 'صفحات'}، السعر محسوب على حجمه الفعلي)"
     elif fn in ("translate", "summarize", "rewrite") and not spec.get("text"):
         txt += "\n(السعر على أول 5 صفحات، وبيتحدد على حجم الملف)"
-    B.ask(cid, txt, rows + [[("❌ إلغاء", "cm:no")]], push=False)
+    B.ask(cid, txt, rows + [[("❌ إلغاء", "cm:no:" + _tok)]], push=False)
 
 
 # ------------------------------------------------------------------ start with a paid reference
@@ -304,9 +331,19 @@ def _price_card_text(p):
     except Exception: return "الطلب"
 
 
+def _no_pending(cid):
+    """A card whose request is gone (done, cancelled or expired): say so plainly, charge nothing, show the menu."""
+    say(cid, "الكرت ده قديم: الطلب اللي كان عليه خلص أو اتغيّر، ومفيش أي حاجة اتخصمت منك.")
+    return B.menu(cid)
+
+def _stale_card(cid, p):
+    """A button from an older card must never run the current request: show the request that is actually pending."""
+    say(cid, "الكرت ده مش بتاع الطلب الحالي، فمش هنفّذ أي حاجة منه. دي تفاصيل طلبك اللي لسه مفتوح:")
+    return price_screen(cid)
+
 def go(cid):
-    p = PENDING.get(cid)
-    if not p: _CARD.pop(cid, None); return B.menu(cid)
+    p = _pend_get(cid)
+    if not p: _CARD.pop(cid, None); return _no_pending(cid)
     fn, spec = p["fn"], p["spec"]; svc = service_of(fn, spec); u = units_of(fn, spec); role = get_role(cid)
     hid = f"j{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
     if role == "m":
@@ -314,16 +351,16 @@ def go(cid):
         if not no: return merchant_entry(cid)
         pts = C.points_for(svc, u, True)
         if C.balance(no) < pts: return price_screen(cid)
-        PENDING.pop(cid, None); _close_price(cid, p); return _start(cid, p, ["m", no, pts, hid])
+        _pend_drop(cid); _close_price(cid, p); return _start(cid, p, ["m", no, pts, hid])
     egp = C.student_price(svc, u); acct = wallet(cid)
     if C.balance(acct) >= egp:
-        PENDING.pop(cid, None); _close_price(cid, p); return _start(cid, p, ["s", acct, egp, hid])
+        _pend_drop(cid); _close_price(cid, p); return _start(cid, p, ["s", acct, egp, hid])
     P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
     rec = {"id": P, "cid": cid, "kind": "job", "fn": fn, "spec": spec, "label": p["label"], "egp": egp, "status": "await_shot", "ts": time.time()}
     if not store.put(f"pay/{P}.json", rec):
         alert("فشل حفظ طلب دفع، الطلب اتوقف.")
         return say(cid, "حصلت مشكلة مؤقتة عندي، جرّب تاني بعد شوية.")
-    PENDING.pop(cid, None); _close_price(cid, p)
+    _pend_drop(cid); _close_price(cid, p)
     B.state[cid] = {"await": f"cm:shot:{P}"}
     say(cid, f"المبلغ المطلوب: {egp} جنيه\nحوّل على أي رقم من دول:\n{pay_numbers()}\n\nبعد التحويل ابعتلي صورة التحويل هنا (سكرين شوت). هنراجعها وأول ما تتأكد الشغل يبدأ.")
 
@@ -715,7 +752,7 @@ def name_error_screen(cid, why):
 
 
 def resume_pending(cid):
-    if PENDING.get(cid): price_screen(cid)
+    if _pend_get(cid): price_screen(cid)
     else: B.menu(cid)
 
 
@@ -874,7 +911,7 @@ def switch_account(cid):
         try: C.unlink_tg(cid)
         except Exception:
             traceback.print_exc(); return say(cid, "مقدرتش أخرج من الحساب دلوقتي، جرّب تاني بعد شوية.")
-        SESS.pop(cid, None); PENDING.pop(cid, None); B.state.pop(cid, None)
+        SESS.pop(cid, None); _pend_drop(cid); B.state.pop(cid, None)
         store.put(f"roles/{cid}.json", {"role": None}); _ROLES[cid] = None
         say(cid, "خرجت من الحساب الحالي.")
     try: B.KB_SET.pop(cid, None)
@@ -894,7 +931,7 @@ def do_logout(cid):
     except Exception:
         traceback.print_exc(); alert("فشل تسجيل خروج تاجر (خطأ تخزين).")
         return say(cid, "مقدرتش أسجّل الخروج دلوقتي، جرّب تاني بعد شوية.")
-    SESS.pop(cid, None); PENDING.pop(cid, None); B.state.pop(cid, None)
+    SESS.pop(cid, None); _pend_drop(cid); B.state.pop(cid, None)
     store.put(f"roles/{cid}.json", {"role": None}); _ROLES[cid] = None
     say(cid, _pol(cid, "bye", "تم تسجيل الخروج.", must=r"(خروج|خرج)"))
     return first_screen(cid)
@@ -911,8 +948,15 @@ def on_cb(cid, v):
     if k == "home": return home(cid)
     if k == "how": return how_billing(cid)
     if k == "switch": store.put(f"roles/{cid}.json", {"role": None}); _ROLES[cid] = None; return first_screen(cid)
-    if k == "go": _CARD[cid] = B.EDIT.get(cid); return go(cid)
-    if k == "no": PENDING.pop(cid, None); return B.menu(cid)   # the menu replaces the price card in place, so no buttons are left behind
+    if k == "go":
+        p = _pend_get(cid)
+        if not p: _CARD.pop(cid, None); return _no_pending(cid)
+        if rest and rest != p.get("tok"): return _stale_card(cid, p)   # a button from another request never runs this one
+        _CARD[cid] = B.EDIT.get(cid); return go(cid)
+    if k == "no":
+        p = _pend_get(cid)
+        if p and rest and rest != p.get("tok"): return _stale_card(cid, p)
+        _pend_drop(cid); return B.menu(cid)   # the menu replaces the price card in place, so no buttons are left behind
     if k == "forgot": return forgot_start(cid)
     if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب اسم حسابك أو رقم الموبايل اللي سجلته.")
     if k == "logout": return do_logout(cid)
