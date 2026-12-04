@@ -27,9 +27,11 @@ class _ThreadOutcome:
 OUTCOME = _ThreadOutcome()   # see class doc
 LOWSENT = {}        # acct -> True while the low-balance alert was already sent
 SERVICE = {"cv_build": "cv", "translate": "translate", "summarize": "summarize", "rewrite": "rewrite", "pptx": "pptx", "format": "format", "cite": "cite", "quiz": "quiz",
-           "transcribe": "transcribe", "convert": "convert", "similarity": "similarity", "grammar": "grammar", "cv_en": "cv_en", "tsum": "tsum"}
+           "transcribe": "transcribe", "convert": "convert", "similarity": "similarity", "grammar": "grammar", "cv_en": "cv_en", "tsum": "tsum",
+           "defq": "defq", "defdeck": "defdeck"}   # named here so a price row for them actually reaches the gate
 NAMES = {"research": "بحث", "cv": "سيرة ذاتية", "translate": "ترجمة", "summarize": "تلخيص", "rewrite": "إعادة صياغة", "pptx": "عرض تقديمي", "format": "تنسيق", "cite": "توثيق مراجع", "quiz": "أسئلة مراجعة",
-         "transcribe": "تفريغ صوت أو صورة", "convert": "تحويل ملف", "similarity": "فحص تشابه", "grammar": "تدقيق لغوي", "cv_en": "سيرة ذاتية إنجليزي", "tsum": "تلخيص ملف"}
+         "transcribe": "تفريغ صوت أو صورة", "convert": "تحويل ملف", "similarity": "فحص تشابه", "grammar": "تدقيق لغوي", "cv_en": "سيرة ذاتية إنجليزي", "tsum": "تلخيص ملف",
+         "defq": "أسئلة المناقشة", "defdeck": "عرض المناقشة"}
 LOW_BALANCE = 100
 
 

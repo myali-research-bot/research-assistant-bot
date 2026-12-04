@@ -495,6 +495,22 @@ def menu(cid):
     _rows = [[(SECTIONS[0][1], "sec:1"), (SECTIONS[1][1], "sec:2")], [(SECTIONS[2][1], "sec:3"), (SECTIONS[3][1], "sec:4")], [(SECTIONS[4][1], "sec:5"), (SECTIONS[5][1], "sec:6")]]
     if _state_load(cid): _rows.append([("⏪ استكمال آخر خطوة", "m:resume")])
     ask(cid, "مكتب الأستاذ — اختار القسم:", _rows, nav=False, fresh=True)
+_CB_SVC = {"o:trans": "translate", "o:rewrite": "rewrite", "o:sum": "summarize", "o:grammar": "grammar",
+           "o:convert": "convert", "o:format": "format", "o:cite": "cite", "o:sim": "similarity",
+           "o:pptx": "pptx", "o:quiz": "quiz", "o:cv": "cv", "o:transcribe": "transcribe",
+           "o:defq": "defq", "o:defdeck": "defdeck"}
+def _priced_cb(d):
+    """False only when this button is a paid service with no price row: tapping it would end in a refusal, so a
+    customer is not shown it. The owner still sees every button so he can test it. A price table that cannot be
+    read falls back to the built-in prices, so every service that already works keeps its button."""
+    svc = _CB_SVC.get(d)
+    if not svc: return True
+    try:
+        import commerce as C
+        return bool(C.cfg()["prices"].get(svc))
+    except Exception:
+        return True
+
 def section_rows(cid, n):
     """The buttons of one main-menu section (same callbacks as before the split). Student: no thesis; account section carries payment/help/report/stats."""
     role = CU.get_role(cid) if CU.active_for(cid) else "-"
@@ -502,6 +518,7 @@ def section_rows(cid, n):
     for lab, d in SECTIONS[n - 1][2]:
         if d == "cm:home" and not CU.layer_on(cid): continue
         if d == "m:stats" and cid != OWNER: continue
+        if cid != OWNER and not _priced_cb(d): continue   # a paid service with no price row is not offered yet
         if role == "s" and d in ("t:master", "t:phd") and not THESIS_WHATSAPP: continue
         rows.append((lab, d))
     return _pair(rows)
