@@ -3077,21 +3077,25 @@ def _gh_h():
 
 
 def report_open(cid, text):
-    """File a user problem report as a GitHub issue (label user-report) and remember who reported it. Returns the issue number or None."""
-    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-    if not repo or not os.environ.get("GH_TOKEN", "").strip(): return None
+    """Keep a user problem report in the private store and tell the owner. Nothing leaves for GitHub. Returns the report number or None."""
+    if not store.ON: return None
     try:
         st = state.get(cid) or {}
         ctx = st.get("await") or (active.get(cid) or {}).get("last") or "القائمة"
-        body = f"**User:** {cid}\n**Screen/step:** {ctx}\n**Time:** {time.strftime('%Y-%m-%d %H:%M UTC')}\n\n**Report:**\n{text[:3500]}"
-        r = requests.post(f"https://api.github.com/repos/{repo}/issues", headers=_gh_h(), timeout=30,
-                          json={"title": "بلاغ مستخدم: " + text[:60], "body": body, "labels": ["user-report"]})
-        if r.status_code not in (200, 201): return None
-        num = r.json()["number"]
-        if store.ON:
-            recs = store.get("reports.json") or {}
-            recs[str(num)] = {"cid": cid, "text": text[:120], "told": False, "ts": int(time.time()), "status": "open"}
-            store.put("reports.json", recs)
+        recs = store.get("reports.json")
+        if not isinstance(recs, dict): recs = {}
+        def _rn(x):
+            try: return int(x)
+            except Exception: return 0
+        num = max([_rn(k) for k in recs] + [0]) + 1
+        recs[str(num)] = {"cid": cid, "text": text[:120], "ctx": str(ctx)[:80],
+                          "told": False, "ts": int(time.time()), "status": "open"}
+        if not store.put("reports.json", recs): return None
+        back = store.get("reports.json")
+        if not (isinstance(back, dict) and str(num) in back): return None
+        try:
+            send(OWNER, "🐞 بلاغ جديد #%d\nمن: %s\nالشاشة: %s\n\n%s" % (num, cid, str(ctx)[:80], text[:1500]))
+        except Exception: pass
         return num
     except Exception:
         _elog(); return None
@@ -3103,11 +3107,8 @@ def _rep_status(rec):
 def _rep_day(ts):
     return time.strftime("%Y-%m-%d", time.gmtime(ts + 7200)) if ts else "-"
 def _gh_issue_state(num, st):
-    """Best effort: keep the GitHub issue in step with the owner's button. Returns True when GitHub accepted it."""
-    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-    if not repo or not os.environ.get("GH_TOKEN", "").strip(): return False
-    try: return requests.patch(f"https://api.github.com/repos/{repo}/issues/{num}", headers=_gh_h(), json={"state": st}, timeout=30).status_code == 200
-    except Exception: return False
+    """Reports are private now: there is no GitHub issue to keep in step. Kept so callers stay unchanged."""
+    return False
 def rep_screen(cid):
     """Owner view: every report with its true status (open / solved with date and fix note) and a button to flip it."""
     if cid != OWNER: return menu(cid)
@@ -3182,18 +3183,7 @@ def report_watch():
                 if (_r or {}).get("ok"): _rec["msg_sent"] = True
                 _pending = True
         if _pending: store.put("reports.json", recs)
-        if not any(not v.get("told") for v in recs.values()): return
-        r = requests.get(f"https://api.github.com/repos/{repo}/issues?state=open&labels=user-report&per_page=100", headers=_gh_h(), timeout=30)
-        if r.status_code != 200: return
-        open_nums = {str(i["number"]) for i in r.json()}
-        changed = False
-        for num, rec in recs.items():
-            if rec.get("status") == "open" and rec.get("manual"): continue   # owner reopened it: only the owner's button closes it again
-            if not rec.get("told") and num not in open_nums:
-                try: send(rec["cid"], "✅ المشكلة اللي بلغت عنها اتصلحت: " + (rec.get("text") or "")[:80] + "\nجرّب تاني، ولو لسه فيه حاجة ابعت بلاغ جديد من القائمة.")
-                except Exception: pass
-                rec["told"] = True; rec["status"] = "solved"; rec["solved_ts"] = int(time.time()); changed = True
-        if changed: store.put("reports.json", recs)
+        # reports are private now: the owner's button is the only thing that closes one (rep_set)
     except Exception: _elog()
 
 def _remote_file(name):
