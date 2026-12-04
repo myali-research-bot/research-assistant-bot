@@ -1717,7 +1717,9 @@ def hist_commit(cid, kind, title="", text=""):
         if not store.ON:
             print("hist_commit: store off", kind, flush=True); return False
         with _HLOCK:
-            d = store.get(f"hist/{cid}.json")
+            ok_read, d = store.get_checked(f"hist/{cid}.json")
+            if not ok_read:
+                print("hist_commit: history unreadable, keeping what is there instead of overwriting it", kind, flush=True); return False
             items = d.get("items") if isinstance(d, dict) and isinstance(d.get("items"), list) else []
             now = time.time()
             items.append({"id": f"{int(now)}{random.randrange(100, 999)}", "kind": kind, "title": (title or "")[:80], "ts": now, "files": files[:6], "text": text})
@@ -3282,6 +3284,10 @@ BUILDERS = {
     "tsum": lambda cid, spec: do_tsum(cid, spec["tid"], spec["mode"]),
 }
 def resume_jobs():
+    try:   # give back points held by jobs that no longer exist (a crash left them open); never acts on a failed read
+        _rel = CU.C.release_orphan_holds()
+        if _rel: print("released orphan holds:", _rel, flush=True)
+    except Exception: _elog()
     for rec in store.list_jobs():
         try:
             if rec.get("status") != "running": continue

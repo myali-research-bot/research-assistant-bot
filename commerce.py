@@ -184,6 +184,27 @@ def release(acct, job_key, now=None, why=""):
 def stale_holds(acct, now=None):
     now = now or time.time()
     return [h for h in compute(entries(acct), now)["open_holds"].values() if now - h["ts"] > cfg()["hold_max_age"]]
+def release_orphan_holds(now=None, live_jobs=None):
+    """Give back points held by jobs that are no longer running (a crash or a killed batch leaves them open forever).
+    Two safety rules: a failed read of the job list releases nothing (a read failure must not look like 'no jobs'),
+    and a hold whose job still has a record is never touched. Returns [(account, job)] actually released."""
+    now = now or time.time()
+    if live_jobs is None:
+        try: live_jobs = {str(r.get("jid")) for r in S.listdir("jobs", strict=True) if isinstance(r, dict)}
+        except Exception: return []
+    out = []
+    for a in _strict_list("accounts"):
+        if not isinstance(a, dict) or not a.get("no"): continue
+        try: open_holds = stale_holds(a["no"], now)
+        except Exception: continue
+        for h in open_holds:
+            key = h.get("job") or ""
+            if key and str(key) in live_jobs: continue
+            try:
+                release(a["no"], key, now=now, why="orphan: job gone")
+                out.append((a["no"], key))
+            except Exception: pass
+    return out
 def refund(acct, points, ref, now=None, note=""):
     """Manual owner refund: removes points; EGP returned = points*point_egp minus the fixed fee, recorded on the entry."""
     if not _valid_amount(points): raise Refused("amount")

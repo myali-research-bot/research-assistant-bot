@@ -37,6 +37,21 @@ def get(path, default=None):
         t, _s = _get(path)
         return _unwrap(json.loads(t)) if t else default
     except Exception: return default
+def get_checked(path):
+    """(ok, value). ok=False means the read failed (network, parse, unreadable); ok=True with value None means the file
+    is simply not there. Callers that write back what they read must use this: a failed read must never look like an
+    empty file, or the write that follows erases the real data."""
+    if not ON: return False, None
+    if LOCAL:
+        p = _lp(path)
+        if not os.path.exists(p): return True, None
+        try: return True, _unwrap(json.load(open(p, encoding="utf-8")))
+        except Exception: return False, None
+    try:
+        t, _s = _get(path)
+        if not t: return True, None
+        return True, _unwrap(json.loads(t))
+    except Exception: return False, None
 def put(path, data):
     if not ON: return False
     if LOCAL:
