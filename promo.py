@@ -14,6 +14,24 @@ def cfg():
         if isinstance(o, dict): c.update({k: v for k, v in o.items() if k in c and isinstance(v, int) and v >= 0})
     except Exception: pass
     return c
+TRIES = 5; TRIES_WIN = 3600
+def _fail_key(acct): return f"codefail/{C._safe(acct)}.json"
+def _fails(acct):
+    """(wrong codes in the current hour, window start). A read failure counts as zero: it can never lock a real user out."""
+    try: d = S.get(_fail_key(acct), None)
+    except Exception: return 0, time.time()
+    if not isinstance(d, dict): return 0, time.time()
+    try: n = int(d.get("n") or 0); ts = float(d.get("ts") or 0)
+    except Exception: return 0, time.time()
+    if time.time() - ts > TRIES_WIN: return 0, time.time()
+    return n, ts
+def _fail_add(acct):
+    n, ts = _fails(acct)
+    try: S.put(_fail_key(acct), {"n": n + 1, "ts": ts})
+    except Exception: pass
+def _fail_clear(acct):
+    try: S.delete(_fail_key(acct))
+    except Exception: pass
 def norm(code): return re.sub(r"[^A-Z0-9_-]", "", (code or "").upper())[:20]
 def _used(code):
     """Uses recorded for a code. A failed read raises (never a confident zero); an older store without `strict` still works."""
@@ -25,7 +43,7 @@ def _codes():
 # ------------------------------------------------------------------ owner side
 def create_code(code, value, max_uses=None, days=None):
     code = norm(code); c = cfg()
-    if len(code) < 3: return False, "الكود لازم يكون 3 حروف أو أرقام على الأقل (إنجليزي)."
+    if len(code) < 6: return False, "الكود لازم يكون 6 حروف أو أرقام على الأقل (إنجليزي)."
     if not (1 <= value <= 1000): return False, "قيمة الكود لازم تكون بين 1 و1000."
     max_uses = c["code_max"] if max_uses is None else max_uses; days = c["code_days"] if days is None else days
     if not (1 <= max_uses <= 10000) or not (0 <= days <= 365): return False, "عدد الاستخدامات أو الأيام برا الحدود."
@@ -57,13 +75,16 @@ def redeem(acct, code):
     """(ok, user text). One use per account, global max, expiry, active flag. A ledger failure leaves nothing behind."""
     code = norm(code)
     if not code: return False, "اكتب الكود صح (حروف إنجليزي وأرقام)."
+    if _fails(acct)[0] >= TRIES: return False, "استنى شوية وجرّب تاني."   # too many wrong codes from this account in the last hour
     d = _codes(); c = d.get(code)
-    if not c or not c.get("active"): return False, "الكود ده مش صحيح أو مش شغال."   # same answer for wrong and disabled: no guessing hints
-    if c.get("exp") and c["exp"] < time.time(): return False, "الكود ده انتهت صلاحيته."
+    if not c or not c.get("active"):   # same answer for wrong and disabled: no guessing hints
+        _fail_add(acct); return False, "الكود ده مش صحيح أو مش شغال."
+    if c.get("exp") and c["exp"] < time.time():
+        _fail_add(acct); return False, "الكود ده انتهت صلاحيته."
     path = f"codes_used/{code}/{C._safe(acct)}.json"
     with LOCK:   # create and count are one step: two people redeeming at the same moment must not both pass the limit
         r = S.create(path, {"acct": acct, "ts": int(time.time())})
-        if r == "exists": return False, "انت استخدمت الكود ده قبل كده."
+        if r == "exists": _fail_add(acct); return False, "انت استخدمت الكود ده قبل كده."
         if r is not True: return False, "معرفتش أسجّل الكود دلوقتي، جرّب تاني بعد شوية."
         try: used = _used(code)
         except Exception:
@@ -71,13 +92,14 @@ def redeem(acct, code):
             except Exception: pass
             return False, "معرفتش أتأكد من عدد استخدامات الكود دلوقتي، جرّب تاني بعد شوية. مفيش حاجة اتخصمت."
         if used > c["max"]:
-            S.delete(path); return False, "الكود ده خلص عدد استخداماته."
+            S.delete(path); _fail_add(acct); return False, "الكود ده خلص عدد استخداماته."
     try:
         C.append(acct, "topup", c["value"], key=f"code-{code}-{acct}", pack="G", exp=None, ref=code, egp=c["value"], note="gift code")
     except Exception:
         try: S.delete(path)
         except Exception: pass
         return False, "معرفتش أضيف الرصيد دلوقتي، جرّب تاني. مفيش حاجة اتسجلت."
+    _fail_clear(acct)
     return True, f"🎉 اتضاف {c['value']} لرصيدك.\nرصيدك دلوقتي: {C.balance(acct)}"
 
 def capture_ref(cid, payload, is_new):

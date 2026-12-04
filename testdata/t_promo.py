@@ -50,9 +50,9 @@ for c in (S1,S2,S3): CU.set_role(c,"s")
 def owner(t): msg(OWN,t)
 clear(); owner("/newcode WELCOME 50 2 10"); chk("owner creates a code", "WELCOME" in last(OWN) and "50" in last(OWN), last(OWN))
 clear(); owner("/newcode welcome 50"); chk("duplicate code refused (case-insensitive)", "موجود" in last(OWN))
-clear(); owner("/newcode AB 50"); chk("too short refused", "3" in last(OWN))
-clear(); owner("/newcode BIG 5000"); chk("huge value refused", "بين 1 و1000" in last(OWN))
-clear(); owner("/newcode NEG -5"); chk("negative value refused", "بين 1 و1000" in last(OWN))
+clear(); owner("/newcode AB 50"); chk("too short refused", "6" in last(OWN))
+clear(); owner("/newcode BIGVAL 5000"); chk("huge value refused", "بين 1 و1000" in last(OWN))
+clear(); owner("/newcode NEGVAL -5"); chk("negative value refused", "بين 1 و1000" in last(OWN))
 clear(); owner("/newcode X1"); chk("missing value gives usage", "الصيغة" in last(OWN))
 clear(); msg(S1,"/newcode HACK 999",uid=S1); chk("normal user cannot create codes", "HACK" not in json.dumps(F.get("config/codes.json",{})))
 # redeem
@@ -64,8 +64,8 @@ cb(S2,"cm:code"); msg(S2,"WELCOME"); chk("second account can (max 2)", C.balance
 cb(S3,"cm:code"); clear(); msg(S3,"WELCOME"); chk("third refused: max uses reached, nothing credited, record removed", C.balance(f"s{S3}")==0 and "خلص" in last(S3) and len(F.listdir("codes_used/WELCOME"))==2, last(S3))
 cb(S3,"cm:code"); clear(); msg(S3,"NOPE"); a=last(S3)
 owner("/delcode WELCOME"); cb(S3,"cm:code"); clear(); msg(S3,"WELCOME"); chk("wrong and disabled codes give the same answer (no hints)", last(S3)==a and C.balance(f"s{S3}")==0, (a,last(S3)))
-owner("/newcode OLD 10 5 1"); d=F.get("config/codes.json"); d["OLD"]["exp"]=time.time()-5; F.put("config/codes.json",d)
-cb(S3,"cm:code"); clear(); msg(S3,"OLD"); chk("expired code refused", "انتهت" in last(S3) and C.balance(f"s{S3}")==0)
+owner("/newcode OLDCOD 10 5 1"); d=F.get("config/codes.json"); d["OLDCOD"]["exp"]=time.time()-5; F.put("config/codes.json",d)
+cb(S3,"cm:code"); clear(); msg(S3,"OLDCOD"); chk("expired code refused", "انتهت" in last(S3) and C.balance(f"s{S3}")==0)
 cb(S3,"cm:code"); clear(); msg(S3,"  \u202e!!  "); chk("garbage text: polite refusal", C.balance(f"s{S3}")==0 and last(S3))
 # ledger failure leaves nothing behind
 owner("/newcode FAILME 20 5 5"); orig=C.append
@@ -77,12 +77,12 @@ cb(S3,"cm:code"); msg(S3,"FAILME"); chk("retry after failure works", C.balance(f
 M=555004; CU.set_role(M,"m"); cb(M,"cm:code"); clear(); msg(M,"FAILME"); chk("merchant not logged in is sent to login, not credited", "cm:login" in btns(M) or "cm:req" in btns(M))
 # race: two threads, one account
 import threading
-owner("/newcode RACE 30 5 5"); R=555005; CU.set_role(R,"s"); res=[]
-ts=[threading.Thread(target=lambda: res.append(promo.redeem(f"s{R}","RACE")[0])) for _ in range(8)]
+owner("/newcode RACE01 30 5 5"); R=555005; CU.set_role(R,"s"); res=[]
+ts=[threading.Thread(target=lambda: res.append(promo.redeem(f"s{R}","RACE01")[0])) for _ in range(8)]
 [t.start() for t in ts]; [t.join() for t in ts]
 chk("8 simultaneous taps: credited exactly once", C.balance(f"s{R}")==30 and sum(res)==1, (C.balance(f"s{R}"),res))
-owner("/newcode RACE2 10 3 5"); res=[]; accts=[f"s{600000+i}" for i in range(10)]
-ts=[threading.Thread(target=lambda a=a: res.append(promo.redeem(a,"RACE2")[0])) for a in accts]
+owner("/newcode RACE02 10 3 5"); res=[]; accts=[f"s{600000+i}" for i in range(10)]
+ts=[threading.Thread(target=lambda a=a: res.append(promo.redeem(a,"RACE02")[0])) for a in accts]
 [t.start() for t in ts]; [t.join() for t in ts]
 paid=sum(1 for a in accts if C.balance(a)==10)
 chk("10 accounts race for a 3-use code: credited accounts never exceed the max", paid<=3 and paid>=1, paid)
