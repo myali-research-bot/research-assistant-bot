@@ -65,8 +65,12 @@ for env, nm in ((ALL, "no ZDR"), (ZDR, "ZDR")):
         try: llm.ask("p", media=media, fc=True, json_mode=bool(media is None)); ok = False
         except llm.LLMError: ok = True
         if media is None:
-            check("tagged all-fail (%s, media=%s): raises LLMError, no excluded host" % (nm, media and media[0]), ok and not bad_hosts(calls), str(bad_hosts(calls)))
-            check("tagged all-fail (%s, media=%s) waits with the existing message and counts failed" % (nm, media and media[0]), any("جاري التجهيز" in n for n in notes) and llm.router.tag_summary().get("files", {}).get("failed") == 1)
+            gem = [c for c in calls if "googleapis" in c[0]]
+            check("tagged text all-fail (%s): after one pass over compliant providers the old route is tried (Gemini), then raises only if that fails too" % nm, ok and len(gem) > 0 and calls[0][0] in ("api.groq.com", "api.cloudflare.com"), str(calls[:3]))
+            ts = llm.router.tag_summary().get("files", {})
+            check("tagged text all-fail (%s): counted failed + text_fallback, logged loudly" % nm, ts.get("failed") == 1 and ts.get("text_fallback") == 1 and any(r["provider"] == "TEXT_FALLBACK" for r in llm.router.RING))
+            llm, calls = load("patched", lambda h, m, n, bd: Resp(503, text="x") if ("groq" in h or "cloudflare" in h) else (gem_ok("from-gemini") if "googleapis" in h else oai_ok()), env)
+            check("tagged text, compliant providers down, Gemini up (%s): user gets the answer, not an error" % nm, llm.ask("hello", fc="tx") == "from-gemini" and not [c for c in calls if any(h in c[0] for h in ("nvidia", "openrouter", "mistral"))])
         else:   # image kind has no compliant provider now: the old route runs, counted legacy
             check("tagged all-fail (%s, image): old route raises LLMError, counted legacy not failed" % nm, ok and llm.router.tag_summary().get("files", {}).get("legacy") == 1 and not llm.router.tag_summary().get("files", {}).get("failed"))
 # SAFE DEGRADE: no compliant provider available for the kind -> exactly today's route, logged loudly, counted
@@ -127,8 +131,12 @@ for env in (ALL, ZDR):
         for media in (None,):   # image kind is intentionally empty (old route), so only text is chaos-tested for exclusion
             try: llm.ask("p", media=media, fc="chaos", json_mode=(seed % 2 == 0))
             except Exception: pass
-        total += len(calls); viol += len(bad_hosts(calls))
-check("chaos: %d tagged-run calls over 80 runs (text), 0 to Gemini/NVIDIA/OpenRouter/Mistral" % total, viol == 0 and total > 0)
+        pre = []
+        for c in calls:
+            if "googleapis" in c[0]: break      # from the first Gemini call on, the text fallback (old route) is running by design
+            pre.append(c)
+        total += len(calls); viol += len(bad_hosts(pre))
+check("chaos: %d tagged-run calls over 80 runs (text), 0 to Gemini/NVIDIA/OpenRouter/Mistral before the text fallback starts" % total, viol == 0 and total > 0)
 # ---------------- config
 import router
 router.DEFAULT  # noqa

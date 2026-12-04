@@ -192,6 +192,14 @@ def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, t
         router.legacy(tag, kind, "router off (ROUTER_FILES!=1) or no compliant provider enabled")
         return ask(prompt, system, json_mode, media, temperature, timeout, budget)
     by = {p["name"]: p for p in PROVIDERS}; last = None; t0 = time.time(); _budget = budget or 480
+    def _text_gate(why):
+        """All compliant providers failed. A TEXT call carries the user's question, not their document: answer it on the old route instead of showing an error. Files (media) still raise."""
+        router.count(tag, "failed")
+        if kind != "text": raise LLMError(why)
+        router.count(tag, "text_fallback"); router.rec("TEXT_FALLBACK", "-", "%s:text" % tag, 0.0, False, err=why)
+        try: print("[router] TEXT FALLBACK: tagged text call %r failed on every compliant provider (%s); answering on the old route" % (tag, why), flush=True)
+        except Exception: pass
+        return ask(prompt, system, json_mode, media, temperature, timeout, budget)
     for rnd in range(5):
         for name in allowed:
             p = by[name]; key = _provider_key(p)
@@ -199,7 +207,7 @@ def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, t
             models = (router.vision_models(name) if name == "cloudflare" else p.get("vision", [])) if img else p["models"]
             for model in models:
                 if PFAIL.get((name, model), 0) > time.time(): continue
-                if time.time() - t0 > _budget: router.count(tag, "failed"); raise LLMError(last or "timeout")
+                if time.time() - t0 > _budget: return _text_gate(last or "timeout")
                 sysm = system or ""
                 if re.search(r"[\u0600-\u06FF]", prompt): sysm += ("\n" if sysm else "") + "Write in pure Arabic script only: do not insert English or other Latin-script words into Arabic sentences (use the Arabic term). Keep citations and DOIs exactly as given."
                 umsg = [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": img}}] if img else prompt
@@ -224,9 +232,9 @@ def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, t
                     PFAIL[(name, model)] = time.time() + 60; last = f"{name} bad answer"; continue
                 last = f"{name} {r.status_code}"
                 PFAIL[(name, model)] = time.time() + (120 if r.status_code == 429 else 30 if r.status_code >= 500 else 900)
+        if kind == "text": return _text_gate(last or "no compliant provider answered")   # one pass over the compliant providers, then fall back: no waiting for text
         _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (rnd + 1))
-    router.count(tag, "failed")
-    raise LLMError(last or "no compliant provider answered")
+    return _text_gate(last or "no compliant provider answered")
 
 def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None, fc=False):
     if fc: return _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, fc if isinstance(fc, str) else "files")
