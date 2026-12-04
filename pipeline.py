@@ -272,10 +272,11 @@ def build(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: Non
         return True
     drop_refs(len(ordered_live))      # the reference list holds only works actually cited in the text
     def render():
+        import unitpl
         def clean(t): return re.sub(r"[ \t]{2,}", " ", t).strip()
         nonlocal intro, secs, concl
         intro = clean(intro); secs = [(h, clean(t)) for h, t in secs]; concl = clean(concl)
-        docgen.build_docx(path, meta, intro, secs, concl, fmt, logo=meta.get("logo"), lang=lang)
+        docgen.build_docx(path, meta, intro, secs, concl, fmt, logo=meta.get("logo"), lang=lang, tmpl=unitpl.get(meta.get("university") or ""))
         pdf = docgen.to_pdf(path); return pdf, docgen.pdf_pages(pdf)
     def trim_last_sentence(t):
         ss = docgen.split_sentences(t)

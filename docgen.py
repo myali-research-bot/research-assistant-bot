@@ -31,6 +31,8 @@ def _rtl(p, align=WD_ALIGN_PARAGRAPH.JUSTIFY):
                               "w:contextualSpacing", "w:mirrorIndents", "w:suppressOverlap", "w:jc",
                               "w:textDirection", "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl",
                               "w:divId", "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange")
+_BODY = [14, 1.5]   # body size and line spacing; a per-university template overrides these
+
 def _font(run, size=14, bold=False):
     run.font.name = FONT; run.font.size = Pt(size); run.bold = bold
     rPr = run._r.get_or_add_rPr()
@@ -80,7 +82,9 @@ def _bidi_fix(t, arabic_ref=False):
         t = re.sub(r"https?://\S+", lambda m: LRM + m.group(0) + LRM, t)
         t = re.sub(r"\d+[\u2013-]\d+", lambda m: LRM + m.group(0) + LRM, t)
     return t
-def _para(doc, text, size=14, bold=False, align=WD_ALIGN_PARAGRAPH.JUSTIFY, spacing=1.5, indent=True, arabic_ref=False):
+def _para(doc, text, size=None, bold=False, align=WD_ALIGN_PARAGRAPH.JUSTIFY, spacing=None, indent=True, arabic_ref=False):
+    size = _BODY[0] if size is None else size
+    spacing = _BODY[1] if spacing is None else spacing
     text = _bidi_fix(_clean(text), arabic_ref)
     p = doc.add_paragraph(); _rtl(p, align)
     pf = p.paragraph_format; pf.line_spacing = spacing
@@ -119,10 +123,14 @@ def force_times(path):
                 b = x.encode("utf-8")
             zo.writestr(it, b)
     shutil.move(tmp, path)
-def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.54, logo=None, lang="ar"):
-    """meta: title, university, faculty, student, supervisor, year. sections: [(heading, body)]"""
+def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.54, logo=None, lang="ar", tmpl=None):
+    """meta: title, university, faculty, student, supervisor, year. sections: [(heading, body)].
+    tmpl: per-university layout (margin_cm, size, spacing, cover_lines); None keeps the defaults."""
     from docx.enum.section import WD_SECTION
     _EN[0] = (lang == "en")
+    tm = tmpl if isinstance(tmpl, dict) else {}
+    if tm.get("margin_cm"): margin_cm = tm["margin_cm"]
+    _BODY[0] = int(tm.get("size") or 14); _BODY[1] = float(tm.get("spacing") or 1.5)
     meta = dict(meta or {}); meta["title"] = _clean(meta.get("title")) or ("Untitled" if _EN[0] else "بدون عنوان")
     intro = _clean(intro); conclusion = _clean(conclusion); refs_text = [_clean(r) for r in (refs_text or []) if _clean(r).strip()]
     sections = [(_clean(h), _clean(t)) for h, t in (sections or [])]
@@ -130,7 +138,7 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
     s = d.sections[0]
     s.page_height, s.page_width = Cm(29.7), Cm(21.0)
     s.left_margin = s.right_margin = s.top_margin = s.bottom_margin = Cm(margin_cm)
-    st = d.styles["Normal"]; st.font.name = FONT; st.font.size = Pt(14)
+    st = d.styles["Normal"]; st.font.name = FONT; st.font.size = Pt(_BODY[0])
     # ---- cover (page 1, framed) ----
     if logo:
         p = d.add_paragraph(); _rtl(p, WD_ALIGN_PARAGRAPH.CENTER); p.alignment = WD_ALIGN_PARAGRAPH.LEFT   # bidi paragraph: start edge = far right
@@ -154,6 +162,8 @@ def build_docx(path, meta, intro, sections, conclusion, refs_text, margin_cm=2.5
                      ("department", "Department" if _EN[0] else "القسم"), ("supervisor", "Supervised by" if _EN[0] else "إشراف")):
         if meta.get(k): _para(d, f"{label}: {meta[k]}", 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
     if meta.get("year"): _para(d, str(meta["year"]), 16, True, WD_ALIGN_PARAGRAPH.CENTER, 1.5, False)
+    for ln in (tm.get("cover_lines") or []):
+        if str(ln).strip(): _para(d, str(ln).strip(), 14, True, WD_ALIGN_PARAGRAPH.CENTER, 1.3, False)
     # ---- body in a new section (no frame) ----
     body = d.add_section(WD_SECTION.NEW_PAGE)
     _border(d.sections[0])

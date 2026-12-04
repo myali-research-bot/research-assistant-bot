@@ -1,6 +1,6 @@
 import hmac, sys, re, os, time, json, random, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import llm, pipeline, store, tq, backup, watchdog
+import llm, pipeline, store, tq, backup, watchdog, unitpl
 import commerce_ui as CU
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 if not os.environ.get("OWNER_ID", "").strip(): print("[warn] OWNER_ID not set: falling back to the built-in default owner id", flush=True)
@@ -2708,6 +2708,27 @@ def _batch_drive(cid, announce=None):
                    [[("▶️ كمّل", "mj:go")], [("❌ إلغاء", "m:menu")]])
 
 
+def tmpl_cmd(cid, text):
+    """Owner: /template university | margin cm | body size | line spacing | extra cover lines separated by ;
+    No values lists the saved templates; only a name shows that one. Nothing is guessed here: the numbers are his."""
+    body = text.split(" ", 1)[1].strip() if " " in text else ""
+    if not body:
+        names = unitpl.list_saved()
+        if not names: return send(cid, "لا توجد قوالب محفوظة بعد.\nأرسل: /template اسم الجامعة | 2.5 | 14 | 1.5 | سطر إضافي في الغلاف")
+        return send(cid, "القوالب المحفوظة:\n" + "\n".join("• " + n for n in names))
+    parts = [p.strip() for p in body.split("|")]
+    name = parts[0]
+    if len(parts) < 2:
+        return send(cid, "قالب %s:\n%s" % (name, unitpl.describe(name)))
+    cur = unitpl.get(name)
+    data = {"margin_cm": parts[1] or cur["margin_cm"],
+            "size": (parts[2] if len(parts) > 2 and parts[2] else cur["size"]),
+            "spacing": (parts[3] if len(parts) > 3 and parts[3] else cur["spacing"]),
+            "cover_lines": ([x for x in parts[4].split(";") if x.strip()] if len(parts) > 4 else cur["cover_lines"])}
+    try: unitpl.save(name, data)
+    except Exception as e: return send(cid, "لم أستطع حفظ القالب: " + str(e))
+    return send(cid, "تم حفظ قالب %s.\n%s" % (name, unitpl.describe(name)))
+
 def handle(msg):
     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
     if guard(cid, uid): return
@@ -2734,6 +2755,9 @@ def handle(msg):
             RECENT_USER.setdefault(cid, []).append(text)
             if len(RECENT_USER[cid]) > 6: RECENT_USER[cid] = RECENT_USER[cid][-6:]
     except Exception: pass
+    if text.startswith("/template"):
+        if uid != OWNER: return menu(cid)
+        return tmpl_cmd(cid, text)
     if text.startswith("/health"):
         if uid != OWNER: return menu(cid)   # admin-only
         send(cid, "⏳ فحص الخدمات...")
