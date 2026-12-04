@@ -205,8 +205,22 @@ def _add_table(doc, rows, rtl):
     return t
 
 
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _textbox_lines(el):
+    """Text inside Word text boxes / shapes: python-docx does not expose them, the XML does."""
+    out = []
+    for box in el.iter(_W + "txbxContent"):
+        for p in box.iter(_W + "p"):
+            t = "".join(n.text or "" for n in p.iter(_W + "t")).strip()
+            if t:
+                out.append(t)
+    return out
+
+
 def _docx_text(path):
-    """Plain text of a docx (paragraphs + tables), for checks and summarising."""
+    """Plain text of a docx (paragraphs + tables + text boxes), for checks and summarising."""
     from docx import Document
     from docx.table import Table
     from docx.text.paragraph import Paragraph
@@ -218,6 +232,7 @@ def _docx_text(path):
             t = Paragraph(child, d).text.strip()
             if t:
                 parts.append(t)
+            parts.extend(_textbox_lines(child))
         elif tag == "tbl":
             for row in Table(child, d).rows:
                 cells = []
@@ -227,6 +242,7 @@ def _docx_text(path):
                         cells.append(ct)
                 if any(cells):
                     parts.append(" | ".join(cells))
+            parts.extend(_textbox_lines(child))
     return "\n".join(parts)
 
 

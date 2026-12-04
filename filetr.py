@@ -111,10 +111,21 @@ def _w_paragraphs(doc):
                 for cell in row.cells:
                     if id(cell._tc) in seen: continue
                     seen.add(id(cell._tc)); yield from walk_container(cell)
+    def walk_textboxes(root):
+        # Word text boxes (shapes): python-docx does not expose them, the XML does. They are paragraphs like any other.
+        from docx.oxml.ns import qn
+        from docx.text.paragraph import Paragraph
+        for box in root.iter(qn("w:txbxContent")):
+            for p in box.iter(qn("w:p")):
+                if id(p) in seen: continue
+                seen.add(id(p)); yield Paragraph(p, doc._body)
     yield from walk_container(doc)
+    yield from walk_textboxes(doc.element.body)
     for s in doc.sections:
         for part in (s.header, s.footer, s.first_page_header, s.first_page_footer, s.even_page_header, s.even_page_footer):
-            try: yield from walk_container(part)
+            try:
+                yield from walk_container(part)
+                yield from walk_textboxes(part._element)
             except Exception: pass
 def _set_par_text(p, new, rtl):
     from docx.oxml.ns import qn
@@ -138,9 +149,18 @@ def _urlish(t):
     t = (t or "").strip()
     return bool(t) and " " not in t and bool(_re.fullmatch(r"(https?://\S+|www\.\S+|\S+@\S+\.\S+|[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+(/\S*)?)", t))
 def _all_runs(p):
+    """Runs of this paragraph only: a run that sits inside a text box or a nested paragraph belongs to that one, not here."""
     from docx.oxml.ns import qn
     from docx.text.run import Run
-    return [Run(r, p) for r in p._p.xpath(".//w:r") if r.findall(qn("w:t"))]
+    out = []
+    for r in p._p.iter(qn("w:r")):
+        if not r.findall(qn("w:t")): continue
+        anc = r.getparent(); nested = False
+        while anc is not None and anc is not p._p:
+            if anc.tag in (qn("w:txbxContent"), qn("w:p")): nested = True; break
+            anc = anc.getparent()
+        if not nested: out.append(Run(r, p))
+    return out
 def _fmt_key(r):
     f = r.font
     col = None
