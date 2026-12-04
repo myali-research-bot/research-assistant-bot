@@ -30,6 +30,9 @@ DEFAULT_CFG = {
         # tsum 20 up to 5 pages and 40 up to 15. Merchants pay 60% of these, as with every other row.
         "transcribe": [[1, 20]], "convert": [[1, 15]], "similarity": [[1, 20]], "grammar": [[1, 20]],
         "cv_en": [[1, 60]], "tsum": [[5, 20], [15, 40]],
+        # defence (owner-approved 1:14 PM): questions 20 up to 15 pages and 40 up to 35; deck 30 and 50 the same way,
+        # and above 35 pages the same +5 EGP a page as rewrite. Merchants pay 60% and the owner is never charged.
+        "defq": [[15, 20], [35, 40]], "defdeck": [[15, 30], [35, 50]],
     },
 }
 _cfg = {"v": None, "ts": 0}
@@ -47,7 +50,7 @@ def cfg():
 
 # ---------------------------------------------------------------- prices
 TAIL_EGP = 5          # per extra page above the last band, for the services that have a tail
-TAILED = ("research", "translate", "rewrite", "summarize")
+TAILED = ("research", "translate", "rewrite", "summarize", "defq", "defdeck")   # defence work is priced by the document size too
 def student_price(service, units=1):
     """Student price in EGP for a service and size, or None when the size is above the table and the service has no tail.
     A tailed service keeps charging: the last band's price plus TAIL_EGP for every page beyond that band."""
