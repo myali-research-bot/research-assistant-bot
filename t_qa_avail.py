@@ -15,6 +15,7 @@ class Fake:
     def delete(s,p): s.f.pop(p,None); return True
     def listdir(s,prefix): return [json.loads(v) for k,v in sorted(s.f.items()) if k.startswith(prefix+"/")]
 F=Fake(); C.S=F; CU.store=F; C._cfg["v"]=None
+F.put("config/limits.json", {"per_hour": 0, "per_day": 0})   # this suite presses dozens of requests as one user; the usage cap has its own check at the end
 n=0
 def chk(name,c,info=""):
     global n; n+=1; print(("PASS " if c else "FAIL ")+name, "" if c else info)
@@ -87,7 +88,7 @@ def per_user(i):
 t("one user's flood does not block another user", per_user)
 def heavy(i):
     a,b=user(i),user(i+50); hf=sorted(bot.HEAVY_FNS)[0]
-    bot.start_or_queue(a,hf,{},"A"); bot.start_or_queue(b,hf,{},"B")
+    bot.start_or_queue(a,hf,{"_paid":True},"A"); bot.start_or_queue(b,hf,{"_paid":True},"B")   # already paid: the price screen is not what is being tested here
     started_b=any(s[0]==b for s in STARTED)
     bot.BUILDERS[hf]=lambda cid,spec: None
     cid,item=STARTED.pop(0); bot.active.pop(cid,None); bot._exec_item(cid,item)
@@ -101,4 +102,20 @@ def qpersist(i):
     started=[s[1]["label"] for s in STARTED if s[0]==c]
     return before==["b","c"] and started[:1]==["b"] or ("queue lost after restart",before,started)
 t("queued requests survive a restart and resume in order", qpersist)
+def capcheck(i):
+    c=user(i)
+    F.put("config/limits.json", {"per_hour": 2, "per_day": 0}); F.delete("usage/%d.json" % c)
+    try:
+        bot.start_or_queue(c,"quiz",{},"n1"); bot.start_or_queue(c,"quiz",{},"n2")
+        STARTED.clear(); bot.start_or_queue(c,"quiz",{},"n3")
+        refused = (not any(s[0]==c for s in STARTED)) and any("وصلت لحد" in x for x in texts(c))
+        # the same request again is a re-run: allowed, and it does not use up the cap
+        clear(); bot.start_or_queue(c,"quiz",{},"n2")
+        rerun_ok = (not any("وصلت لحد" in x for x in texts(c))) and (
+            any(s[0]==c for s in STARTED) or any(x.get("label")=="n2" for x in bot.QUEUE.get(c,[])))
+        owner_ok = bot.usage_check(bot.OWNER) is None
+        return (refused and rerun_ok and owner_ok) or ("cap",refused,rerun_ok,owner_ok,texts(c)[-2:])
+    finally:
+        F.put("config/limits.json", {"per_hour": 0, "per_day": 0}); F.delete("usage/%d.json" % c)
+t("the hourly cap refuses the request after it, allows a re-run of it, and never limits the owner", capcheck)
 print(f"TOTAL {RES['ok']}/{RES['n']}", "ALL PASS" if RES["ok"]==RES["n"] else "FAILURES")

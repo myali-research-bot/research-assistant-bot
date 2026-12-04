@@ -993,6 +993,7 @@ def start_or_queue(cid, fn_name, spec, label):
     if fn_name == "translate" and _is_file_translate(spec.get("msg")) and "_units" not in spec and not (spec.get("text") or "").strip():
         if not _prep_translate(cid, spec): return True
     if CU.gate(cid, fn_name, spec, label): return True   # owner-test mode: price screen / payment first
+    if usage_check(cid, _req_sig(fn_name, spec, label)): return True   # the cap is reached and the user has been told
     _stats_touch(cid, feature=fn_name)
     with QLOCK:
         heavy_free = fn_name not in HEAVY_FNS or (HEAVY_ACT[0] < HEAVY_MAX and _oldest_head_heavy() is None)
@@ -2755,6 +2756,83 @@ def do_tsum(cid, tid, mode):
         run_feature(cid, TSUM_MODES[mode][0], fn, "tsum", subject=_hist_title_of(_e.get("text", ""), ""), rename=False)
     finally: _TSUM_RUN.pop(key, None)
 
+# ------------------------------------------------------------------ per-user usage limit (hourly and daily)
+LIMITS_DEFAULT = {"per_hour": 5, "per_day": 0}   # 0 = no cap; Mohamed said 5 requests an hour
+_ULL = threading.Lock(); _UL_NOTE = {}
+def _limits_cfg():
+    """The caps, from config/limits.json, so he can change them without touching code."""
+    d = store.get("config/limits.json") if store.ON else None
+    c = dict(LIMITS_DEFAULT)
+    if isinstance(d, dict):
+        for k in c:
+            try:
+                v = int(d.get(k, c[k]))
+                if v >= 0: c[k] = v
+            except (TypeError, ValueError): pass
+    return c
+def _usage_path(cid): return f"usage/{cid}.json"
+def _req_sig(fn_name, spec, label):
+    """What makes two requests the same request: the same kind of work on the same subject. A re-run keeps its
+    signature, so asking again for the same thing is not a second new request."""
+    job = (spec or {}).get("job") or {}
+    subj = " ".join(str(job.get("topic") or (spec or {}).get("subject") or label or "").split()).lower()
+    return (str(job.get("type") or fn_name) + "|" + subj)[:120] if subj else ""
+def _usage_hits(d):
+    """Accepted requests, newest last, as {ts, sig}. Tolerates the older shape (bare timestamps)."""
+    out = []
+    for x in ((d or {}).get("hits") or []):
+        if isinstance(x, dict) and isinstance(x.get("ts"), (int, float)): out.append({"ts": float(x["ts"]), "sig": str(x.get("sig") or "")})
+        elif isinstance(x, (int, float)): out.append({"ts": float(x), "sig": ""})
+    return out
+def usage_left(cid):
+    """(left this hour, left today, config) for the owner screen and the refusal message. None left = 0."""
+    c = _limits_cfg(); now = time.time()
+    d = store.get(_usage_path(cid)) if store.ON else None
+    hits = [h for h in _usage_hits(d) if now - h["ts"] < 86400]
+    hour = len([h for h in hits if now - h["ts"] < 3600])
+    return (max(0, c["per_hour"] - hour) if c["per_hour"] else None,
+            max(0, c["per_day"] - len(hits)) if c["per_day"] else None, c)
+def usage_check(cid, sig=""):
+    """None = this request may start. 'hour' / 'day' = the cap is reached; the user is told once, not on every try.
+    A re-run of a request already counted in the last 24 hours is neither counted nor refused: only new requests
+    count against the cap. The owner is never limited, and with no store there is nothing to count against."""
+    if cid == OWNER or not store.ON: return None
+    c = _limits_cfg(); now = time.time()
+    with _ULL:
+        d = store.get(_usage_path(cid)) or {}
+        hits = [h for h in _usage_hits(d) if now - h["ts"] < 86400]
+        if sig and any(h["sig"] == sig for h in hits):
+            return None                     # the same request again: allowed, and it does not use up the cap
+        hour = [h for h in hits if now - h["ts"] < 3600]
+        why = "hour" if (c["per_hour"] and len(hour) >= c["per_hour"]) else ("day" if (c["per_day"] and len(hits) >= c["per_day"]) else None)
+        if why:
+            if now - _UL_NOTE.get(cid, 0) > 600:   # say it once per ten minutes, not on every tap
+                _UL_NOTE[cid] = now
+                if why == "hour":
+                    send(cid, "⏳ وصلت لحد " + _ar(c["per_hour"]) + " طلبات في الساعة. استنى شوية وكمل، وطلباتك اللي فوق الحد مش هتتحسب.")
+                else:
+                    send(cid, "⏳ وصلت لحد " + _ar(c["per_day"]) + " طلب في اليوم. الحد بيتجدد بكرة، ولو محتاج أكتر كلمني.")
+            return why
+        hits.append({"ts": now, "sig": sig})
+        store.put(_usage_path(cid), {"hits": hits[-300:]})
+    return None
+def limits_cmd(cid, text):
+    """Owner: /limits shows the caps and where each user stands; /limits 5 20 sets them (0 = off)."""
+    if cid != OWNER: return menu(cid)
+    parts = [p for p in text.split()[1:]]
+    if parts:
+        try:
+            vals = {"per_hour": int(parts[0]), "per_day": int(parts[1]) if len(parts) > 1 else _limits_cfg()["per_day"]}
+            if min(vals.values()) < 0: raise ValueError
+        except ValueError:
+            return send(cid, "اكتب: /limits 5 20 (في الساعة ثم في اليوم، و0 يعني مفيش حد).")
+        store.put("config/limits.json", vals)
+        return send(cid, "✅ الحد بقى: " + _ar(vals["per_hour"]) + " في الساعة، " + _ar(vals["per_day"]) + " في اليوم (0 يعني مفيش حد).")
+    c = _limits_cfg()
+    return send(cid, "⏱ الحد الحالي: " + (_ar(c["per_hour"]) + " في الساعة" if c["per_hour"] else "مفيش حد في الساعة")
+                + " · " + (_ar(c["per_day"]) + " في اليوم" if c["per_day"] else "مفيش حد في اليوم")
+                + "\nغيّره بـ: /limits 5 20")
+
 # ------------------------------------------------------------------ owner ban/unban + per-user rate limit
 RL_MAX = 20; RL_WINDOW = 60.0; RL_NOTICE_GAP = 30.0
 _RL = {}; _RL_NOTE = {}; _BAN = [None]; _BLOCK = threading.Lock()
@@ -2975,6 +3053,9 @@ def handle(msg):
     if text.split(" ")[0].split("@")[0].lower() in ("/ban", "/unban", "/banned"):
         if uid != OWNER: return menu(cid)   # owner-only
         return owner_ban(cid, text)
+    if text.startswith("/limits"):
+        if uid != OWNER: return menu(cid)   # owner-only
+        return limits_cmd(cid, text)
     if text.startswith("/backup"):
         if uid != OWNER: return menu(cid)   # owner-only
         return backup_cb(cid, "now")
