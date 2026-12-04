@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Module D: citation styles, job history, document editing, grammar check.
 
-Self-contained except for `llm` (llm.ask / llm.LLMError). Does not import bot.py, refs.py or docgen.py.
+Self-contained except for `llm` (llm.ask / llm.LLMError) and the author rule in `refs` (one APA rule for the whole bot). Does not import bot.py or docgen.py.
 """
 import copy
 import difflib
@@ -9,6 +9,7 @@ import json
 import os
 import random
 import re
+import refs
 import tempfile
 import threading
 import time
@@ -212,16 +213,7 @@ def _fix_segs(segs):
 def _apa(r, n):
     ar = r.ar
     names = [_name_last_first_initials(a, ar) for a in r.authors]
-    if not names:
-        auth = ""
-    elif len(names) >= 21:
-        auth = ", ".join(names[:19]) + ", ... " + names[-1]
-    elif len(names) == 1:
-        auth = names[0]
-    elif ar:
-        auth = "، ".join(names[:-1]) + "، و" + names[-1]
-    else:
-        auth = ", ".join(names[:-1]) + ", & " + names[-1]
+    auth = refs.apa_authors(names, ar)   # the same rule the reference list uses: one reference, one output
     year = "(%s)" % (r.year or ("د.ت." if ar else "n.d."))
     segs = []
     if auth:

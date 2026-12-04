@@ -204,9 +204,21 @@ def find_references(queries, want=10):
     print(f"[refs] verified {len(good)} of {min(len(cands), want * 4)} checked", flush=True)
     return good
 
+def apa_authors(names, ar=False):
+    """The one APA author rule in the bot: up to 20 names are all listed, 21 or more become 19, an ellipsis, then the last name,
+    and the final name is joined with "&" ("و" in Arabic). fmt_apa here and modD._apa both call this, so one reference can never
+    come out two different ways depending on which path built the document."""
+    names = [n for n in (names or []) if n]
+    if not names: return ""
+    if len(names) >= 21: return ", ".join(names[:19]) + ", ... " + names[-1]
+    if len(names) == 1: return names[0]
+    if ar: return "، ".join(names[:-1]) + "، و" + names[-1]
+    return ", ".join(names[:-1]) + ", & " + names[-1]
+
+
 def fmt_apa(r):
-    names = [f"{fam[:1].upper() + fam[1:]}, {''.join(p[0].upper()+'.' for p in g.replace('-', ' ').split() if p)}" if g else fam[:1].upper() + fam[1:] for g, fam in r["authors"][:7]]
-    a = ", ".join(names[:-1]) + (", & " if len(names) > 1 else "") + names[-1] if names else ""
+    names = [f"{fam[:1].upper() + fam[1:]}, {''.join(p[0].upper()+'.' for p in g.replace('-', ' ').split() if p)}" if g else fam[:1].upper() + fam[1:] for g, fam in r["authors"]]
+    a = apa_authors(names)
     ven = (r.get("venue") or "").strip()
     if _norm(ven) == _norm(r["title"]): ven = ""
     if ven:
