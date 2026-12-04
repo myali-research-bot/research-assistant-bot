@@ -2294,6 +2294,12 @@ def _on_callback_run(cid, data, cq):
     k, _, v = data.partition(":")
     if k == "cm": return CU.on_cb(cid, v)
     if k == "sec": return section_screen(cid, v)
+    if k == "oa":
+        if cid != OWNER: return menu(cid)
+        return owner_all_send(cid, v)
+    if k == "om":
+        if cid != OWNER: return menu(cid)
+        return owner_msg_send(cid, v)
     if k == "hs": return hist_resend(cid, v)
     if k == "hv": return hist_versions(cid, v)
     if k == "bk": return backup_cb(cid, v)
@@ -2898,6 +2904,137 @@ def _find_user(arg):
     if len(hits) == 1: return int(hits[0]), None
     if not hits: return None, "ملقيتش المستخدم ده. استخدم رقم المستخدم."
     return None, "فيه أكتر من مستخدم بنفس الاسم. استخدم الرقم بدل الاسم."
+_OM = {}                      # token -> {"cid": target chat, "text": message, "ts": when it was prepared}; memory only, gone on restart
+_OM_LOCK = threading.Lock()
+_OM_TTL = 600                 # a prepared message is only good for 10 minutes, then he must write it again
+
+def _user_label(cid):
+    """One user, readable: name (@username) when the users list has it, the id on its own otherwise."""
+    try:
+        d = store.get("users.json") if store.ON else None
+        v = (d or {}).get(str(cid)) if isinstance(d, dict) else None
+    except Exception:
+        v = None
+    if not isinstance(v, dict): return str(cid)
+    nm = (v.get("name") or "").strip(); un = (v.get("username") or "").strip()
+    if nm and un: return "%s (@%s) %s" % (nm, un, cid)
+    if nm: return "%s %s" % (nm, cid)
+    if un: return "@%s %s" % (un, cid)
+    return str(cid)
+
+def _owner_msg_log(entry):
+    """Append one line to owner_messages.json (last 200 kept): what went out, to whom, and whether Telegram took it."""
+    try:
+        d = store.get("owner_messages.json") if store.ON else None
+        rows = d.get("sent") if isinstance(d, dict) else None
+        rows = rows if isinstance(rows, list) else []
+        rows.append(entry)
+        store.put("owner_messages.json", {"sent": rows[-200:]})
+    except Exception:
+        _elog()
+
+def owner_msg_preview(cid, text):
+    """Owner only: /msg <id|@username|name> <words>. Nothing is sent here; he sees exactly what will go out and the send button carries a one-time token."""
+    body = text.split(" ", 1)[1].strip() if " " in text else ""
+    if not body:
+        return send(cid, "اكتب: /msg رقم المستخدم أو @اسمه أو اسمه، وبعدها نص الرسالة.\nمثال: /msg 123456789 تم استلام طلبك وهنبدأ فيه بكرة.")
+    who, _, words = body.partition(" ")
+    words = words.strip()
+    if not words:
+        return send(cid, "نسيت نص الرسالة. اكتب: /msg %s <نص الرسالة>" % who)
+    if len(words) > 3000:
+        return send(cid, "الرسالة طويلة (أكتر من 3000 حرف). قصّرها شوية.")
+    target, err = _find_user(who)
+    if err: return send(cid, err)
+    if target is None: return send(cid, "مش عارف أبعت لمين. اكتب رقم المستخدم.")
+    if target == OWNER: return send(cid, "ده حسابك أنت. الرسالة دي للمستخدمين.")
+    tok = hmac.new(TOKEN.encode(), ("%s|%s|%s" % (target, words, time.time())).encode(), "sha256").hexdigest()[:16]
+    with _OM_LOCK:
+        _OM[tok] = {"cid": int(target), "text": words, "ts": time.time()}
+        for _k in [_k for _k, _v in _OM.items() if time.time() - _v.get("ts", 0) > _OM_TTL]: _OM.pop(_k, None)
+    return ask(cid, "📨 رسالة لمستخدم واحد\n\nإلى: %s\n\nالنص:\n%s\n\nلو تمام اضغط «ابعت». بتوصل لصاحب الحساب ده بس." % (_user_label(target), words),
+               [[("✅ ابعت", "om:" + tok)], [("❌ إلغاء", "m:menu")]], push=False)
+
+def owner_msg_send(cid, tok):
+    """Owner only: send the prepared message to that one chat. The token is one-time and expires, so a second tap cannot send twice."""
+    if cid != OWNER: return menu(cid)
+    with _OM_LOCK:
+        d = _OM.pop(tok or "", None)
+    if not d: return send(cid, "الرسالة دي اتلغت أو انتهت مدتها. اكتبها من جديد.")
+    if time.time() - d.get("ts", 0) > _OM_TTL: return send(cid, "الرسالة دي انتهت مدتها. اكتبها من جديد.")
+    target = d.get("cid"); words = d.get("text") or ""
+    try: r = tg("sendMessage", chat_id=target, text=words)
+    except Exception: r = {}
+    ok = bool(isinstance(r, dict) and r.get("ok"))
+    _owner_msg_log({"ts": int(time.time()), "to": target, "text": words[:500], "ok": ok,
+                    "err": "" if ok else str((r or {}).get("description") or "no answer from Telegram")[:200]})
+    if ok: return send(cid, "✅ الرسالة اتبعتت لـ %s." % _user_label(target))
+    return send(cid, "❌ الرسالة ما اتبعتتش لـ %s. تيليجرام رفضها (يمكن الحساب قافل البوت). مفيش حاجة اتبعتت." % _user_label(target))
+
+_OB_BUSY = [False]
+_OB_PACE = float(os.environ.get("OB_PACE", "0.06"))   # ~16 messages a second, under Telegram's 30/s limit
+
+def _ob_targets():
+    """Every known customer except the owner and banned chats."""
+    d = store.get("users.json") if store.ON else None
+    d = d if isinstance(d, dict) else {}
+    try: banned = set(_ban_load()["ids"])
+    except Exception: banned = set()
+    out = []
+    for k in d:
+        try: c = int(k)
+        except Exception: continue
+        if c != OWNER and str(c) not in banned: out.append(c)
+    return sorted(out)
+
+def owner_all_preview(cid, text):
+    """Owner only: /msgall <words>. Shows the exact text and the recipient count; nothing goes out until he taps send."""
+    words = text.split(" ", 1)[1].strip() if " " in text else ""
+    if not words: return send(cid, "اكتب: /msgall نص الرسالة. هتشوف النص وعدد المستلمين قبل ما أي حاجة تتبعت.")
+    if len(words) > 3000: return send(cid, "الرسالة طويلة (أكتر من 3000 حرف). قصّرها شوية.")
+    try: tg_ = _ob_targets()
+    except Exception: _elog(); tg_ = []
+    if not tg_: return send(cid, "مفيش مستخدمين أبعتلهم (أو معرفتش أقرا القايمة دلوقتي). مفيش حاجة اتبعتت.")
+    tok = hmac.new(TOKEN.encode(), ("all|%s|%s" % (words, time.time())).encode(), "sha256").hexdigest()[:16]
+    with _OM_LOCK:
+        _OM[tok] = {"all": True, "cids": tg_, "text": words, "ts": time.time()}
+    return ask(cid, "📢 رسالة لكل المستخدمين\n\nعدد المستلمين: %d (من غير المحظورين ومن غيرك)\n\nالنص:\n%s\n\nلو تمام اضغط «ابعت للكل»." % (len(tg_), words),
+               [[("✅ ابعت للكل (%d)" % len(tg_), "oa:" + tok)], [("❌ إلغاء", "m:menu")]], push=False)
+
+def _ob_run(cid, d):
+    sent = failed = 0; fails = []
+    for c in d["cids"]:
+        ok = False; err = ""
+        for attempt in (0, 1):
+            try: r = tg("sendMessage", chat_id=c, text=d["text"])
+            except Exception: r = {}
+            ok = bool(isinstance(r, dict) and r.get("ok"))
+            if ok: break
+            err = str((r or {}).get("description") or "no answer")[:100]
+            ra = ((r or {}).get("parameters") or {}).get("retry_after") if isinstance(r, dict) else None
+            if attempt == 0 and ra:
+                time.sleep(min(float(ra), 30)); continue
+            break
+        if ok: sent += 1
+        else: failed += 1; fails.append(c)
+        time.sleep(_OB_PACE)
+    _owner_msg_log({"ts": int(time.time()), "to": "all", "text": d["text"][:500], "sent": sent, "failed": failed, "failed_ids": fails[:200]})
+    _OB_BUSY[0] = False
+    send(cid, "✅ خلص الإرسال للكل.\nوصلت: %d\nمتخطّى (قافلين البوت أو فشلت): %d" % (sent, failed))
+
+def owner_all_send(cid, tok):
+    if cid != OWNER: return menu(cid)
+    with _OM_LOCK:
+        d = _OM.pop(tok or "", None)
+        if d and d.get("all") and time.time() - d.get("ts", 0) <= _OM_TTL:
+            if _OB_BUSY[0]: _OM[tok] = d; busy_ = True
+            else: _OB_BUSY[0] = True; busy_ = False
+        else: busy_ = None
+    if busy_ is None: return send(cid, "الرسالة دي اتلغت أو انتهت مدتها. اكتبها من جديد.")
+    if busy_: return send(cid, "فيه إرسال شغال دلوقتي. استنى يخلص.")
+    send(cid, "⏳ بدأت الإرسال لـ %d مستخدم. هقولك لما يخلص." % len(d["cids"]))
+    threading.Thread(target=_ob_run, args=(cid, d), daemon=True).start()
+
 def owner_ban(cid, text):
     cmd, _, arg = text.partition(" ")
     cmd = cmd.split("@")[0].lower()
@@ -3097,6 +3234,12 @@ def handle(msg):
     if text.startswith("/limits"):
         if uid != OWNER: return menu(cid)   # owner-only
         return limits_cmd(cid, text)
+    if text.split(" ")[0].split("@")[0].lower() == "/msgall":
+        if uid != OWNER: return menu(cid)   # owner-only
+        return owner_all_preview(cid, text)
+    if text.split(" ")[0].split("@")[0].lower() == "/msg":
+        if uid != OWNER: return menu(cid)   # owner-only: one customer at a time, never a broadcast
+        return owner_msg_preview(cid, text)
     if text.startswith("/backup"):
         if uid != OWNER: return menu(cid)   # owner-only
         return backup_cb(cid, "now")
