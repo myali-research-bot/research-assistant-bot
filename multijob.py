@@ -26,6 +26,29 @@ _COUNT = re.compile(r"(واحد|واحدة|اتنين|تنين|اثنين|إثن
 _LIST = re.compile(r"(الأول|الاول|الثاني|التاني|الثالث|التالت|تحت اسم|باسم|under the name)", re.I)
 
 
+_SVC_WORDS = (
+    ("translate", "ترجمة", "o:trans", ("ترجم", "ترجمة", "translate")),
+    ("summarize", "تلخيص", "o:sum", ("لخص", "تلخيص", "ملخص", "summar")),
+    ("rewrite", "إعادة صياغة", "o:rewrite", ("إعادة صياغة", "اعادة صياغة", "rewrite")),
+    ("cv", "سيرة ذاتية", "o:cv", ("سيرة ذاتية", "cv")),
+    ("pptx", "عرض تقديمي", "o:pptx", ("عرض تقديمي", "بوربوينت", "pptx", "presentation")),
+    ("quiz", "أسئلة مراجعة", "o:quiz", ("أسئلة مراجعة", "اسئلة مراجعة", "كويز", "quiz")),
+    ("cite", "توثيق مراجع", "o:cite", ("توثيق", "cite")),
+    ("format", "تنسيق", "o:format", ("تنسيق", "format")),
+    ("similarity", "فحص تشابه", "o:sim", ("تشابه", "similarity")),
+    ("convert", "تحويل ملف", "o:convert", ("تحويل ملف", "convert")),
+    ("transcribe", "تفريغ صوتي", "o:transcribe", ("تفريغ", "transcribe")),
+)
+def services_in(text):
+    """The distinct services a message names, in a stable order. A question about a service is not a request for it."""
+    t = (text or "").lower()
+    if re.search(r"[؟?]\s*$", t) or re.search(r"(بتعملوا|بتعملو|يعني|ايه|إيه|ازاي|إزاي)", t): return []
+    out = []
+    for svc, label, cb, words in _SVC_WORDS:
+        if any(w in t for w in words) and svc not in [o[0] for o in out]: out.append((svc, label, cb))
+    return out
+
+
 def gate(text):
     """True only when the text plausibly carries MORE THAN ONE job. No AI: plural forms, a count near a job word, or ordering words."""
     t = (text or "").strip()

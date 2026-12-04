@@ -3889,6 +3889,17 @@ def handle(msg):
             except Exception:
                 _elog()
                 if ((state.get(cid) or {}).get("batch") or {}).get("jobs"): return _batch_drive(cid)
+        # two different services in one message: ask which one to start, never drop one of them silently
+        if not aw and text:
+            try:
+                import multijob as _mj2
+                _sv = _mj2.services_in(text)
+                if len(_sv) >= 2:
+                    _rows = [[(lab, cb)] for _s, lab, cb in _sv[:3]]
+                    _rows.append([("🏠 القائمة", "m:menu")])
+                    return ask(cid, "الرسالة فيها أكتر من خدمة: " + " و".join(lab for _s, lab, _c in _sv[:3]) +
+                               ".\nأنا بنفّذ خدمة واحدة في المرة — تحب أبدأ بأنهي واحدة؟ الباقي ابعته بعد ما أخلص.", _rows)
+            except Exception: _elog()
         # several researches in one sentence ("50 بحث"): the batch feature is not available yet, say so warmly and keep the single-request path open
         _mb = re.search(r"(\d+)\s*(بحث|ابحاث|أبحاث|researches|papers)", text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")), re.I) if (text and not media and not aw) else None
         if _mb and int(_mb.group(1)) >= 2 and not MULTIJOB_ON:
