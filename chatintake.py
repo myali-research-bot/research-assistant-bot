@@ -248,6 +248,8 @@ _MANY = re.compile(r"(?:حاجات\s*كتير|حاجات\s*كثير|أكتر\s*�
 
 _ACK = "تمام، خلينا نظبط الطلب خطوة خطوة"
 _GREET_REPLY = ["أهلاً بيك 🌟 نورتنا", "نورتنا 😊 منور والله", "أهلاً أهلاً، وحشتنا 🌟"]
+_FILLER_ONLY = re.compile(r"^(?:\s*(?:الو+|ألو+|الوو|هاي|هالو|hi|hello|هلا|فاهميني|فاهمني|رد|يا بوت|بوت)\s*[؟?!.،,]*\s*)+$", re.I)
+_FILLER_REPLY = ["معاك يا فندم 👋", "أيوه معاك 🙂", "تحت أمرك 👌", "معاك على طول 🌟"]
 _MANY_REPLY = ("من عيني، بنعمل الحاجات واحدة ورا التانية مش مشكلة خالص. "
                "قوللي أول حاجة في دماغك وأنا أبدأ بيها، وبعدها نكمل اللي بعدها.")
 _CAP_STUDENT = ("بقدر أعمل لك: بحث، تلخيص، ترجمة، تنسيق، عرض تقديمي، اختبار، فحص تشابه، تفريغ صوت أو صورة، تحويل ملفات، وCV. "
@@ -332,6 +334,9 @@ def _front_answer(text):
         import random
         return {"service": "chat", "slots": {}, "say": random.choice(_GREET_REPLY),
                 "ask": "تحب أساعدك في إيه النهاردة؟", "explain": ""}
+    if _FILLER_ONLY.match(t.strip()) and len(n) <= 20:
+        import random
+        return {"service": "chat", "slots": {}, "say": random.choice(_FILLER_REPLY), "ask": "تحب أساعدك في إيه النهاردة؟", "explain": ""}
     if _QUESTION_RE.search(n):
         return _question_answer(text)
     _o = offtopic_reply(text) or chitchat_reply(text)
@@ -349,7 +354,7 @@ def _question_answer(text):
         return None
     if re.search(r"الفرق\s+بين|ايه\s+الفرق|إيه\s+الفرق", t):
         body = _Q_TEXT["diff"]
-    elif re.search(r"بتعملوا|بتعملو|بتقدروا|بتعرف\s+تعمل|بتعرفوا|تعمل\s+ايه|تعملوا\s+ايه|عندكم|عندكو|الخدمات", t):
+    elif re.search(r"بتعملوا|بتعملو|بتقدروا|بتعرف\s+تعمل|تعرف\s+تعمل|بتعرفوا|تعمل\s+(?:ايه|اي|إيه)|بتعمل\s+(?:ايه|اي|إيه)|تعملوا\s+ايه|بتشتغل|بتقدم|عندكم|عندكو|الخدمات|help|مساعدة", t):
         body = _Q_TEXT["services"]
     else:
         body = _Q_TEXT["how"]

@@ -2078,6 +2078,19 @@ def _hollow(t):
     return x.count("\n") < 2
 
 
+_MENU_ASK = re.compile(r"(قائمه|قائمة|منيو|menu|الاقسام|الأقسام|اقسام|أقسام)", re.I)
+_SVC_HINT = re.compile(r"(بحث|ابحث|رساله|رسالة|ماجستير|دكتوراه|تلخيص|لخص|ترجم|ترجمة|تنسيق|عرض|سلايد|تشابه|تفريغ|تحويل|سيره|سيرة|cv|quiz|اسئله|أسئلة)", re.I)
+_FILLER_TXT = re.compile(r"^\s*(?:الو+|ألو+|الوو|هاي|هالو|hi|hello|هلا|تمام|ماشي|اوك|أوك|ok|فاهميني|فاهمني|فهمت|رد|يا بوت|بوت|بص|طيب)\s*[؟?!.،,]*\s*$", re.I)
+
+
+def _front_words(cid, text=""):
+    """A conversational message gets words back, never the section menu card."""
+    t = (text or "").strip()
+    if not t or _FILLER_TXT.match(t):
+        return "معاك يا فندم 👋 قولّي محتاج إيه وأنا أظبطه معاك: بحث، تلخيص، ترجمة، تنسيق، عرض تقديمي، أو أي حاجة تانية."
+    return "تحت أمرك 👌 قولّي عايز تعمل إيه بالظبط وأنا أبدأ معاك، ولو حابب تشوف الأقسام كلها اكتب «القائمة»."
+
+
 def _real_screen(cid, user_text, model_text=""):
     """Show the real screen the reply was talking about instead. True when it handled the message."""
     try:
@@ -2927,6 +2940,9 @@ def handle(msg):
                     if any(b == "va:again" for _lab, b in (_r.get("buttons") or [])) and _variant_start(cid, text): return
                     _rb = [bt for bt in (_r["buttons"] or []) if not bt[1].startswith("va:")]
                     if _rb and not _rb[0][1].startswith("t:"):
+                        # a conversation is answered in words: the bare section menu only when he actually asked for the menu
+                        if all(bt[1] == "m:menu" for bt in _rb) and not _MENU_ASK.search(text or "") and not _SVC_HINT.search(text or ""):
+                            return send(cid, _front_words(cid, text))
                         _t2 = _r["text"] or "تقصد إيه من دول؟"
                         if _hollow(_t2) and _real_screen(cid, text, _t2): return True
                         return ask(cid, _t2, [[bt] for bt in _rb])

@@ -77,7 +77,6 @@ OWNER_FREE = os.environ.get("OWNER_FREE", "1").strip() != "0"   # the owner's ow
 def active_for(cid):
     try:
         if not store.ON: return False
-        if OWNER_FREE and cid == B.OWNER: return False   # his own account is exempt from charging, for every request, in code
         c = C.cfg()
         return (cid == B.OWNER) if c.get("owner_test_mode", True) else True
     except Exception:
@@ -204,6 +203,7 @@ def gate(cid, fn, spec, label):
             if cid == B.OWNER: return False
             say(cid, "الخدمة دي لسه سعرها مش متحدد عندنا، فمش هينفع أنفذها دلوقتي عشان محدش يتحاسب بالغلط.\nكلّمني وأنا أقولك السعر وأفعّلها لك.")
             return True
+        if OWNER_FREE and cid == B.OWNER: return False   # the owner's own account never reaches a hold or a ledger entry
         # a merchant who paid for a balance is charged even while owner-test mode keeps everyone else free
         if not active_for(cid) and not (get_role(cid) == "m" and acct_of(cid)): return False
         if get_role(cid) == "m" and not acct_of(cid):
@@ -812,7 +812,7 @@ def prices_text(cid):
     return "\n".join((B._RLM + l) if l else "" for l in L)
 def prices(cid):
     if not active_for(cid): return B.ask(cid, "الخدمات كلها مجانية دلوقتي، مفيش أسعار.", [])
-    if get_role(cid) is None: return first_screen(cid)
+    if get_role(cid) is None and cid != B.OWNER: return first_screen(cid)   # owner: real price list, no signup card
     B.ask(cid, prices_text(cid), [])
 def how_billing_text():
     L = ["💡 الحساب بيمشي إزاي؟", "",
@@ -1252,8 +1252,7 @@ def free_screen(cid, t):
     if is_balance_q(x): return show_balance(cid)
     if is_prices_q(x): return prices(cid)
     if is_menu_q(x): return B.menu(cid)
-    say(cid, "تحت أمرك 👌 دي الأقسام اللي عندي:")
-    return B.menu(cid)
+    return False   # nothing real matched: the caller answers in words, never with the bare section menu
 
 
 def handle_msg(msg, uid, text):
@@ -1435,6 +1434,7 @@ def price_line(cid, fn, spec):
     """Extra line for a confirmation screen: the price (EGP for students, points for logged-in merchants). '' when free/not applicable."""
     try:
         if not active_for(cid): return ""
+        if OWNER_FREE and cid == B.OWNER: return "\nحساب المالك: من غير خصم."
         svc = service_of(fn, spec)
         if not svc: return ""
         u = units_of(fn, spec); egp = C.student_price(svc, u)
