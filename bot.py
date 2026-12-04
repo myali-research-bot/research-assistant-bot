@@ -943,6 +943,8 @@ def _exec_item(cid, item):
         if W["dead"]: return
         _elog(); active.pop(cid, None)
         if paid and item["fn"] != "job": CU.finish(cid, paid, False)
+        if type(sys.exc_info()[1]).__name__ == "StoreError":   # not the user's file: say it is temporary instead of asking for a resend
+            send(cid, _err_text(sys.exc_info()[1])); _pump_queue(cid); return
         _e = _rs(cid, "error")
         send(cid, (_e + "\n" if _e else "") + "لو كان فيه ملف مرفوع، ابعته تاني من فضلك.")
         _pump_queue(cid)
@@ -2996,6 +2998,9 @@ _GEN_ERR = "حصل عطل غير متوقع وماقدرتش أكمل الطلب
 def _err_text(ex):
     """User-facing wording for an unexpected failure: name the cause when we know it, never a bare 'error'."""
     t = str(ex)
+    if type(ex).__name__ == "StoreError" or "read failed:" in t:   # a store read failed: say it is temporary, never a number we are not sure of
+        return ("في مشكلة مؤقتة في قراءة بياناتك دلوقتي، ومفيش حاجة اتخصمت من رصيدك. "
+                "جرّب تاني بعد لحظة، ولو اتكررت ابعت بلاغ من زر 🐞.")
     if "getFile failed" in t:
         return f"ماقدرتش أنزّل الملف من تيليجرام (ممكن يكون أكبر من {TG_MAX_MB} ميجا أو الاتصال ضعيف). ابعته تاني، أو ابعت ملف أصغر أو مقسّم لأجزاء."
     return _GEN_ERR

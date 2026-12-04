@@ -15,6 +15,10 @@ def cfg():
     except Exception: pass
     return c
 def norm(code): return re.sub(r"[^A-Z0-9_-]", "", (code or "").upper())[:20]
+def _used(code):
+    """Uses recorded for a code. A failed read raises (never a confident zero); an older store without `strict` still works."""
+    try: return len(S.listdir(f"codes_used/{code}", strict=True))
+    except TypeError: return len(S.listdir(f"codes_used/{code}"))
 def _codes():
     d = S.get("config/codes.json", None); return d if isinstance(d, dict) else {}
 
@@ -43,7 +47,8 @@ def list_codes():
     if not d: return "مفيش أكواد."
     out = []
     for k, v in d.items():
-        used = len(S.listdir(f"codes_used/{k}")) if S.ON else 0
+        try: used = _used(k) if S.ON else 0
+        except Exception: used = "?"   # a failed read must not print a confident zero
         out.append(f"• {k}: {v['value']} رصيد، استخدم {used}/{v['max']}" + ("" if v.get("active") else " (موقوف)") + (" (منتهي)" if v.get("exp") and v["exp"] < time.time() else ""))
     return "\n".join(out)
 
@@ -56,12 +61,18 @@ def redeem(acct, code):
     if not c or not c.get("active"): return False, "الكود ده مش صحيح أو مش شغال."   # same answer for wrong and disabled: no guessing hints
     if c.get("exp") and c["exp"] < time.time(): return False, "الكود ده انتهت صلاحيته."
     path = f"codes_used/{code}/{C._safe(acct)}.json"
-    r = S.create(path, {"acct": acct, "ts": int(time.time())})
-    if r == "exists": return False, "انت استخدمت الكود ده قبل كده."
-    if r is not True: return False, "معرفتش أسجّل الكود دلوقتي، جرّب تاني بعد شوية."
-    try:
-        if len(S.listdir(f"codes_used/{code}")) > c["max"]:
+    with LOCK:   # create and count are one step: two people redeeming at the same moment must not both pass the limit
+        r = S.create(path, {"acct": acct, "ts": int(time.time())})
+        if r == "exists": return False, "انت استخدمت الكود ده قبل كده."
+        if r is not True: return False, "معرفتش أسجّل الكود دلوقتي، جرّب تاني بعد شوية."
+        try: used = _used(code)
+        except Exception:
+            try: S.delete(path)
+            except Exception: pass
+            return False, "معرفتش أتأكد من عدد استخدامات الكود دلوقتي، جرّب تاني بعد شوية. مفيش حاجة اتخصمت."
+        if used > c["max"]:
             S.delete(path); return False, "الكود ده خلص عدد استخداماته."
+    try:
         C.append(acct, "topup", c["value"], key=f"code-{code}-{acct}", pack="G", exp=None, ref=code, egp=c["value"], note="gift code")
     except Exception:
         try: S.delete(path)
