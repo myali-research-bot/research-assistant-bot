@@ -28,7 +28,7 @@ OUT = []
 def tg(m, **k):
     if m in ("sendMessage", "editMessageText"):
         OUT.append((k.get("chat_id"), k.get("text") or "", k.get("reply_markup")))
-        if k.get("chat_id") in BLOCKED: return {"ok": False, "description": "Forbidden: bot was blocked by the user"}
+        if k.get("chat_id") in BLOCKED: return {"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked by the user"}
     return {"ok": True, "result": {"message_id": 1}}
 bot.tg = tg; bot.register_user = lambda m: None
 OWNER = bot.OWNER
@@ -87,13 +87,16 @@ ok(not [o for o in OUT if o[0] not in (OWNER,)], "nothing sent before the confir
 OUT.clear(); tap(OWNER, CD); wait()
 got = sorted(o[0] for o in OUT if o[0] != OWNER)
 ok(got == [101, 108], "only the two chosen chats got it", got)
-ok("وصلت: 1" in last(OWNER) and "متخطّى: 1" in last(OWNER), "the blocked chat is counted, not hidden", last(OWNER))
-lg = F.get("owner_messages.json")["sent"][-1]
-ok(lg["count"] == 2 and lg["sent"] == 1 and lg["failed"] == 1 and lg["failed_ids"] == [108], "logged with the count and the failed chat", lg)
+ok("وصلت: 1" in last(OWNER) and "حاظر البوت: 1" in last(OWNER), "the blocked chat is counted, not hidden", last(OWNER))
+def _lastjob():
+    ks = sorted(k for k in F.f if k.startswith("bcast/b-")); return json.loads(F.f[ks[-1]])
+lg = _lastjob()
+ok(len(lg["rec"]) == 2 and lg["rec"]["101"]["s"] == "sent" and lg["rec"]["108"]["s"] == "blocked" and lg["owner"] == OWNER, "logged per recipient with the owner and the blocked chat", lg)
 OUT.clear(); tap(OWNER, CD); wait()
 ok(not [o for o in OUT if o[0] not in (OWNER,)], "a second tap on the same confirm sends nothing")
 
-# 3. every user at once
+# 3. every user at once (the chat that blocked the bot in step 2 is now left out on purpose, so lift that for this step)
+F.f.pop("config/blocked_users.json", None)
 OUT.clear(); tap(OWNER, "omsg:all")
 nx = [b for b, d in rows(OWNER) if d == "omsg:next"]
 ok(nx and "8" in nx[0], "the all button ticks every user (the next button counts eight)", nx)
@@ -103,7 +106,7 @@ CD8 = confirm(OWNER); OUT.clear(); tap(OWNER, CD8); wait()
 got = sorted(o[0] for o in OUT if o[0] != OWNER)
 ok(got == [101, 102, 103, 104, 105, 106, 107, 108], "all eight were tried", got)
 ok("وصلت: 7" in last(OWNER), "seven delivered, one skipped", last(OWNER))
-ok(F.get("owner_messages.json")["sent"][-1]["count"] == 8, "the log counts eight")
+ok(len(_lastjob()["rec"]) == 8, "the log has eight recipients")
 ok(not bot._OMSEL.get(OWNER), "the ticks are cleared after a send")
 
 # 4. clear, and an empty selection never sends
@@ -116,6 +119,7 @@ OUT.clear(); say(OWNER, "من غير اختيار")
 ok(not [o for o in OUT if o[0] not in (OWNER,)], "no text goes anywhere without a selection")
 
 # 5. long text and the commands
+F.f.pop("config/blocked_users.json", None)
 OUT.clear(); tap(OWNER, "omsg:t:101"); OUT.clear(); tap(OWNER, "omsg:next"); OUT.clear(); say(OWNER, "x" * 3001)
 ok(not confirm(OWNER) and "طويلة" in last(OWNER), "a very long text is refused before any preview", last(OWNER))
 bot.state.pop(OWNER, None); bot._OMSEL.pop(OWNER, None)

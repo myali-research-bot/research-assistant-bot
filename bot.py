@@ -2329,6 +2329,8 @@ def _on_callback_run(cid, data, cq):
         if act == "clear": return owner_msg_clear(cid)
         if act == "next": return owner_msg_next(cid)
         if act == "s": return owner_msg_send(cid, arg)
+        if act == "resume": return owner_msg_resume(cid, arg)
+        if act == "drop": return owner_msg_drop(cid, arg)
         return owner_msg_menu(cid)
     if k == "hs": return hist_resend(cid, v)
     if k == "hv": return hist_versions(cid, v)
@@ -2938,17 +2940,6 @@ _OM = {}                      # token -> {"cid": target chat, "text": message, "
 _OM_LOCK = threading.Lock()
 _OM_TTL = 600                 # a prepared message is only good for 10 minutes, then he must write it again
 
-def _owner_msg_log(entry):
-    """Append one line to owner_messages.json (last 200 kept): what went out, to whom, and whether Telegram took it."""
-    try:
-        d = store.get("owner_messages.json") if store.ON else None
-        rows = d.get("sent") if isinstance(d, dict) else None
-        rows = rows if isinstance(rows, list) else []
-        rows.append(entry)
-        store.put("owner_messages.json", {"sent": rows[-200:]})
-    except Exception:
-        _elog()
-
 _OMSEL = {}          # owner chat -> {"sel": set of chats, "page": int}: what he ticked in the picker
 _PICK_PER = 6        # users per picker page
 
@@ -2980,6 +2971,9 @@ def _pick_state(cid):
 def owner_msg_menu(cid, page=None):
     """Owner only: pick who gets the message. Names only, nothing typed, nothing sent from here."""
     if cid != OWNER: return menu(cid)
+    if not _OB_BUSY[0]:
+        _act = _jactive()
+        if _act and _act != "unreadable" and ob_recover(True) in ("interrupted",): return
     st = _pick_state(cid)
     if page is not None: st["page"] = int(page)
     rows = _ob_targets()
@@ -3046,11 +3040,13 @@ def owner_analytics(cid):
         top = sorted(feats.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
         L.append("🏆 أكثر الخدمات: " + " · ".join(_feat_name(k) + " " + _ar(n) for k, n in top))
     try:
-        egp = jobs = 0
+        jobs = 0
         for _a in CU._all_accounts():
             _x = CU._cust_stats(_a["key"]) or {}
-            egp += _x.get("egp", 0) or 0; jobs += _x.get("jobs", 0) or 0
-        L.append("💵 الإيرادات: " + _ar(int(egp)) + " جنيه")
+            jobs += _x.get("jobs", 0) or 0
+        _rv = CU.revenue()
+        L.append("💵 الإيرادات (دفعات مؤكدة بس، بعد خصم المرتجع، من غير الهدايا):")
+        L.append("   النهارده " + _ar(int(_rv["today"]["net"])) + " · آخر ٣٠ يوم " + _ar(int(_rv["d30"]["net"])) + " · الكل " + _ar(int(_rv["all"]["net"])) + " جنيه")
         L.append("💼 شغل منفذ: " + _ar(int(jobs)))
     except Exception:
         _elog(); L.append("💵 الإيرادات: مش قادر أقراها دلوقتي")
@@ -3069,21 +3065,67 @@ def owner_analytics(cid):
 
 
 _OB_BUSY = [False]
+_OB_LOCK = threading.Lock()
 _OB_PACE = float(os.environ.get("OB_PACE", "0.06"))   # ~16 messages a second, under Telegram's 30/s limit
+_OB_TEXT_DAYS = 7                  # the message text is kept only while a broadcast is unfinished; after 7 days it is dropped for good
+_OB_BLOCK_DAYS = 30                # a chat that blocked the bot is left out of the list for 30 days, then tried again once
+_OB_MAX_ID = 10 ** 13              # Telegram user ids are positive and far below this
+_OB_SAVE_FAILS = 3                 # this many saves in a row failing pauses the broadcast: nothing is ever sent without its "sending" mark saved first
+_OB_WHY = {"owner": "حسابك أنت", "group_id": "معرّف جروب", "invalid_id": "معرّف غير صالح", "banned": "موقوف", "blocked": "حاظر البوت",
+           "no_record": "مفيش له سجل", "expired": "المدة خلصت"}
+_OB_ST = {"sent": "وصلت", "blocked": "حاظر البوت", "invalid": "غير صالح", "failed": "فشل", "unknown": "غير مؤكد", "skipped": "متخطّى", "cancelled": "اتلغت"}
+
+
+def _sget(path):
+    """(ok, value): ok False means the read failed, which is never the same as 'no file'."""
+    if hasattr(store, "get_checked"): return store.get_checked(path)
+    return True, store.get(path)
+
+
+def _ob_ctx():
+    """What the skip rules need, read once per broadcast: users, banned chats, chats that recently blocked the bot."""
+    d = store.get("users.json") if store.ON else None
+    users = d if isinstance(d, dict) else {}
+    try: banned = set(str(k) for k in _ban_load()["ids"])
+    except Exception: banned = set()
+    ok, b = _sget("config/blocked_users.json") if store.ON else (True, None)
+    blocked = b if (ok and isinstance(b, dict)) else {}
+    return {"users": users, "banned": banned, "blocked": blocked}
+
+
+def _ob_reason(c, ctx):
+    """Why this chat must not get a broadcast, or '' when it is fine. Group ids are negative; user ids are positive."""
+    try: c = int(c)
+    except Exception: return "invalid_id"
+    if c == OWNER: return "owner"
+    if c < 0: return "group_id"
+    if c == 0 or c > _OB_MAX_ID: return "invalid_id"
+    if not isinstance(ctx["users"].get(str(c)), dict): return "no_record"
+    if str(c) in ctx["banned"]: return "banned"
+    bl = ctx["blocked"].get(str(c))
+    if isinstance(bl, dict) and time.time() - float(bl.get("ts") or 0) < _OB_BLOCK_DAYS * 86400: return "blocked"
+    return ""
 
 
 def _ob_targets():
-    """Every known customer except the owner and banned chats: the set the picker offers."""
-    d = store.get("users.json") if store.ON else None
-    d = d if isinstance(d, dict) else {}
-    try: banned = set(_ban_load()["ids"])
-    except Exception: banned = set()
-    out = []
-    for k in d:
+    """Every known customer the owner may write to: no owner, group ids, invalid ids, banned or recently blocked chats."""
+    ctx = _ob_ctx(); out = []
+    for k in ctx["users"]:
         try: c = int(k)
         except Exception: continue
-        if c != OWNER and str(c) not in banned: out.append(c)
+        if not _ob_reason(c, ctx): out.append(c)
     return sorted(out)
+
+
+def _ob_mark_blocked(c, why):
+    """Remember a chat that refused the bot so the next broadcast leaves it out. Never overwrites on a failed read."""
+    try:
+        ok, b = _sget("config/blocked_users.json")
+        if not ok: return
+        b = b if isinstance(b, dict) else {}
+        b[str(c)] = {"ts": int(time.time()), "why": why}
+        store.put("config/blocked_users.json", b)
+    except Exception: _elog()
 
 
 def owner_msg_preview(cid, words):
@@ -3092,8 +3134,12 @@ def owner_msg_preview(cid, words):
     words = (words or "").strip()
     if not words: return send(cid, "اكتب نص الرسالة الأول.")
     if len(words) > 3000: return send(cid, "الرسالة طويلة (أكتر من 3000 حرف). قصّرها شوية.")
-    targets = sorted(_pick_state(cid)["sel"])
-    if not targets: return send(cid, "مفيش حد مختار. ابدأ من زر «✉️ رسالة».")
+    sel = sorted(_pick_state(cid)["sel"])
+    if not sel: return send(cid, "مفيش حد مختار. ابدأ من زر «✉️ رسالة».")
+    ctx = _ob_ctx()
+    targets = [c for c in sel if not _ob_reason(c, ctx)]
+    skipped = len(sel) - len(targets)
+    if not targets: return send(cid, "كل اللي اخترتهم مش ممكن يستقبلوا رسالة (موقوفين أو حاظرين البوت أو معرّف غير صالح). اختار غيرهم.")
     tok = hmac.new(TOKEN.encode(), ("%s|%s|%s" % (len(targets), words, time.time())).encode(), "sha256").hexdigest()[:16]
     with _OM_LOCK:
         _OM[tok] = {"cids": targets, "text": words, "ts": time.time()}
@@ -3101,46 +3147,254 @@ def owner_msg_preview(cid, words):
     L = ["📨 الرسالة هتتبعت لـ %d:" % len(targets)]
     L += ["• " + _user_short(c) for c in targets[:5]]
     if len(targets) > 5: L.append("و%d غيرهم" % (len(targets) - 5))
+    if skipped: L.append("(%d اتشالوا من الاختيار: موقوفين أو حاظرين البوت أو غير صالحين)" % skipped)
     L += ["", "النص:", words, "", "لو تمام اضغط «ابعت»."]
     return ask(cid, "\n".join(L), [[("✅ ابعت", "omsg:s:" + tok)], [("❌ إلغاء", "m:menu")]], push=False)
 
 
-def _ob_run(cid, d):
-    """Send the confirmed text to the chosen chats only, paced, skipping and counting whatever Telegram refuses."""
-    sent = failed = 0; fails = []
-    for c in d["cids"]:
-        good = False
-        for attempt in (0, 1):
-            try: r = tg("sendMessage", chat_id=c, text=d["text"])
-            except Exception: r = {}
-            good = bool(isinstance(r, dict) and r.get("ok"))
-            if good: break
-            ra = ((r or {}).get("parameters") or {}).get("retry_after") if isinstance(r, dict) else None
-            if attempt == 0 and ra:
-                time.sleep(min(float(ra), 30)); continue
-            break
-        if good: sent += 1
-        else: failed += 1; fails.append(c)
-        time.sleep(_OB_PACE)
-    _owner_msg_log({"ts": int(time.time()), "to": d["cids"][:200], "count": len(d["cids"]), "text": d["text"][:500],
-                    "sent": sent, "failed": failed, "failed_ids": fails[:200]})
+# ---- the broadcast record: one file per broadcast (bcast/<id>.json), written whole and atomically by the store.
+# Every recipient has its own state. "sending" is saved BEFORE the Telegram call; "sent" only after Telegram said ok.
+# After a crash a "sending" recipient is "unknown" (Telegram may or may not have delivered) and is never sent again by the bot.
+_JW_LOCK = threading.Lock()
+
+
+def _jw(job, backup=False):
+    """Save the broadcast record; True only when the store confirmed the write. Backup copy goes to bcast_bak/."""
+    with _JW_LOCK:
+        try: ok = store.put("bcast/%s.json" % job["id"], job) is True
+        except Exception: _elog(); ok = False
+        if backup:
+            try: store.put("bcast_bak/%s.json" % job["id"], job)
+            except Exception: _elog()
+        return ok
+
+
+def _jactive(set_id=None, clear=False):
+    """The one pointer to the unfinished broadcast (bcast/active.json). Returns the id, or None. A failed read returns 'unreadable'."""
+    if set_id or clear:
+        try: return store.put("bcast/active.json", {"id": set_id if set_id else None, "ts": int(time.time())}) is True
+        except Exception: _elog(); return False
+    ok, d = _sget("bcast/active.json")
+    if not ok: return "unreadable"
+    return (d or {}).get("id") if isinstance(d, dict) else None
+
+
+def _jload(jid):
+    ok, d = _sget("bcast/%s.json" % jid)
+    return d if (ok and isinstance(d, dict) and d.get("id") == jid) else None
+
+
+def _ob_counts(job):
+    n = {}
+    for r in job["rec"].values(): n[r["s"]] = n.get(r["s"], 0) + 1
+    return n
+
+
+def _ob_summary(job):
+    n = _ob_counts(job)
+    L = ["✅ خلص الإرسال." if job.get("state") == "done" else "⏸ الإرسال وقف."]
+    L.append("وصلت: %d" % n.get("sent", 0))
+    for k in ("blocked", "invalid", "failed", "unknown", "skipped", "cancelled", "pending", "sending"):
+        if n.get(k): L.append("%s: %d" % (_OB_ST.get(k, "لسه"), n[k]))
+    if n.get("unknown"): L.append("«غير مؤكد» معناها مش عارف وصلت ولا لأ. البوت مش هيبعتها تاني لوحده.")
+    return "\n".join(L)
+
+
+def _ob_classify(r):
+    """(status, why) from what Telegram answered. Only a clear ok counts as sent; an answer with no error code is unknown."""
+    if not isinstance(r, dict) or not r: return "unknown", "no_answer"
+    if r.get("ok") is True: return "sent", ""
+    code = r.get("error_code"); desc = str(r.get("description") or "")[:80]
+    low = desc.lower()
+    if not isinstance(code, int): return "unknown", "no_error_code"
+    if code == 403: return "blocked", desc or "forbidden"
+    if code == 400 and ("chat not found" in low or "user not found" in low or "peer_id_invalid" in low or "chat_id is empty" in low): return "invalid", desc
+    if code >= 500: return "unknown", desc or "server_error"
+    return "failed", desc or ("error %s" % code)
+
+
+def _ob_finish(job, cid, note=None):
+    """Close the record: text dropped for good (hash and length stay), pointer cleared, backup written, owner told."""
+    if job["state"] == "done":
+        job["text"] = None; job["text_dropped_ts"] = int(time.time())
+    job["end"] = int(time.time())
+    saved = _jw(job, backup=True)
+    if job["state"] == "done": _jactive(clear=True)
     _OMSEL.pop(cid, None)
-    _OB_BUSY[0] = False
-    send(cid, "✅ خلص الإرسال.\nوصلت: %d\nمتخطّى: %d" % (sent, failed))
+    try:
+        txt = _ob_summary(job) + ("" if saved else "\n⚠️ السجل ماتحفظش بالكامل.")
+        if job["state"] == "interrupted":
+            left = sum(1 for r in job["rec"].values() if r["s"] == "pending")
+            ask(cid, txt + "\nلسه ما اتبعتلهمش: %d" % left, [[("▶️ كمّل الباقي (%d)" % left, "omsg:resume:" + job["id"])], [("🗑 الغي الباقي", "omsg:drop:" + job["id"])]], push=False)
+        else: send(cid, txt)
+    except Exception: _elog()
+
+
+def _ob_run(cid, job):
+    """Send to every 'pending' recipient, paced. One bad recipient or error never stops the rest; a state that cannot be saved is never sent."""
+    fails_in_row = 0; since_bak = 0
+    try:
+        ctx = _ob_ctx()
+        for c in list(job["order"]):
+            r = job["rec"].get(str(c))
+            if not r or r["s"] != "pending": continue
+            try:
+                why = _ob_reason(c, ctx)
+                if why: r.update(s="skipped", why=why, ts=int(time.time())); continue
+                r.update(s="sending", ts=int(time.time()))
+                if not _jw(job):                     # the mark could not be saved: do NOT send, leave it pending for a resume
+                    r.update(s="pending"); fails_in_row += 1
+                    if fails_in_row >= _OB_SAVE_FAILS: job["state"] = "interrupted"; job["why"] = "store_unavailable"; break
+                    continue
+                fails_in_row = 0
+                st = why = ""
+                for attempt in (0, 1):
+                    try: res = tg("sendMessage", chat_id=c, text=job["text"])
+                    except Exception: res = {}
+                    st, why = _ob_classify(res)
+                    ra = (res.get("parameters") or {}).get("retry_after") if isinstance(res, dict) else None
+                    if attempt == 0 and isinstance(res, dict) and res.get("error_code") == 429 and ra:
+                        time.sleep(min(float(ra), 30)); continue
+                    if isinstance(res, dict) and res.get("error_code") == 429: st, why = "failed", "rate_limited"
+                    break
+                r.update(s=st, ts=int(time.time()))
+                if why: r["why"] = why
+                else: r.pop("why", None)
+                if st == "blocked": _ob_mark_blocked(c, why)
+                since_bak += 1
+                _jw(job, backup=(since_bak % 20 == 0))
+            except Exception:
+                _elog()
+                if r.get("s") == "sending": r.update(s="unknown", why="internal_error")
+                try: _jw(job)
+                except Exception: pass
+            time.sleep(_OB_PACE)
+        if job.get("state") == "running":
+            job["state"] = "interrupted" if any(r["s"] == "pending" for r in job["rec"].values()) else "done"
+            if job["state"] == "interrupted": job["why"] = "store_unavailable"
+    except Exception:
+        _elog()
+    finally:
+        try: _ob_finish(job, cid)
+        finally:
+            with _OB_LOCK: _OB_BUSY[0] = False
+
+
+def _ob_acquire():
+    """Atomic test-and-set: only one broadcast runs at a time."""
+    with _OB_LOCK:
+        if _OB_BUSY[0]: return False
+        _OB_BUSY[0] = True
+        return True
+
+
+def _ob_release():
+    with _OB_LOCK: _OB_BUSY[0] = False
 
 
 def owner_msg_send(cid, tok):
-    """Owner only: send the confirmed message to the chosen chats. The token is one-time and expires, so a second tap cannot send twice."""
+    """Owner only: start the confirmed broadcast. The token is one-time and expires; the record is saved before anything is sent."""
+    if cid != OWNER: return menu(cid)
+    if not _ob_acquire(): return send(cid, "فيه إرسال شغال دلوقتي. استنى يخلص.")
+    started = False
+    try:
+        act = _jactive()
+        if act == "unreadable": return send(cid, "مقدرتش أقرا حالة الإرسال المحفوظة. مبعتش حاجة. جرّب كمان شوية.")
+        if act: return send(cid, "فيه إرسال متوقف لسه ما خلصش. كمّله أو الغيه الأول من زر «✉️ رسالة».")
+        with _OM_LOCK:
+            d = _OM.pop(tok or "", None)
+        if not d: return send(cid, "الرسالة دي اتلغت أو انتهت مدتها. اكتبها من جديد.")
+        if time.time() - d.get("ts", 0) > _OM_TTL: return send(cid, "الرسالة دي انتهت مدتها. اكتبها من جديد.")
+        ctx = _ob_ctx(); _t = time.time(); jid = "b-%s%03d-%s" % (time.strftime("%Y%m%d%H%M%S", time.gmtime(_t + 7200)), int((_t % 1) * 1000), secrets_hex(3))
+        rec = {}
+        for c in d["cids"]:
+            w = _ob_reason(c, ctx)
+            rec[str(c)] = {"s": "skipped", "why": w, "ts": int(time.time())} if w else {"s": "pending"}
+        job = {"id": jid, "owner": OWNER, "started_by": cid, "ts": int(time.time()), "state": "running",
+               "text": d["text"], "text_sha256": hashlib.sha256(d["text"].encode()).hexdigest(), "text_len": len(d["text"]),
+               "order": [int(c) for c in d["cids"]], "rec": rec}
+        if not _jw(job, backup=True) or not _jactive(set_id=jid):
+            return send(cid, "مقدرتش أحفظ سجل الإرسال، فمبعتش حاجة لحد. جرّب تاني بعد شوية.")
+        send(cid, "⏳ بدأت الإرسال لـ %d مستخدم. هقولك لما يخلص." % sum(1 for r in rec.values() if r["s"] == "pending"))
+        started = True
+        threading.Thread(target=_ob_run, args=(cid, job), daemon=True).start()
+    finally:
+        if not started: _ob_release()
+
+
+def secrets_hex(n):
+    import secrets
+    return secrets.token_hex(n)
+
+
+def ob_recover(notify=True):
+    """At start: a broadcast that was running is 'interrupted'. Anyone marked 'sending' becomes 'unknown' and is never sent again.
+    Nothing is sent here: the owner is asked whether to continue with the ones that were never tried."""
+    try:
+        act = _jactive()
+        if act in (None, "unreadable"): return act
+        job = _jload(act)
+        if not job: return "missing"
+        if job.get("state") == "done": _jactive(clear=True); return "done"
+        n_sending = 0
+        for r in job["rec"].values():
+            if r["s"] == "sending": r.update(s="unknown", why="restart_mid_send"); n_sending += 1
+        job["state"] = "interrupted"
+        if time.time() - float(job.get("ts") or 0) > _OB_TEXT_DAYS * 86400:
+            for r in job["rec"].values():
+                if r["s"] == "pending": r.update(s="cancelled", why="expired")
+            job["state"] = "done"; job["text"] = None; job["text_dropped_ts"] = int(time.time())
+            _jw(job, backup=True); _jactive(clear=True); return "expired"
+        _jw(job, backup=True)
+        n = _ob_counts(job); left = n.get("pending", 0)
+        if notify:
+            L = ["⚠️ البوت اتقفل وقت إرسال رسالة.", "وصلت: %d" % n.get("sent", 0)]
+            if n.get("unknown"): L.append("غير مؤكد: %d (مش عارف وصلت ولا لأ، مش هتتبعت تاني لوحدها)" % n["unknown"])
+            if left: L.append("لسه ما اتبعتلهمش: %d" % left)
+            kb = [[("▶️ كمّل الباقي (%d)" % left, "omsg:resume:" + job["id"])], [("🗑 الغي الباقي", "omsg:drop:" + job["id"])]] if left else [[("🗑 قفل السجل", "omsg:drop:" + job["id"])]]
+            ask(OWNER, "\n".join(L), kb, push=False)
+        return "interrupted"
+    except Exception:
+        _elog(); return "error"
+
+
+def owner_msg_resume(cid, jid):
+    """Owner only: send to the recipients who were never tried. 'unknown' and 'sent' ones are not touched."""
+    if cid != OWNER: return menu(cid)
+    if not _ob_acquire(): return send(cid, "فيه إرسال شغال دلوقتي. استنى يخلص.")
+    started = False
+    try:
+        if _jactive() != jid: return send(cid, "الإرسال ده خلص أو اتلغى.")
+        job = _jload(jid)
+        if not job or job.get("state") != "interrupted": return send(cid, "الإرسال ده مش متوقف.")
+        if not job.get("text"): return send(cid, "نص الرسالة مبقاش محفوظ. اكتبها من جديد.")
+        left = sum(1 for r in job["rec"].values() if r["s"] == "pending")
+        if not left: return _ob_close_dropped(cid, job)
+        job["state"] = "running"; job.pop("why", None)
+        if not _jw(job): return send(cid, "مقدرتش أحفظ الحالة، فمبعتش حاجة. جرّب تاني.")
+        send(cid, "⏳ كملت الإرسال لـ %d لسه ما اتبعتلهمش." % left)
+        started = True
+        threading.Thread(target=_ob_run, args=(cid, job), daemon=True).start()
+    finally:
+        if not started: _ob_release()
+
+
+def _ob_close_dropped(cid, job):
+    for r in job["rec"].values():
+        if r["s"] == "pending": r.update(s="cancelled", why="owner_dropped")
+    job["state"] = "done"; job["text"] = None; job["text_dropped_ts"] = int(time.time()); job["end"] = int(time.time())
+    _jw(job, backup=True); _jactive(clear=True)
+    return send(cid, _ob_summary(job))
+
+
+def owner_msg_drop(cid, jid):
+    """Owner only: cancel what was never sent and close the record (text removed)."""
     if cid != OWNER: return menu(cid)
     if _OB_BUSY[0]: return send(cid, "فيه إرسال شغال دلوقتي. استنى يخلص.")
-    with _OM_LOCK:
-        d = _OM.pop(tok or "", None)
-    if not d: return send(cid, "الرسالة دي اتلغت أو انتهت مدتها. اكتبها من جديد.")
-    if time.time() - d.get("ts", 0) > _OM_TTL: return send(cid, "الرسالة دي انتهت مدتها. اكتبها من جديد.")
-    _OB_BUSY[0] = True
-    send(cid, "⏳ بدأت الإرسال لـ %d مستخدم. هقولك لما يخلص." % len(d["cids"]))
-    threading.Thread(target=_ob_run, args=(cid, d), daemon=True).start()
-
+    if _jactive() != jid: return send(cid, "الإرسال ده خلص أو اتلغى.")
+    job = _jload(jid)
+    if not job: return send(cid, "مقدرتش أقرا السجل. مغيّرتش حاجة.")
+    return _ob_close_dropped(cid, job)
 
 def owner_ban(cid, text):
     cmd, _, arg = text.partition(" ")
@@ -3987,6 +4241,8 @@ def main():
             if store.ON: store.put("boot.txt", str(time.time()))
     except Exception: pass
     _states_preload()
+    try: ob_recover(True)   # a broadcast cut off by a restart: nothing is sent, the owner is asked
+    except Exception: _elog()
     _menu_load(); threading.Thread(target=_menu_flusher, daemon=True).start()
     threading.Thread(target=resume_jobs, daemon=True).start()
     threading.Thread(target=watchdog.loop, args=(send, CU.C, _wd_release_chat), daemon=True).start()

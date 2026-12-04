@@ -1132,6 +1132,54 @@ def _cust_stats(key):
             "jobs": sum(1 for e in ents if e.get("type") == "settle")}
 
 
+def _cairo_day_start(now):
+    """Unix time of 00:00 today in Cairo."""
+    try:
+        from zoneinfo import ZoneInfo
+        import datetime as _d
+        t = _d.datetime.fromtimestamp(now, ZoneInfo("Africa/Cairo")).replace(hour=0, minute=0, second=0, microsecond=0)
+        return t.timestamp()
+    except Exception:
+        return ((now + 7200) // 86400) * 86400 - 7200
+
+
+def revenue(now=None):
+    """Money actually received, from the ledger only: every 'topup' that carries real EGP (a top-up is written only after the owner
+    approved the payment) minus the EGP given back on 'refund' entries. Gift codes and invite bonuses (pack G / code- / inv- keys)
+    are free points, not money, so they are never counted. Each ledger entry is counted once (by account and entry id, and a
+    payment reference never twice). Periods: today (Cairo), last 30 days, all time. A refund counts in the period it happened."""
+    now = now or time.time(); t0 = _cairo_day_start(now); t30 = now - 30 * 86400
+    out = {k: {"gross": 0, "refunds": 0, "n": 0} for k in ("today", "d30", "all")}
+    seen = set(); seen_ref = set()
+    for a in _all_accounts():
+        for e in C.entries(a["key"]):
+            eid = (a["key"], e.get("id"))
+            if eid in seen: continue
+            seen.add(eid)
+            ts = e.get("ts") or 0; typ = e.get("type")
+            if typ == "topup":
+                eg = e.get("egp")
+                if not isinstance(eg, (int, float)) or isinstance(eg, bool) or eg <= 0: continue
+                k = str(e.get("id") or "")
+                if e.get("pack") == "G" or k.startswith(("e-code-", "e-inv-")): continue
+                ref = e.get("ref")
+                if ref:
+                    if (a["key"], str(ref)) in seen_ref: continue
+                    seen_ref.add((a["key"], str(ref)))
+                sign = 1; amt = eg; fld = "gross"
+            elif typ == "refund":
+                eg = e.get("egp_back")
+                if not isinstance(eg, (int, float)) or isinstance(eg, bool) or eg <= 0: continue
+                amt = eg; fld = "refunds"
+            else: continue
+            for name, lo in (("today", t0), ("d30", t30), ("all", 0)):
+                if ts >= lo:
+                    out[name][fld] += amt
+                    if fld == "gross": out[name]["n"] += 1
+    for v in out.values(): v["net"] = v["gross"] - v["refunds"]
+    return out
+
+
 CUST_PAGE = 5
 def owner_customers(cid, page=0):
     """Owner-only customers list (merchants and students): role, name/handle, registration date, top-ups, jobs done, balance, consumed.

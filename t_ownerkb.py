@@ -19,6 +19,7 @@ F.put("users.json", {"100000001": {"name": "Owner"}, "101": {"name": "Sara Ali",
 F.put("config/banned.json", {"ids": {}}); bot._BAN[0] = None
 CU._all_accounts = lambda: [{"key": "s101", "no": None, "role": "s", "name": "Sara Ali", "tg": 101, "username": "sara", "status": "active", "reg": None}]
 CU._cust_stats = lambda key: {"topups": 2, "egp": 150, "jobs": 4}
+CU.revenue = lambda now=None: {k: {"net": 150, "gross": 150, "refunds": 0, "n": 2} for k in ("today", "d30", "all")}
 llm.ask = lambda *a, **k: ""
 OUT = []
 def tg(m, **k):
@@ -78,7 +79,7 @@ for cb in ("omsg:all", "omsg:next", "omsg:clear", "omsg:t:101", "omsg:p:1"):
 OUT.clear(); r = bot.kb_press(OWNER, OM[1])
 a = last(OWNER)
 ok(r is True and "📊 التحليل" in a, "analytics button opens the screen", a)
-ok("المستخدمين: ٣" in a and "الإيرادات: ١٥٠" in a and "شغل منفذ: ٤" in a, "analytics shows users, revenue and jobs", a)
+ok("المستخدمين: ٣" in a and "الكل ١٥٠" in a and "شغل منفذ: ٤" in a, "analytics shows users, revenue and jobs", a.replace("\n", " | "))
 ok("الراوتر" in a, "analytics shows router counts", a)
 ok("Sara" not in a and "@sara" not in a, "analytics carries no names", a)
 OUT.clear(); r = bot.kb_press(OWNER, OM[2])
