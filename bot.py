@@ -465,7 +465,7 @@ SECTIONS = [
     (1, "📄 أبحاث ورسائل", [(TYPES["research"], "t:research"), (TYPES["master"], "t:master"), (TYPES["phd"], "t:phd")]),
     (2, "🌐 اللغة والنصوص", [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite"), ("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")]),
     (3, "📁 الملفات والمراجع", [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format"), ("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")]),
-    (4, "🎓 العروض والدراسة", [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz"), ("📄 عمل سيرة ذاتية", "o:cv")]),
+    (4, "🎓 العروض والدراسة", [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz"), ("❓ أسئلة المناقشة", "o:defq"), ("🎤 عرض المناقشة", "o:defdeck"), ("📄 عمل سيرة ذاتية", "o:cv")]),
     (5, "🛠 أدوات", [(OTHER["transcribe"][0], "o:transcribe"), ("🗂 سجل أعمالي", "o:history")]),
     (6, "👤 حسابي والمساعدة", [("💳 حسابي والدفع", "cm:home"), ("💲 الأسعار", "cm:prices"), ("ℹ️ مساعدة", "m:help"), ("🐞 الإبلاغ عن مشكلة", "m:report"), ("📊 إحصائيات البوت", "m:stats")]),
 ]
@@ -1654,6 +1654,22 @@ def do_quiz(cid, msg, text):
     if not t or len(t) < 200: return send(cid, "النص قصير جداً لإنشاء أسئلة، ابعت نص أطول من 200 حرف.")
     wd = tempfile.mkdtemp()
     run_feature(cid, "أسئلة استذكار", lambda prog: modC_pptx_quiz.make_quiz(_doc_dict("أسئلة استذكار", t), 10, ["mcq", "tf"], wd, prog), "quiz", subject=_subject_of(t or "", path or ""))
+def do_defq(cid, msg, text):
+    import defence
+    t, path = _text_source(msg, text)
+    if not t and path: t = _extract_text(path)
+    if not t or len(t) < 400: return send(cid, "النص قصير جداً لأسئلة مناقشة، ابعت نص الرسالة أو البحث كامل أو ملفه.")
+    title = _deck_title(t)
+    wd = tempfile.mkdtemp()
+    run_feature(cid, "أسئلة المناقشة", lambda prog: defence.questions(_doc_dict(title, t), wd, prog), "defq", subject=title)
+def do_defdeck(cid, msg, text):
+    import defence
+    t, path = _text_source(msg, text)
+    if not t and path: t = _extract_text(path)
+    if not t or len(t) < 400: return send(cid, "النص قصير جداً لعرض المناقشة، ابعت نص الرسالة أو البحث كامل أو ملفه.")
+    title = _deck_title(t)
+    wd = tempfile.mkdtemp()
+    run_feature(cid, "عرض المناقشة", lambda prog: defence.deck(_doc_dict(title, t), wd, prog), "defdeck", subject=title)
 def do_cite(cid, msg, text, style):
     import modD_cite_history_grammar as modD
     t, path = _text_source(msg, text)
@@ -2415,6 +2431,12 @@ def _on_callback_run(cid, data, cq):
         if v == "quiz":
             state[cid] = {"await": "other:quiz", "job": {}}
             return send(cid, "❓ أسئلة استذكار: ابعتلي النص أو الملف اللي عايز أسئلة عليه (اختيار من متعدد + صح وخطأ مع الإجابات).")
+        if v == "defq":
+            state[cid] = {"await": "other:defq", "job": {}}
+            return send(cid, "❓ أسئلة المناقشة: ابعتلي نص الرسالة أو البحث (أو ملفه)، وهطلعلك أسئلة يتوقعها الممتحنون مع نقاط إجابة كل سؤال من شغلك.")
+        if v == "defdeck":
+            state[cid] = {"await": "other:defdeck", "job": {}}
+            return send(cid, "🎤 عرض المناقشة: ابعتلي نص الشغل (أو ملفه)، وهطلعلك عرض PowerPoint: شريحة لكل سؤال متوقع مع نقاط إجابته.")
         if v == "grammar":
             state[cid] = {"await": "other:grammar", "job": {}}
             return send(cid, "✅ تدقيق لغوي: ابعتلي النص أو ملف Word/PDF، وهصحح الأخطاء الإملائية والنحوية وأرجعلك النسخة المصححة.")
@@ -2843,6 +2865,10 @@ def handle(msg):
             state.pop(cid, None); return start_or_queue(cid, "pptx", {"msg": msg, "text": text}, "📊 عرض تقديمي")
         if aw == "other:quiz":
             state.pop(cid, None); return start_or_queue(cid, "quiz", {"msg": msg, "text": text}, "❓ أسئلة استذكار")
+        if aw == "other:defq":
+            state.pop(cid, None); return start_or_queue(cid, "defq", {"msg": msg, "text": text}, "❓ أسئلة المناقشة")
+        if aw == "other:defdeck":
+            state.pop(cid, None); return start_or_queue(cid, "defdeck", {"msg": msg, "text": text}, "🎤 عرض المناقشة")
         if aw and aw.startswith("other:cite:"):
             state.pop(cid, None); return start_or_queue(cid, "cite", {"msg": msg, "text": text, "style": aw.rsplit(":", 1)[1]}, "📚 توثيق المراجع")
         if aw == "other:grammar":
@@ -3329,6 +3355,8 @@ BUILDERS = {
     "summarize": lambda cid, spec: do_summarize(cid, spec["msg"], spec.get("text") or "", spec.get("length", "medium")),
     "pptx": lambda cid, spec: do_pptx(cid, spec["msg"], spec.get("text") or ""),
     "quiz": lambda cid, spec: do_quiz(cid, spec["msg"], spec.get("text") or ""),
+    "defq": lambda cid, spec: do_defq(cid, spec["msg"], spec.get("text") or ""),
+    "defdeck": lambda cid, spec: do_defdeck(cid, spec["msg"], spec.get("text") or ""),
     "cite": lambda cid, spec: do_cite(cid, spec["msg"], spec.get("text") or "", spec.get("style", "apa")),
     "grammar": lambda cid, spec: do_grammar(cid, spec["msg"], spec.get("text") or ""),
     "cv_build": _b_cv_build,
