@@ -3493,14 +3493,44 @@ def _where(cid):
     return "القائمة الرئيسية"
 
 
+_GO_ANY = {"رتب", "ارتب", "رتبهم", "رتبلي", "يلا", "بينا", "كمل", "كمّل", "كملي", "ماشي", "تمام", "اه", "أه", "ايوه", "أيوه", "ايوة", "ابدأ", "ابدا", "ابدء", "ok", "okay", "go", "yes"}
+_GO_CORE = {"رتب", "ارتب", "رتبهم", "رتبلي", "يلا", "بينا", "كمل", "كمّل", "كملي", "ماشي", "ابدأ", "ابدا", "ابدء"}
+def _is_goahead(text, strict=False):
+    """A short go-ahead ("رتب يلا", "كمل", "ماشي") said while a batch is open. strict: only the clear action words, for when a typed answer is also expected."""
+    try:
+        words = re.sub(r"[^\w\s]", " ", (text or "").replace("ـ", "").lower()).split()
+        return 0 < len(words) <= 4 and all(w in (_GO_CORE if strict else _GO_ANY) for w in words) and any(w in _GO_CORE or not strict for w in words)
+    except Exception: return False
+def _batch_log(what, **kw):
+    """One counts-only line in the run log (never a chat id, a topic or a message text)."""
+    try: print("[batch] " + what + "".join(" %s=%s" % (k, v) for k, v in kw.items()), flush=True)
+    except Exception: pass
+def _batch_open(cid): return bool(((state.get(cid) or {}).get("batch") or {}).get("jobs"))
+def _batch_restore(cid):
+    """The batch is gone from memory but was saved: bring it back, so a go-ahead continues it instead of dropping to the menu."""
+    try:
+        if _batch_open(cid): return True
+        d = _state_load(cid)
+        if isinstance(d, dict) and ((d.get("batch") or {}).get("jobs")):
+            state[cid] = {k: d[k] for k in _STATE_KEYS if k in d}
+            _batch_log("restored from the saved state", jobs=len(d["batch"]["jobs"]))
+            return True
+    except Exception: _elog()
+    return False
 def _batch_drive(cid, announce=None):
     """Drive the open batch to its next question, or to the one-button review.
     A batch that was already parsed must NEVER fall through to the section menu: on any failure the batch stays
     in state and he gets one honest line with a resume button instead."""
     import multijob
+    _before = CURRENT.get(cid)
     try:
         if announce: multijob.announce(cid, announce)
-        return multijob.next_step(cid)
+        _r = multijob.next_step(cid)
+        if CURRENT.get(cid) is _before and _batch_open(cid):   # nothing was asked: never leave him with an announcement and silence
+            _batch_log("next_step showed nothing; sent the resume line")
+            _state_save(cid)
+            ask(cid, "الطلبات محفوظة عندي. اضغط «كمّل» وأسألك على الناقص في كل بحث.", [[("▶️ كمّل", "mj:go")], [("❌ إلغاء", "m:menu")]])
+        return _r
     except Exception:
         _elog()
         try:   # only a batch with nothing left to ask may jump to the one-button review; never build the card on gaps
@@ -3624,10 +3654,15 @@ def handle(msg):
     _sz = _tg_size(msg)
     if _sz > TG_MAX_BYTES:
         return send(cid, f"الملف حجمه {_sz / 1048576:.0f} ميجا، وتيليجرام ما بيسمحش للبوت يستقبل ملف أكبر من {TG_MAX_MB} ميجا. ضغّط الملف أو قسّمه لأجزاء أصغر وابعته تاني (التسجيل الصوتي الطويل ابعته على أجزاء، كل جزء حوالي 20 دقيقة أو أقل).")
+    if text and not text.startswith("/") and _is_goahead(text) and not _batch_open(cid): _batch_restore(cid)
     st = state.get(cid)
     try:
         aw = st.get("await") if st else None
         media = media_of(msg)
+        if st and _batch_open(cid) and text and not media and aw != "omtext" and _is_goahead(text, strict=bool(aw)):
+            _batch_log("go-ahead continues the open batch", had_await=bool(aw))
+            st["await"] = None
+            return _batch_drive(cid)   # a go-ahead word is never taken as a topic, a page count or a cover field
         if (not st or not (st.get("job") or {}).get("type")) and text and not media and not text.startswith("/"):
             try:
                 _pf = {k: v for k, v in _parse_fields(text).items() if k in ("language", "c_student", "c_section", "c_dept", "c_sup", "faculty", "university")}
@@ -3768,6 +3803,8 @@ def handle(msg):
                     _jobs = multijob.parse(text)
                     if _jobs and len(_jobs) >= 2:
                         state[cid] = {"job": {}, "batch": {"jobs": _jobs}}
+                        _state_save(cid)   # saved before the first word goes out: a restart between the announcement and his next message cannot lose it
+                        _batch_log("parsed", jobs=len(_jobs))
                         return _batch_drive(cid, announce=_jobs)
             except Exception:
                 _elog()
