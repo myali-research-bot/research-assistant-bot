@@ -36,33 +36,49 @@ KB_ROWS = [["📋 القائمة", "💰 الرصيد"], ["💲 الأسعار",
 KB_SET = {}          # cid -> True once the persistent keyboard was attached to that chat
 KB_NOTE = "الأزرار اللي تحت دي في إيدك في أي وقت: القائمة، الرصيد، الأسعار، ملفاتي، تسجيل خروج، تغيير الحساب، وتعريف البوت."
 KB_LOST = set()      # chats where the contact keyboard replaced it, so the next screen brings it back
+OWNER_KB = [["✉️ رسالة", "📊 التحليل", "🎁 تزويد نقاط"]]   # owner chat only: not in KB_ROWS, so no other chat ever sees or taps it
+_KB_V = 2            # keyboard version: 2 = the owner row exists, so his keyboard is re-sent once
 
 
-def kb_main():
+def _kb_rows(cid):
+    """The rows one chat may see: the owner row is added for the owner's chat and nowhere else."""
+    return KB_ROWS + (OWNER_KB if cid == OWNER else [])
+
+
+def _kb_ver(cid):
+    """Keyboard version this chat should have: the owner's carries one extra row, everyone else stays at 1."""
+    return _KB_V if cid == OWNER else 1
+
+
+def kb_main(cid=None):
     """The persistent reply keyboard: account and menu actions, always at the bottom of the chat."""
-    return json.dumps({"keyboard": [[{"text": t} for t in row] for row in KB_ROWS], "resize_keyboard": True, "is_persistent": True}, ensure_ascii=False)
+    rows = _kb_rows(cid)
+    return json.dumps({"keyboard": [[{"text": t} for t in row] for row in rows], "resize_keyboard": True, "is_persistent": True}, ensure_ascii=False)
 
 
 def _kb_for(cid):
     """Attached on the first plain message of a chat; Telegram keeps it there from then on."""
-    if KB_SET.get(cid): return None
-    KB_SET[cid] = True
-    return kb_main()
+    if KB_SET.get(cid, 0) >= _kb_ver(cid): return None
+    KB_SET[cid] = _kb_ver(cid)
+    return kb_main(cid)
 
 
 def _kb_seen(cid):
-    """Whether this chat already got the persistent keyboard (kept across restarts, so it is never re-sent)."""
-    if KB_SET.get(cid): return True
+    """Whether this chat already got the persistent keyboard at the version it is entitled to (kept across restarts)."""
+    v = _kb_ver(cid)
+    if KB_SET.get(cid, 0) >= v: return True
     try:
-        if store.ON and store.get(f"kb/{cid}.json"): KB_SET[cid] = True; return True
+        d = store.get(f"kb/{cid}.json") if store.ON else None
+        if isinstance(d, dict) and int(d.get("v", 1) or 1) >= v:
+            KB_SET[cid] = v; return True
     except Exception: pass
     return False
 
 
 def _kb_mark(cid):
-    KB_SET[cid] = True
+    KB_SET[cid] = _kb_ver(cid)
     try:
-        if store.ON: store.put(f"kb/{cid}.json", {"v": 1})
+        if store.ON: store.put(f"kb/{cid}.json", {"v": _kb_ver(cid)})
     except Exception: pass
 
 
@@ -71,13 +87,23 @@ def _kb_ensure(cid):
     The keyboard therefore gets one short message of its own, once per chat, so it can never be missing."""
     if _kb_seen(cid): return False
     _kb_mark(cid)
-    tg("sendMessage", chat_id=cid, text=KB_NOTE, reply_markup=kb_main())
+    tg("sendMessage", chat_id=cid, text=KB_NOTE, reply_markup=kb_main(cid))
     return True
 
 
 def kb_press(cid, text):
     """A tap on that keyboard opens the real screen it names, even while a flow is open."""
     t = (text or "").strip()
+    if t in [x for row in OWNER_KB for x in row]:      # owner-only buttons: nobody else sees them, and a typed copy does nothing
+        if cid != OWNER: return False
+        try:
+            if t == OWNER_KB[0][0]: owner_msg_menu(cid)
+            elif t == OWNER_KB[0][1]: owner_analytics(cid)
+            elif t == OWNER_KB[0][2]:
+                import commerce_ui as _cu; _cu.owner_give(cid)
+        except Exception:
+            _elog()
+        return True
     if t not in [x for row in KB_ROWS for x in row]: return False
     try:
         import commerce_ui as CU
@@ -97,7 +123,7 @@ def kb_press(cid, text):
 def send(cid, text):
     EDIT.pop(cid, None); _note_bot(cid, text)
     _kb_mark(cid)
-    tg("sendMessage", chat_id=cid, text=text[:4000], reply_markup=kb_main())
+    tg("sendMessage", chat_id=cid, text=text[:4000], reply_markup=kb_main(cid))
 class _DeliveryFailed(Exception): pass
 class _ThreadHout:
     """Files delivered for the job in progress (Telegram file ids only; nothing is stored by us), keyed by (chat, thread): every job runs in
@@ -2297,6 +2323,13 @@ def _on_callback_run(cid, data, cq):
     if k == "oa":
         if cid != OWNER: return menu(cid)
         return owner_all_send(cid, v)
+    if k == "omsg":
+        if cid != OWNER: return menu(cid)
+        if v == "all":
+            state[cid] = {"await": "omtext:all"}
+            return ask(cid, "اكتب نص الرسالة اللي هتتبعت للكل.", [[("❌ إلغاء", "m:menu")]], push=False)
+        state[cid] = {"await": "omwho"}
+        return ask(cid, "اكتب رقم المستخدم، أو @اسمه، أو اسمه بالكامل.", [[("❌ إلغاء", "m:menu")]], push=False)
     if k == "om":
         if cid != OWNER: return menu(cid)
         return owner_msg_send(cid, v)
@@ -2933,6 +2966,50 @@ def _owner_msg_log(entry):
     except Exception:
         _elog()
 
+def owner_msg_menu(cid):
+    """Owner only: the message screen behind the keyboard button. Both choices end in the same preview and one-time confirm as /msg and /msgall."""
+    if cid != OWNER: return menu(cid)
+    return ask(cid, "✉️ رسالة لمين؟\n\nللكل: بتشوف النص وعدد المستلمين قبل الإرسال.\nلمستخدم واحد: تختاره بالرقم أو @اسمه أو اسمه.",
+               [[("👥 للكل", "omsg:all"), ("👤 لمستخدم واحد", "omsg:one")]], push=False)
+
+
+def owner_analytics(cid):
+    """Owner only: one summary screen built from what the bot already records. Counts only: no names, no message content."""
+    if cid != OWNER: return menu(cid)
+    try: feats, days, users = _stats_collect()
+    except Exception: _elog(); feats, days, users = {}, {}, {}
+    xt = days.get(_stats_day(), {"new": set(), "active": set(), "uses": 0})
+    tot = sum(feats.values())
+    L = ["📊 التحليل", "",
+         "👥 المستخدمين: " + _ar(len(users)),
+         "🆕 جدد اليوم: " + _ar(len(xt["new"])) + " · 🟢 نشطون اليوم: " + _ar(len(xt["active"])),
+         "🧾 العمليات: " + _ar(tot)]
+    if feats:
+        top = sorted(feats.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
+        L.append("🏆 أكثر الخدمات: " + " · ".join(_feat_name(k) + " " + _ar(n) for k, n in top))
+    try:
+        egp = jobs = 0
+        for _a in CU._all_accounts():
+            _x = CU._cust_stats(_a["key"]) or {}
+            egp += _x.get("egp", 0) or 0; jobs += _x.get("jobs", 0) or 0
+        L.append("💵 الإيرادات: " + _ar(int(egp)) + " جنيه")
+        L.append("💼 شغل منفذ: " + _ar(int(jobs)))
+    except Exception:
+        _elog(); L.append("💵 الإيرادات: مش قادر أقراها دلوقتي")
+    try:
+        tags = router.tag_summary()
+        if tags:
+            sv = sum(v.get("served", 0) for v in tags.values()); fl = sum(v.get("failed", 0) for v in tags.values()); lg = sum(v.get("legacy", 0) for v in tags.values())
+            L += ["", "🧠 الراوتر: خدم " + _ar(sv) + " · فشل " + _ar(fl) + " · قديم " + _ar(lg)]
+        else:
+            L += ["", "🧠 الراوتر: مفيش عدّ لسه"]
+    except Exception: pass
+    return ask(cid, "\n".join(L),
+               [[("👥 المستخدمين", "st:users"), ("🏆 الخدمات", "st:svc")],
+                [("📅 آخر ٧ أيام", "st:week")],
+                [("👥 العملاء", "cmo:cu:0"), ("📊 نقاط الحسابات", "cmo:pstats")]], push=False)
+
+
 def owner_msg_preview(cid, text):
     """Owner only: /msg <id|@username|name> <words>. Nothing is sent here; he sees exactly what will go out and the send button carries a one-time token."""
     body = text.split(" ", 1)[1].strip() if " " in text else ""
@@ -3273,6 +3350,18 @@ def handle(msg):
                 if _pf and not _NEWREQ.search(text):
                     PENDING[cid] = {"ts": time.time(), "f": {**((PENDING.get(cid) or {}).get("f") or {}), **_pf}}
             except Exception: _elog()
+        if aw and aw.startswith("omtext:") and uid == OWNER:
+            mode = aw.split(":", 1)[1]; state.pop(cid, None)
+            if not text: return send(cid, "اكتب نص الرسالة الأول.")
+            if mode == "all": return owner_all_preview(cid, "/msgall " + text)
+            return owner_msg_preview(cid, "/msg " + mode + " " + text)   # mode is the id already resolved at the pick step
+        if aw == "omwho" and uid == OWNER:
+            if not text: return send(cid, "اكتب رقم المستخدم أو @اسمه أو اسمه.")
+            target, err = _find_user(text)
+            if err: return send(cid, err)
+            if target == OWNER: return send(cid, "ده حسابك أنت.")
+            state[cid] = {"await": "omtext:" + str(target)}
+            return ask(cid, "اكتب نص الرسالة اللي هتتبعت لـ %s." % _user_label(target), [[("❌ إلغاء", "m:menu")]], push=False)
         if aw and aw.startswith("rsnote:") and uid == OWNER:
             n = aw.split(":", 1)[1]
             if not text: return send(cid, "اكتب الملاحظة نص، أو - لو من غير ملاحظة.")
