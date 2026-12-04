@@ -1,0 +1,26 @@
+name: mv11
+on:
+  push:
+    paths: ['.github/workflows/*mv11.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: apply patch and push
+        run: |
+          set -e
+          git config user.name "mv11"
+          git config user.email "mv11@users.noreply.github.com"
+          P=$(ls *botfix.patch | head -1); echo "patch file: $P"
+          git apply -v "$P"
+          for f in bot.py commerce.py commerce_ui.py docgen.py filetr.py llm.py modA_similarity.py modC_pptx_quiz.py pipeline.py store.py watchdog.py; do echo "BLOB $f $(git hash-object $f)"; done
+          git rm -q "$P"
+          git rm -q .github/workflows/*mv11.yml
+          git add -A
+          git commit -m "apply review fixes (11 files)"
+          git push origin HEAD:main
