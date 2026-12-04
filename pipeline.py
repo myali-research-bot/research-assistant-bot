@@ -2,16 +2,53 @@ import integrity, re, os, json, time
 import llm, refs, docgen
 SYS_AR = "أنت باحث أكاديمي محترف. تكتب بلغة عربية فصحى سليمة وأسلوب أكاديمي دقيق. لا تخترع مراجع ولا أرقام ولا اقتباسات. لا تستخدم الماركداون ولا النجوم ولا الرموز، فقط فقرات نثرية."
 SYS_EN = "You are a professional academic researcher. You write in clear, precise academic English. Never invent references, numbers or quotations. No markdown, no asterisks or symbols, only plain prose paragraphs."
-def classify(text, media=None, budget=None):
+def _first_page(media):
+    """A document over five pages reduced to its first page as an image, for calls that only need to know what the
+    request is. Anything else comes back untouched, and so does any failure: this must never fail a request."""
+    try:
+        mime, raw = media[0], media[1]
+        if str(mime) != "application/pdf" or not raw: return media
+        import fitz
+        doc = fitz.open(stream=raw, filetype="pdf")
+        try:
+            if doc.page_count <= 5: return media          # a short file: nothing worth saving
+            png = doc[0].get_pixmap(dpi=110).tobytes("png")
+        finally: doc.close()
+        return ("image/png", png) if png else media
+    except Exception:
+        return media
+
+
+_TYPES = {"research", "master", "phd", "translation", "formatting", "transcription", "rewrite", "other"}
+
+
+def _certain(j):
+    """A routing answer we can act on: a known type and a topic. Anything less is re-asked with the whole file."""
+    return bool(j) and j.get("type") in _TYPES and bool(str(j.get("topic") or "").strip())
+
+
+def _ask_classify(p, media, budget):
+    j = llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1, budget=budget, fc=("classify:media" if media is not None else False))
+    if isinstance(j, list): j = j[0] if j and isinstance(j[0], dict) else {}
+    return j if isinstance(j, dict) else {}
+
+
+def classify(text, media=None, budget=None, light=False):
     p = ("حلل طلب المستخدم وأعد JSON فقط بالمفاتيح: type (research|master|phd|translation|formatting|transcription|rewrite|other) - master لرسالة الماجستير و phd لرسالة الدكتوراه, "
          "topic, pages (رقم أو null), field (التخصص أو null), language (ar|en|null), text (لو الطلب فيه نص للترجمة/التفريغ/التنسيق/إعادة الصياغة ضعه كاملاً، أو ملخص الصورة/الصوت)، "
          "student_name, section, department, supervisor (اسم الطالب/السكشن/القسم/اسم الدكتور المشرف لو ذكرها المستخدم صراحة وإلا null)، "
          "university, faculty, college (الجامعة/الكلية لو ذكرها المستخدم صراحة وإلا null)، "
          "missing (قائمة أسماء المفاتيح الناقصة من: pages, field, language). لا تترك topic فارغاً لو المستخدم ذكر موضوعاً ولو بإيجاز. الطلب:\n" + (text or "(انظر الملف المرفق: لو صوت فرّغه، لو صورة استخرج نصها)"))
-    j = llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1, budget=budget, fc=("classify:media" if media is not None else False))
-    if isinstance(j, list): j = j[0] if j and isinstance(j[0], dict) else {}
-    if not isinstance(j, dict): j = {}
-    return j
+    if not light or media is None:
+        return _ask_classify(p, media, budget)          # extraction paths keep the whole file, exactly as before
+    small = _first_page(media)
+    if small is media:
+        return _ask_classify(p, media, budget)
+    j = _ask_classify(p, small, budget)
+    if _certain(j): return j
+    return _ask_classify(p, media, budget)              # page one did not settle the type: one retry with the whole file
+
+
 KIND_AR = {"research": "بحث", "master": "رسالة ماجستير", "phd": "رسالة دكتوراه", "thesis": "رسالة"}
 KIND_EN = {"research": "research paper", "master": "master's thesis", "phd": "PhD dissertation", "thesis": "thesis"}
 STRUCT_AR = {"phd": " - يجب أن تتضمن المباحث: مراجعة الأدبيات، الإطار النظري، المنهجية، الإسهام العلمي الأصيل، وحدود الدراسة",

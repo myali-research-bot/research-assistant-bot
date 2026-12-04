@@ -2866,7 +2866,9 @@ def handle(msg):
             elif aw == "field": st["job"]["field"] = text
             else:
                 if media and not text:
-                    j = pipeline.classify("", media); text = j.get("topic") or j.get("text") or ""
+                    try: j = pipeline.classify("", media, light=True)   # topic only: page one of a PDF answers it
+                    except TypeError: j = pipeline.classify("", media)
+                    text = j.get("topic") or j.get("text") or ""
                     if not text: return send(cid, "مقدرتش أفهم الموضوع من الملف، اكتبه نص من فضلك.")
                 st["job"]["topic"] = text
             st["await"] = None; return step(cid)
@@ -2979,7 +2981,7 @@ def handle(msg):
                         return send(cid, _r["text"])
             except Exception: _elog()
         # free-form request: classify, then fill the rest with buttons
-        try: job = pipeline.classify(text, media, budget=30)
+        try: job = pipeline.classify(text, media, budget=30, light=True)   # routing only: a PDF is read from page one here
         except TypeError: job = pipeline.classify(text, media)   # older/stubbed classifiers without the budget argument
         job = {k: v for k, v in job.items() if v not in (None, "", [])}
         try:
