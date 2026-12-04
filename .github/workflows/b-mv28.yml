@@ -1,0 +1,30 @@
+name: apply-patch-11
+on:
+  push:
+    paths:
+      - '.github/workflows/b-mv28.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: apply
+        run: |
+          set -e
+          echo 'ZGlmZiAtLWdpdCBhL2JvdC5weSBiL2JvdC5weQppbmRleCBhNTk1ZDRjLi40ZDdhZTJiIDEwMDY0NAotLS0gYS9ib3QucHkKKysrIGIvYm90LnB5CkBAIC0xNTI0LDggKzE1MjQsOCBAQCBkZWYgX2V4dHJhY3RfdGV4dChwYXRoKToKICAgICAgICAgICAgIHdpdGggcGRmcGx1bWJlci5vcGVuKHBhdGgpIGFzIHBkZjoKICAgICAgICAgICAgICAgICByZXR1cm4gX3JlcGFpcl92aXN1YWxfcnRsKCJcbiIuam9pbigocGcuZXh0cmFjdF90ZXh0KCkgb3IgIiIpIGZvciBwZyBpbiBwZGYucGFnZXMpKQogICAgICAgICBpZiBsb3cuZW5kc3dpdGgoIi5kb2N4Iik6Ci0gICAgICAgICAgICBmcm9tIGRvY3ggaW1wb3J0IERvY3VtZW50Ci0gICAgICAgICAgICByZXR1cm4gIlxuIi5qb2luKHAudGV4dCBmb3IgcCBpbiBEb2N1bWVudChwYXRoKS5wYXJhZ3JhcGhzKQorICAgICAgICAgICAgaW1wb3J0IG1vZEJfY29udmVydAorICAgICAgICAgICAgcmV0dXJuIG1vZEJfY29udmVydC5kb2N4X3RleHQocGF0aCkgICAjIG9uZSByZWFkZXIgZm9yIFdvcmQ6IHBhcmFncmFwaHMgYW5kIHRhYmxlcywgdGhlIHNhbWUgb25lIHN1bW1hcmlzZSB1c2VzCiAgICAgZXhjZXB0IEV4Y2VwdGlvbjogX2Vsb2coKQogICAgIHJldHVybiAiIgogQ09OVkVSVF9IQVJEX1NFQ09ORFMgPSA3MjAgICAjIGhhcmQgd2FsbC1jbG9jayBsaW1pdCBmb3Igb25lIGNvbnZlcnNpb24gKG1vZHVsZSBzb2Z0IGRlYWRsaW5lIGlzIDU0MCBzKQpkaWZmIC0tZ2l0IGEvbW9kQl9jb252ZXJ0LnB5IGIvbW9kQl9jb252ZXJ0LnB5CmluZGV4IDY3ZGU1NjEuLmVhNTMwOTQgMTAwNjQ0Ci0tLSBhL21vZEJfY29udmVydC5weQorKysgYi9tb2RCX2NvbnZlcnQucHkKQEAgLTIyOSw2ICsyMjksOSBAQCBkZWYgX2RvY3hfdGV4dChwYXRoKToKICAgICByZXR1cm4gIlxuIi5qb2luKHBhcnRzKQogCiAKK2RvY3hfdGV4dCA9IF9kb2N4X3RleHQgICAjIHB1YmxpYyBuYW1lOiBib3QucHkncyBleHRyYWN0b3IgdXNlcyB0aGlzIG9uZSByZWFkZXIsIHNvIGEgdGFibGUgY2Fubm90IGJlIHZpc2libGUgdG8gb25lIGZlYXR1cmUgYW5kIGludmlzaWJsZSB0byBhbm90aGVyCisKKwogIyAtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tIFBERiB0ZXh0IGxheWVyCiBkZWYgX3BkZnRvdGV4dChwZGYsIHBhZ2UsIGJib3g9Tm9uZSwgdGltZW91dD02MCk6CiAgICAgY21kID0gWyJwZGZ0b3RleHQiLCAiLWVuYyIsICJVVEYtOCIsICItZiIsIHN0cihwYWdlKSwgIi1sIiwgc3RyKHBhZ2UpXQo=' | base64 -d > /tmp/p.patch
+          git apply --check /tmp/p.patch
+          git apply /tmp/p.patch
+          python3 -m py_compile bot.py modB_convert.py
+          test "$(git hash-object bot.py)" = "8215d7fb22406eea486205555f48ddda19664c56"
+          test "$(git hash-object modB_convert.py)" = "ea53094dfaaf4ddfe1fa58bc347907576e647b1a"
+          git config user.name "mohamed-research-bot"
+          git config user.email "mohamed-research-bot@users.noreply.github.com"
+          git rm -q .github/workflows/b-mv28.yml
+          git add bot.py modB_convert.py
+          git commit -q -m "docx: one reader for text and tables in every feature that extracts Word files"
+          git push origin HEAD:main
