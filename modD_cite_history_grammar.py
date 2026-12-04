@@ -746,6 +746,9 @@ _OP_RX = [
 ]
 
 
+_SEC_UNIT_RX = re.compile(r"قسم|فصل|باب|عنوان|\bsection\b|\bchapter\b|\bheading\b", re.I)
+
+
 def _heuristic_plan(doc, instruction, forced):
     op = "rewrite_section"
     for name, rx in _OP_RX:
@@ -895,6 +898,10 @@ def edit_doc(doc, instruction, section=None, progress=lambda msg: None):
         notes.append("لم أجد القسم «%s»، سأحدد الهدف من طلبك." % section)
     progress("🧠 أحلل طلب التعديل...")
     plan = _llm_plan(new, instruction, forced) or _heuristic_plan(new, instruction, forced)
+    if plan["op"] == "delete_section" and not forced and not _SEC_UNIT_RX.search(instruction or ""):
+        # "احذف الجملة المكررة" is an edit to the text, never a deletion of the whole section
+        plan["op"] = "rewrite_section"
+        notes.append("فهمت الطلب كتعديل على نص القسم مش حذف للقسم كله، فالقسم فضل في مكانه.")
     op, target = plan["op"], plan["target"]
     if op == "add_section" and target[0] not in ("end", "sec"):
         target = ("end", None)
