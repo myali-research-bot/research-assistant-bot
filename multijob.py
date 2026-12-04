@@ -127,6 +127,8 @@ def next_step(cid):
     st = B.state.get(cid) or {}
     batch = st.get("batch") or {}
     jobs = batch.get("jobs") or []
+    try: B._tr("batch.next_step", c=B._ct(cid), jobs=len(jobs), cur=batch.get("cur"), missing=";".join(",".join(missing(j)) for j in jobs)[:120])
+    except Exception: pass
     for i, job in enumerate(jobs):
         if missing(job):
             st["job"] = job

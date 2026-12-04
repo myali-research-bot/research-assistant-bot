@@ -17,7 +17,25 @@ def _seen_mid(cid, mid):
     try:
         if cid is not None and mid and int(mid) > LAST_MID.get(cid, 0): LAST_MID[cid] = int(mid)
     except Exception: pass
-def tg(m, **k):
+_TR_SALT = os.urandom(6).hex()   # per-process: a trace tag links one chat's lines inside this run only and cannot be turned back into a chat id
+def _ct(cid):
+    try:
+        import hashlib as _h
+        return _h.sha1(f"{_TR_SALT}:{cid}".encode()).hexdigest()[:6]
+    except Exception: return "?"
+def _tr(ev, **kv):
+    """Diagnostic trace (logging only, never changes behaviour): event name plus safe fields. No chat id, no message text, no names."""
+    try:
+        print("[trace] " + ev + "".join(f" {a}={b}" for a, b in kv.items()) + f" thr={threading.get_ident() % 100000}", flush=True)
+    except Exception: pass
+def _callers(n=4, skip=2):
+    try:
+        f = sys._getframe(skip); out = []
+        while f and len(out) < n:
+            out.append(f"{f.f_code.co_name}:{f.f_lineno}"); f = f.f_back
+        return "<".join(out)
+    except Exception: return "?"
+def _tg_inner(m, **k):
     if m.startswith(("send", "edit")): watchdog.note_out(k.get("chat_id"))
     try:
         r = requests.post(f"{API}/{m}", data=k, timeout=(900 if (LOCAL_API and m == "getFile") else 60)).json()
@@ -26,6 +44,15 @@ def tg(m, **k):
         if m.startswith("send") and isinstance(r, dict) and r.get("ok"):
             res = r.get("result"); res = res[-1] if isinstance(res, list) and res else res
             _seen_mid(k.get("chat_id"), (res or {}).get("message_id"))
+    except Exception: pass
+    return r
+def tg(m, **k):
+    if not m.startswith(("send", "edit", "delete")): return _tg_inner(m, **k)
+    _t0 = time.time(); r = _tg_inner(m, **k)
+    try:
+        _ok = bool(isinstance(r, dict) and r.get("ok"))
+        _tr("tg", m=m, c=_ct(k.get("chat_id")), ok=int(_ok), code=(r.get("error_code") if isinstance(r, dict) and not _ok else "-"),
+            ms=int((time.time() - _t0) * 1000), n=len(str(k.get("text") or "")), mk=int(bool(k.get("reply_markup"))), by=_callers(4, 2))
     except Exception: pass
     return r
 def _note_bot(cid, text):
@@ -512,6 +539,8 @@ def _thesis_wa(cid):
     ask(cid, "رسائل الماجستير والدكتوراه بنتفق عليها معاك مباشرة، لأن كل رسالة ليها تفاصيلها 🎓\n"
              "كلمني على واتساب وابعتلي موضوعك وهرد عليك:\n\n" + THESIS_WA_NUMBER, [])
 def menu(cid):
+    try: _tr("menu", c=_ct(cid), had_state=int(bool(state.get(cid))), by=_callers(5, 2))
+    except Exception: pass
     _state_save(cid); _MENU_SAVED.add(cid)
     state.pop(cid, None)
     _role = CU.get_role(cid) if CU.active_for(cid) else "-"
@@ -3524,8 +3553,14 @@ def _batch_drive(cid, announce=None):
     import multijob
     _before = CURRENT.get(cid)
     try:
+        try: _tr("batch.drive", c=_ct(cid), announce=int(bool(announce)), jobs=len(((state.get(cid) or {}).get("batch") or {}).get("jobs") or []))
+        except Exception: pass
         if announce: multijob.announce(cid, announce)
+        try: _tr("batch.announced", c=_ct(cid))
+        except Exception: pass
         _r = multijob.next_step(cid)
+        try: _tr("batch.next_step_done", c=_ct(cid), screen_changed=int(CURRENT.get(cid) is not _before), batch_open=int(_batch_open(cid)))
+        except Exception: pass
         if CURRENT.get(cid) is _before and _batch_open(cid):   # nothing was asked: never leave him with an announcement and silence
             _batch_log("next_step showed nothing; sent the resume line")
             _state_save(cid)
@@ -3950,13 +3985,27 @@ def _tap_button(cid, data):
 def _run_then_save(fn, arg, cid):
     """Run the handler, then persist the session snapshot (unless menu() already saved it)."""
     _ack_done = watchdog.ack(tg, cid, arg.get("id") if fn is on_callback and isinstance(arg, dict) else None, send=send)
+    _t0 = time.time()
+    try:
+        _st = state.get(cid) or {}
+        _tr("h.start", h=fn.__name__, c=_ct(cid), upd_kind=("cb:" + str(arg.get("data") or "").split(":")[0][:6] if fn is on_callback and isinstance(arg, dict) else "msg"),
+            has_text=int(bool(isinstance(arg, dict) and (arg.get("text") or arg.get("caption")))), has_state=int(bool(_st)), aw=str(_st.get("await") or "-").split(":")[0][:14],
+            batch=len(((_st.get("batch") or {}).get("jobs")) or []), q=len(_CHATQ.get(cid, [])) if "_CHATQ" in globals() else 0)
+    except Exception: pass
     try: fn(arg)
     except Exception:
         _elog()
+        try: _tr("h.exc", c=_ct(cid), e=type(sys.exc_info()[1]).__name__)
+        except Exception: pass
         try: send(cid, _err_text(sys.exc_info()[1]))
         except Exception: pass
     finally:
         _ack_done()
+        try:
+            _st = state.get(cid) or {}
+            _tr("h.end", h=fn.__name__, c=_ct(cid), ms=int((time.time() - _t0) * 1000), has_state=int(bool(_st)), aw=str(_st.get("await") or "-").split(":")[0][:14],
+                batch=len(((_st.get("batch") or {}).get("jobs")) or []))
+        except Exception: pass
         if cid in _MENU_SAVED: _MENU_SAVED.discard(cid)
         else: _state_save(cid)
 
