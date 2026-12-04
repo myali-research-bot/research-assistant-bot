@@ -947,12 +947,17 @@ def _stats_report():
     return _stats_home_text()
 
 
-def _oldest_head_heavy():
-    """The oldest heavy job at the head of any user's queue (only heads are startable), or None. Caller holds QLOCK."""
-    best = None
+_HEAVY_LAST = {}   # cid -> when that customer last had a heavy build start
+def _next_heavy_head():
+    """The heavy request that goes next: the customer whose turn it is, not the oldest job in the system.
+    Turns are ordered by who last had a heavy build start, so one customer's backlog interleaves with everyone
+    else's instead of running as a block. The same customer twice in a row only when nobody else is waiting."""
+    best, best_key = None, None
     for c, q in QUEUE.items():
-        if q and q[0]["fn"] in HEAVY_FNS and (best is None or q[0].get("ts", 0) < best.get("ts", 0)):
-            best = q[0]
+        if not q or q[0]["fn"] not in HEAVY_FNS: continue
+        it = q[0]
+        key = (_HEAVY_LAST.get(c, 0.0), it.get("ts") or 0.0, str(c))
+        if best_key is None or key < best_key: best, best_key = it, key
     return best
 
 
@@ -996,8 +1001,9 @@ def _pump_queue(cid):
         q = QUEUE.get(cid) or []
         if not q: return
         if q[0]["fn"] in HEAVY_FNS:
-            if HEAVY_ACT[0] >= HEAVY_MAX or _oldest_head_heavy() is not q[0]: return   # wait for the global heavy slot, first come first served
+            if HEAVY_ACT[0] >= HEAVY_MAX or _next_heavy_head() is not q[0]: return   # wait for the heavy slot and for this customer's turn
             HEAVY_ACT[0] += 1
+            _HEAVY_LAST[cid] = time.time()
         item = q.pop(0)
         if q: QUEUE[cid] = q
         else: QUEUE.pop(cid, None)
@@ -1013,10 +1019,12 @@ def start_or_queue(cid, fn_name, spec, label):
     if usage_check(cid, _req_sig(fn_name, spec, label)): return True   # the cap is reached and the user has been told
     _stats_touch(cid, feature=fn_name)
     with QLOCK:
-        heavy_free = fn_name not in HEAVY_FNS or (HEAVY_ACT[0] < HEAVY_MAX and _oldest_head_heavy() is None)
+        heavy_free = fn_name not in HEAVY_FNS or (HEAVY_ACT[0] < HEAVY_MAX and _next_heavy_head() is None)
         if cid not in active and heavy_free:
             active[cid] = {}   # atomic check+reserve
-            if fn_name in HEAVY_FNS: HEAVY_ACT[0] += 1
+            if fn_name in HEAVY_FNS:
+                HEAVY_ACT[0] += 1
+                _HEAVY_LAST[cid] = time.time()   # this customer just had a heavy build: their next one goes behind everyone waiting
             queued = False
         else:
             q = QUEUE.setdefault(cid, [])
