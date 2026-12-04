@@ -1073,7 +1073,14 @@ def _exec_item(cid, item):
         if type(sys.exc_info()[1]).__name__ == "StoreError":   # not the user's file: say it is temporary instead of asking for a resend
             send(cid, _err_text(sys.exc_info()[1])); _pump_queue(cid); return
         _e = _rs(cid, "error")
-        send(cid, (_e + "\n" if _e else "") + "لو كان فيه ملف مرفوع، ابعته تاني من فضلك.")
+        _sp = item.get("spec") or {}; _m = _sp.get("msg") or {}
+        _had_file = bool(_m.get("document") or _m.get("photo") or _m.get("voice") or _m.get("audio") or _m.get("video"))
+        _released = bool(paid and item["fn"] != "job")   # CU.finish(False) above released the hold: nothing was charged
+        _line = "حصلت مشكلة في بدء الطلب ده."
+        if _released: _line += " مفيش حاجة اتخصمت منك."
+        if _had_file: _line += " ابعته تاني من فضلك."
+        else: _line += " جرّب تاني بعد شوية، ولو اتكررت ابعت بلاغ من زر 🐞."
+        send(cid, (_e + "\n" if _e else "") + _line)
         _pump_queue(cid)
     finally:
         watchdog.end(cid, W)
