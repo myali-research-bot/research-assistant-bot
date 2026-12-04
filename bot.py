@@ -1686,8 +1686,32 @@ def do_grammar(cid, msg, text):
     wd = tempfile.mkdtemp()
     run_feature(cid, "تدقيق لغوي", lambda prog: modD.run_grammar(t.strip(), "auto", wd, prog), "grammar", subject=_subject_of(t or "", path or ""))
 JOBS_PATH = os.path.join(tempfile.gettempdir(), "office_master_jobs.json")
-HIST_N = 10   # last jobs kept per user (Mohamed 51284232)
+HIST_N = 10   # last documents kept per user (Mohamed 51284232)
+HIST_VERSIONS = 2   # versions kept of each of them: the current one and the one before it
 HIST_TEXT_MAX = 12000   # was 3500: results of 3500-3900+ chars were saved cut while the user got them whole
+_VER_SUFFIX = re.compile(r"\s*\((?:إصدار|اصدار|version|v)\s*\d+\)\s*$", re.I)
+def _hist_doc_key(kind, title):
+    """One document = the same kind of work on the same subject. A re-run or a revision lands on the same key,
+    so its earlier file stays reachable instead of looking like a different job."""
+    t = " ".join(str(title or "").split()).strip()
+    t = _VER_SUFFIX.sub("", t).strip()
+    return (str(kind or "") + "|" + t.lower())[:120] if t else ""
+def _hist_trim(items, n=None, vers=None):
+    """Keep the archive bounded by document, not by entry: the newest n documents, and for each of them the
+    newest `vers` versions. A revision of a document stays reachable next to the version it replaced, and
+    unrelated work cannot push out the file he already paid for."""
+    n = HIST_N if n is None else n
+    vers = HIST_VERSIONS if vers is None else vers
+    docs = {}
+    for x in items:
+        docs.setdefault(x.get("doc") or ("id:" + str(x.get("id"))), []).append(x)
+    recent = sorted(docs.values(), key=lambda g: max(y.get("ts") or 0 for y in g))[-n:]
+    keep = []
+    for g in recent:
+        g.sort(key=lambda z: (int(z.get("ver") or 1), z.get("ts") or 0))
+        keep += g[-vers:]
+    keep.sort(key=lambda z: z.get("ts") or 0)
+    return keep
 _HLOCK = threading.Lock()
 _AR_MON = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
 _JOBSTORE_SYNCED = [False]
@@ -1760,8 +1784,13 @@ def hist_commit(cid, kind, title="", text=""):
                 print("hist_commit: history unreadable, keeping what is there instead of overwriting it", kind, flush=True); return False
             items = d.get("items") if isinstance(d, dict) and isinstance(d.get("items"), list) else []
             now = time.time()
-            items.append({"id": f"{int(now)}{random.randrange(100, 999)}", "kind": kind, "title": (title or "")[:80], "ts": now, "files": files[:6], "text": text})
-            items = items[-HIST_N:]
+            doc = _hist_doc_key(kind, title)
+            ver = 1
+            if doc:
+                ver = max([int(x.get("ver") or 1) for x in items if x.get("doc") == doc] or [0]) + 1
+            items.append({"id": f"{int(now)}{random.randrange(100, 999)}", "kind": kind, "title": (title or "")[:80], "ts": now,
+                          "files": files[:6], "text": text, "doc": doc, "ver": ver})
+            items = _hist_trim(items)
             ok = bool(store.put(f"hist/{cid}.json", {"items": items}))
             if not ok: print("hist_commit: store.put failed", kind, flush=True)
             return ok
@@ -1773,6 +1802,7 @@ def _hist_items(cid):
 def _hist_label(x):
     """Button text: type + subject (the topic or file name) + date, shortened to fit Telegram's button limit."""
     kind = _hist_kind_label(x.get("kind")); date = _hist_date(x.get("ts") or 0); title = " ".join(str(x.get("title") or "").split())
+    if int(x.get("ver") or 1) > 1: kind += " · إصدار " + _ar(int(x.get("ver") or 1))
     generic = {"", "الترجمة", "الملف", "عمل"}
     if x.get("kind") in ("research", "master", "phd"):
         if not title: return f"{kind} · {date}"
@@ -1787,7 +1817,14 @@ def do_history(cid):
     items = _hist_items(cid)
     if not items:
         return ask(cid, "🗂 سجل أعمالي\n\nلسه مفيش أعمال محفوظة. أي عمل تخلّصه هيظهر هنا، وتقدر ترجع تاخد نتيجته تاني.", [[("🏠 القائمة", "m:menu")]], push=False)
-    rows = [[(_hist_label(x), "hs:" + str(x["id"]))] for x in reversed(items)]
+    counts = {}
+    for x in items:
+        if x.get("doc"): counts[x["doc"]] = counts.get(x["doc"], 0) + 1
+    rows = []
+    for x in reversed(items):
+        row = [(_hist_label(x), "hs:" + str(x["id"]))]
+        if x.get("doc") and counts.get(x["doc"], 0) > 1: row.append(("🗂 الإصدارات (" + _ar(counts[x["doc"]]) + ")", "hv:" + x["doc"]))
+        rows.append(row)
     rows.append([("🏠 القائمة", "m:menu")])
     ask(cid, f"🗂 سجل أعمالي (آخر {len(items)} من أصل {HIST_N} كحد أقصى)\n\nاضغط على أي عمل وهبعتلك نتيجته تاني.", rows, push=False)
 def hist_resend(cid, hid):
@@ -1801,6 +1838,17 @@ def hist_resend(cid, hid):
     for chunk in _split_msg(it["text"]) if it.get("text") else []: send(cid, chunk)
     if bad: send(cid, "⚠️ بعض الملفات مش متاحة دلوقتي من تيليجرام. اطلب العمل تاني من القائمة.")
     ask(cid, "تحب تعمل حاجة تانية؟", [[("🗂 سجل أعمالي", "o:history")], [("🏠 القائمة", "m:menu")]], push=False)
+def hist_versions(cid, doc):
+    """Every version of one document, newest first, each one resendable."""
+    its = [x for x in _hist_items(cid) if x.get("doc") and x["doc"] == doc]
+    if not its:
+        return send(cid, "الإصدارات دي مش موجودة في سجلك.")
+    its.sort(key=lambda z: int(z.get("ver") or 1), reverse=True)
+    title = " ".join(str(its[0].get("title") or "").split())[:40]
+    rows = [[("الإصدار " + _ar(int(x.get("ver") or 1)) + " · " + _hist_date(x.get("ts") or 0), "hs:" + str(x["id"]))] for x in its]
+    rows.append([("↩️ رجوع لسجل أعمالي", "o:history")])
+    return ask(cid, f"🗂 إصدارات «{title}»\n\nاضغط على أي إصدار وهبعتهولك تاني.", rows, push=False)
+
 COVER_FIELDS = [("c_student", "اسم الطالب", "student"), ("c_section", "السكشن", "section"), ("c_dept", "القسم", "department"), ("c_sup", "اسم الدكتور المشرف", "supervisor")]
 def cover_meta(job):
     """Cover fields the user provided; skipped ('-') or missing ones are left out."""
@@ -2212,6 +2260,7 @@ def _on_callback_run(cid, data, cq):
     if k == "cm": return CU.on_cb(cid, v)
     if k == "sec": return section_screen(cid, v)
     if k == "hs": return hist_resend(cid, v)
+    if k == "hv": return hist_versions(cid, v)
     if k == "bk": return backup_cb(cid, v)
     if k == "ts":
         m_, _, t_ = v.partition(":"); return tsum_press(cid, m_, t_)
