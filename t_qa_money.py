@@ -209,7 +209,7 @@ def persist(i):
     nm=NM(i,"Per"); no,pin=C.create_account(nm,tg_id=7000+i); C.topup(no,"B","PR%d"%i)
     h=C.hold(no,"job%d"%i,30)
     bad="00000001" if pin!="00000001" else "00000002"
-    for k in range(3): C.login(nm,bad,5000+k)
+    for k in range(3): C.login(nm,bad,7000+i)   # from the account's own chat: a stranger must not be able to lock a claimed account
     before=(C.balance(no),len(C.entries(no)))
     _restart()
     after=(C.balance(no),len(C.entries(no)))

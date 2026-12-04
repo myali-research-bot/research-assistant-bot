@@ -467,10 +467,19 @@ def login(no, pin, tg_id, now=None):
         # any stored PIN stays usable: a rule added later must never lock out an account that already has one
         ok = (pin_error(pin) in ("", "weak")) and hmac.compare_digest(_hash(pin, a["salt"]), a["h"])
         if not ok:
-            a["fails"] = a.get("fails", 0) + 1
-            if a["fails"] >= c["freeze"]: a["status"] = "frozen"
-            elif a["fails"] >= c["t2"][0]: a["lock_until"] = now + c["t2"][1]
-            elif a["fails"] >= c["t1"][0]: a["lock_until"] = now + c["t1"][1]
+            # Only the account's own chat can escalate its lock. A stranger who knows a merchant's number must never be able
+            # to freeze his account or lock him out: that is a denial of service on someone's livelihood, not a brute-force
+            # defense. A stranger's wrong guess is still throttled per chat (TGTRY above) and counted in `foreign` so the
+            # owner can see it. The PIN check itself is untouched.
+            if not a.get("tg") or a.get("tg") == tg_id:   # unclaimed account: no owner to deny, keep the old lockout; claimed: only its own chat
+                a["fails"] = a.get("fails", 0) + 1
+                if a["fails"] >= c["freeze"]: a["status"] = "frozen"
+                elif a["fails"] >= c["t2"][0]: a["lock_until"] = now + c["t2"][1]
+                elif a["fails"] >= c["t1"][0]: a["lock_until"] = now + c["t1"][1]
+            else:
+                f = a.get("foreign") if isinstance(a.get("foreign"), dict) else {}
+                f["n"] = int(f.get("n", 0)) + 1; f["last_tg"] = tg_id; f["last_ts"] = now
+                a["foreign"] = f
             _save_account(a); return ("bad",)
         old = a.get("tg"); a["tg"] = tg_id; a["fails"] = 0; a["lock_until"] = 0; a["last_login"] = now
         _save_account(a); _detach_others(tg_id, a["no"]); return ("ok", a["no"], old if old != tg_id else None)
