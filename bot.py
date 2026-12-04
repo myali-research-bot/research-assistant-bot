@@ -471,6 +471,13 @@ SECTIONS = [
 ]
 THESIS_WHATSAPP = True      # master's / PhD: shown in the lists, but the customer is sent to WhatsApp (no in-bot order). Set False to restore the old flow.
 THESIS_WA_NUMBER = "01212961683"
+_THESIS_RX = re.compile(r"ماجستير|ماچستير|دكتوراه|دكتوراة|\bmaster'?s?\b|\bphd\b|\bdissertation\b|\bdoctoral\b", re.I)
+def _thesis_decide(text, kind):
+    """What to do with a request the classifier called a thesis. 'wa' = explicit master's/PhD, send to WhatsApp;
+    'research' = a plain رسالة or بحث, build it as an ordinary research paper; otherwise the kind is unchanged."""
+    if kind not in ("master", "phd") or not THESIS_WHATSAPP:
+        return kind
+    return "wa" if _THESIS_RX.search(text or "") else "research"
 def _thesis_wa(cid):
     state.pop(cid, None)
     ask(cid, "رسائل الماجستير والدكتوراه بنتفق عليها معاك مباشرة، لأن كل رسالة ليها تفاصيلها 🎓\n"
@@ -2898,8 +2905,10 @@ def handle(msg):
             try:
                 import chatintake
                 _ci = chatintake.read(text, None, RECENT_USER.get(cid, [])[-6:-1], budget=6, where=_where(cid))
+                _dec = _thesis_decide(text, (_ci or {}).get("service"))
+                if _dec == "wa": return _thesis_wa(cid)
                 if _ci and _ci.get("service") in chatintake.MULTI:
-                    _job = {"type": _ci["service"]}
+                    _job = {"type": _dec if _dec in ("research", "master", "phd") else _ci["service"]}
                     for _k, _v in (_ci["slots"] or {}).items(): _job[_k] = _v
                     if not _job.get("topic"): _job["topic"] = _topic_guess(text)
                     _pend = PENDING.pop(cid, None)
@@ -2968,7 +2977,9 @@ def handle(msg):
         try:
             if job.get("type") in TYPES and text: LASTREQ[cid] = {"ts": time.time(), "job": {k: v for k, v in job.items() if v and k in ("type", "pages", "field", "language", "topic")}}
         except Exception: pass
-        if THESIS_WHATSAPP and job.get("type") in ("master", "phd"): return _thesis_wa(cid)
+        _dec = _thesis_decide(text, job.get("type"))
+        if _dec == "wa": return _thesis_wa(cid)
+        if _dec != job.get("type"): job["type"] = _dec   # a plain "رسالة" is an ordinary research paper, not a thesis
         if job.get("type") in TYPES:
             for kk in ("pages", "field", "language", "topic", "type"):
                 if kk == "pages" and job.get(kk): job[kk] = "".join(ch for ch in str(job[kk]) if ch.isdigit()) or None
