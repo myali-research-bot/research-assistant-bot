@@ -19,6 +19,8 @@ pipeline.SYS_AR = "sys"; pipeline.llm = llm
 pipeline.classify = lambda t, m=None: {"text": "نص"}
 store = types.ModuleType("store")
 store.ON = False
+store.get = lambda p, default=None: default   # the mock must match the store contract bot._state_load calls
+store.get_checked = lambda p: (True, None)
 store._get = lambda p: (None, None)
 store.put = lambda p, d: True
 store.delete = lambda p: None
@@ -48,9 +50,13 @@ def cb(data):
 def msg(text):
     bot.handle({"chat": {"id": CID}, "from": {"id": CID}, "text": text})
 
-# menu shows the CV button
+# the menu is organised in sections: the CV service must be reachable from one of them
 bot.menu(CID)
-check(any("عمل CV" in b for r in sent[-1][2] for b, _ in r), "menu has عمل CV button")
+_found = False
+for _i in range(1, 9):
+    sent.clear(); cb(f"sec:{_i}")
+    if sent and any(d == "o:cv" for r in sent[-1][2] for _b, d in r): _found = True; break
+check(_found, "the CV service is reachable from the menu")
 
 # start flow
 sent.clear(); cb("o:cv")

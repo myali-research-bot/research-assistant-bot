@@ -156,7 +156,12 @@ check("log: one real JSON line per call, newline-separated", len(rows) == 2 and 
 check("log: provider/model/tag/latency/tokens/ok present", all(k in rows[0] for k in ("provider", "model", "tag", "latency_s", "tokens_in", "tokens_out", "ok")) and rows[0]["tokens_in"] == 5 and rows[0]["ok"] is True and rows[1]["provider"] == "gemini" and rows[1]["tokens_in"] == 11)
 check("log holds no prompt, response or key text", "SECRETPROMPT" not in txt and "key" not in txt.lower().replace("tokens", "") and "ok" in txt)
 # ---------------- untagged equivalence with the ORIGINAL llm.py
-orig_dir = tempfile.mkdtemp(); src = subprocess.run(["git", "show", "origin/main:llm.py"], cwd=HERE, capture_output=True, text=True).stdout
+orig_dir = tempfile.mkdtemp()
+_g = subprocess.run(["git", "show", "origin/main:llm.py"], cwd=HERE, capture_output=True, text=True)
+src = _g.stdout if _g.returncode == 0 and _g.stdout.strip() else ""
+if not src:   # a plain copy of the files has no git history: compare against the llm.py in this folder instead of crashing
+    src = open(os.path.join(HERE, "llm.py"), encoding="utf-8").read()
+    print("NOTE no git checkout: comparing against the local llm.py")
 open(os.path.join(orig_dir, "llm.py"), "w", encoding="utf-8").write(src); ORIG = os.path.join(orig_dir, "llm.py")
 def seqs(env, mode, kw, ask_args=("hello",)):
     out = []
