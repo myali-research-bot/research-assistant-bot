@@ -1,0 +1,61 @@
+diff --git a/bot.py b/bot.py
+index c474614..0726bee 100644
+--- a/bot.py
++++ b/bot.py
+@@ -2201,6 +2201,8 @@ def _on_callback_run(cid, data, cq):
+         if not q: return send(cid, "📋 الطابور فاضي دلوقتي.")
+         rows = [[(f"❌ إلغاء رقم {i + 1}", f"qcx:{it['qid']}")] for i, it in enumerate(q)]
+         return ask(cid, "📋 الطابور الحالي:\n" + "\n".join(f"{i + 1}. {it['label']}" for i, it in enumerate(q)), rows)
++    if k == "mj":
++        return _batch_drive(cid) if ((state.get(cid) or {}).get("batch") or {}).get("jobs") else menu(cid)
+     if k == "mjr":
+         import multijob; return multijob.retry(cid, v)
+     if k == "rate":
+@@ -2649,6 +2651,24 @@ def _where(cid):
+     return "القائمة الرئيسية"
+ 
+ 
++def _batch_drive(cid, announce=None):
++    """Drive the open batch to its next question, or to the one-button review.
++    A batch that was already parsed must NEVER fall through to the section menu: on any failure the batch stays
++    in state and he gets one honest line with a resume button instead."""
++    import multijob
++    try:
++        if announce: multijob.announce(cid, announce)
++        return multijob.next_step(cid)
++    except Exception:
++        _elog()
++        try:   # only a batch with nothing left to ask may jump to the one-button review; never build the card on gaps
++            _jobs = ((state.get(cid) or {}).get("batch") or {}).get("jobs") or []
++            if _jobs and not any(multijob.missing(j) for j in _jobs): return multijob.review(cid)
++        except Exception: _elog()
++        return ask(cid, "معلش، حصلت مشكلة وأنا برتّب الأبحاث دي. الطلب محفوظ عندي — اضغط «كمّل» وأكمل من مكانه.",
++                   [[("▶️ كمّل", "mj:go")], [("❌ إلغاء", "m:menu")]])
++
++
+ def handle(msg):
+     cid = msg["chat"]["id"]; uid = msg["from"]["id"]
+     if guard(cid, uid): return
+@@ -2830,13 +2850,19 @@ def handle(msg):
+         if not aw and text and not media:
+             try:
+                 import multijob
++                _bopen = bool(((state.get(cid) or {}).get("batch") or {}).get("jobs"))
++                if _bopen and re.search(r"(الغاء|إلغاء|بلاش|مش عايز|قف|ايقاف|إيقاف|كنسل|cancel)", text or "", re.I):
++                    state.pop(cid, None); return menu(cid)      # a typed cancel always wins over an open batch
++                if _bopen:
++                    return _batch_drive(cid)                    # a batch is open: continue it (a redelivered message must not re-parse or drop to the menu)
+                 if multijob.gate(text):
+                     _jobs = multijob.parse(text)
+                     if _jobs and len(_jobs) >= 2:
+                         state[cid] = {"job": {}, "batch": {"jobs": _jobs}}
+-                        multijob.announce(cid, _jobs)
+-                        return multijob.next_step(cid)
+-            except Exception: _elog()
++                        return _batch_drive(cid, announce=_jobs)
++            except Exception:
++                _elog()
++                if ((state.get(cid) or {}).get("batch") or {}).get("jobs"): return _batch_drive(cid)
+         # several researches in one sentence ("50 بحث"): the batch feature is not available yet, say so warmly and keep the single-request path open
+         _mb = re.search(r"(\d+)\s*(بحث|ابحاث|أبحاث|researches|papers)", text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")), re.I) if (text and not media and not aw) else None
+         if _mb and int(_mb.group(1)) >= 2 and not MULTIJOB_ON:
