@@ -34,6 +34,18 @@ def count_units(path):
 def _pdf_pages(path):
     out = subprocess.run(["pdfinfo", path], capture_output=True, timeout=30).stdout.decode("utf-8", "ignore")
     m = re.search(r"^Pages:\s+(\d+)", out, re.M); return int(m.group(1)) if m else 0
+def pdf_is_scan(path):
+    """True when the PDF has no copyable text on its first and last page (a picture scan). Never raises."""
+    try:
+        pages = _pdf_pages(path)
+        if pages < 1: return False
+        for p in sorted({1, pages}):
+            out = subprocess.run(["pdftotext", "-enc", "UTF-8", "-f", str(p), "-l", str(p), path, "-"],
+                                 capture_output=True, timeout=30).stdout.decode("utf-8", "ignore")
+            if len(re.sub(r"\s", "", out)) >= 25: return False
+        return True
+    except Exception:
+        return False
 def _to_pdf(path, wd):
     try:
         prof = tempfile.mkdtemp(prefix="lo_prof_")   # own LibreOffice profile (parallel conversions)

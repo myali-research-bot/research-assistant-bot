@@ -1271,6 +1271,12 @@ def _prep_translate(cid, spec):
     if not path: send(cid, "مقدرتش أنزّل الملف. ابعته تاني."); return False
     import filetr
     kind, n = filetr.count_units(path)
+    if kind == "pdf":
+        import modB_convert
+        if n > modB_convert.MAX_SCAN_PAGES and filetr.pdf_is_scan(path):
+            send(cid, f"الملف ممسوح ضوئيًا وفيه {n} صفحة، وأقصى عدد بقراه في الملف الواحد {modB_convert.MAX_SCAN_PAGES} صفحة. "
+                      "قسّمه لجزئين وابعتهم واحد ورا التاني، ومش هيتخصم منك حاجة على الطلب ده.")
+            return False
     if kind == "other": send(cid, "نوع الملف ده مش مدعوم للترجمة. المدعوم: Word, PowerPoint, Excel, PDF, نصوص، وصور."); return False
     spec["_units"] = n; spec["_kind"] = kind; spec["_unit"] = {"pptx": "شرائح", "xlsx": "شيتات"}.get(kind, "صفحات")
     return True

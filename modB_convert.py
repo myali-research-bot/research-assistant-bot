@@ -23,7 +23,8 @@ import llm
 FONT = "Simplified Arabic"
 LATIN_FONT = "Calibri"
 DEADLINE_SECONDS = 540          # ~9 minutes, below the 10 minute rule
-MAX_OCR_PAGES = 30
+MAX_OCR_PAGES = 30             # OCR budget inside a text file that also has some picture pages
+MAX_SCAN_PAGES = 50            # a fully scanned file: every page below this is read, above it the request is refused before any charge
 MAX_TEXT_PAGES = 250
 CHUNK_CHARS = 12000
 MAX_CHUNKS = 25
@@ -578,7 +579,7 @@ def _layout_page(pdf, page, deadline):
 def _layout_scanned(pdf_path, low, deadline, progress, res):
     """Scanned PDF: every page goes through the layout reader; pages stay pages (pagebreak between them). None if nothing could be read."""
     import ocr_layout
-    todo = low[:MAX_OCR_PAGES]
+    todo = low[:MAX_SCAN_PAGES]
     docs = {}
     done = 0
     with ThreadPoolExecutor(max_workers=3) as ex:

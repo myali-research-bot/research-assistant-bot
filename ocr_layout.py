@@ -168,6 +168,7 @@ def _merge_row_runs(blocks):
     return out
 
 def _finish(kind, lang, blocks, border=False):
+    _cut = len(blocks) > MAX_BLOCKS
     blocks = _merge_row_runs([x for x in (_norm_block(b) for b in blocks[:MAX_BLOCKS]) if x])
     unc = sum(b["text"].count(UNC) + sum(c.count(UNC) for r in b["rows"] for c in r)
               + sum(g["text"].count(UNC) for g in b.get("segments", [])) for b in blocks)
@@ -178,6 +179,8 @@ def _finish(kind, lang, blocks, border=False):
         alltxt = " ".join(b["text"] + " ".join(" ".join(r) for r in b["rows"]) for b in blocks)
         a, l = len(_AR.findall(alltxt)), len(_LAT.findall(alltxt))
         lang = "ar" if a and a >= 3 * l else ("en" if l and not a else "mixed")
+    if _cut:      # never drop the tail of a page in silence: say it on the page itself
+        blocks.append(_norm_block({"type": "paragraph", "text": f"[الصفحة فيها عناصر أكتر من الحد ({MAX_BLOCKS})، اتعرض أول {MAX_BLOCKS} عنصر فقط]"}))
     return {"kind": kind, "language": lang, "uncertain": unc, "blocks": blocks, "border": bool(border), "_norm": True}
 
 def _plain_fallback(text):
