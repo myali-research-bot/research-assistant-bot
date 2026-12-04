@@ -1,4 +1,6 @@
 import hmac, sys, re, os, time, json, random, threading, traceback, requests, tempfile
+if __name__ != "bot" and __name__ in sys.modules:   # `python bot.py` runs this file as __main__: every "import bot" (multijob, 6 places) must get THIS module, never a second copy with its own empty state
+    sys.modules["bot"] = sys.modules[__name__]
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, router, pipeline, store, tq, backup, watchdog, unitpl
 import commerce_ui as CU
