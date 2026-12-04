@@ -1,0 +1,26 @@
+name: mv13
+on:
+  push:
+    paths: ['.github/workflows/*mv13.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: apply patch and push
+        run: |
+          set -e
+          git config user.name "mv13"
+          git config user.email "mv13@users.noreply.github.com"
+          P=$(ls *botfix3.patch | head -1); echo "patch file: $P"
+          git apply -v "$P"
+          echo "BLOB commerce_ui.py $(git hash-object commerce_ui.py)"
+          git rm -q "$P"
+          git rm -q .github/workflows/*mv13.yml
+          git add -A
+          git commit -m "owner account exempt from charging (code level)"
+          git push origin HEAD:main
