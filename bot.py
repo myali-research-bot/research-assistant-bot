@@ -138,6 +138,9 @@ def sendfile(cid, path, cap=""):
                 try:
                     d = (j.get("result") or {}).get("document") or {}
                     if d.get("file_id"): _HOUT.setdefault(cid, []).append({"fid": d["file_id"], "name": d.get("file_name") or os.path.basename(path), "cap": (cap or "")[:200]})
+                    if cid != OWNER:
+                        try: followup_note(cid, cap or os.path.basename(path))
+                        except Exception: pass
                 except Exception: pass
                 return True
             last = str(j.get("description") or r.status_code)[:120]
@@ -2497,6 +2500,72 @@ def _on_callback_run(cid, data, cq):
         if v not in OTHER: return menu(cid)
         return send(cid, f"{OTHER[v][0]}: ابعتلي النص أو الصوت أو الصورة (ممكن مع تعليمات في الكابشن).")
     if cid in state: step(cid)
+# ------------------------------------------------------------------ one follow-up after a delivery (off until he approves the words)
+FOLLOWUP_DEFAULT = {"on": False, "hours": 6, "text": "وصل الملف؟ لو محتاج أي تعديل ابعتلي هنا وأنا أظبطه."}
+_FU_LAST = [0.0]
+FU_INDEX = "followups/index.json"
+def _followup_cfg():
+    """The switch, the delay and the exact words, all from config/followup.json. Off by default: nothing goes to a
+    customer until the wording is his."""
+    d = store.get("config/followup.json") if store.ON else None
+    c = dict(FOLLOWUP_DEFAULT)
+    if isinstance(d, dict):
+        if isinstance(d.get("on"), bool): c["on"] = d["on"]
+        try: c["hours"] = max(1.0, min(72.0, float(d.get("hours", c["hours"]))))
+        except (TypeError, ValueError): pass
+        t = d.get("text")
+        if isinstance(t, str) and t.strip(): c["text"] = t.strip()[:500]
+    return c
+def _fu_path(cid): return f"followups/{cid}.json"
+def _fu_items(cid):
+    d = store.get(_fu_path(cid)) or {}
+    return [x for x in (d.get("items") or []) if isinstance(x, dict)]
+def followup_note(cid, title):
+    """Remember that this customer received a result, so one follow-up can go out later. Sends nothing."""
+    try:
+        if not store.ON or not _followup_cfg()["on"]: return False
+        items = _fu_items(cid)
+        items.append({"id": f"{int(time.time())}{random.randrange(100, 999)}", "title": (title or "")[:60],
+                      "ts": time.time(), "sent": False})
+        store.put(_fu_path(cid), {"items": items[-20:]})
+        idx = store.get(FU_INDEX) or []
+        idx = [str(x) for x in idx] if isinstance(idx, list) else []
+        if str(cid) not in idx: store.put(FU_INDEX, (idx + [str(cid)])[-500:])
+        return True
+    except Exception: _elog(); return False
+def followup_tick():
+    """Called from the main loop: send each due follow-up once. One message per customer, however many files are due.
+    Does nothing at all while the switch is off."""
+    if not store.ON or time.time() - _FU_LAST[0] < 600: return
+    _FU_LAST[0] = time.time()
+    c = _followup_cfg()
+    if not c["on"]: return
+    idx = store.get(FU_INDEX) or []
+    if not isinstance(idx, list): return
+    now = time.time()
+    for cid in [str(x) for x in idx][:50]:
+        try:
+            items = _fu_items(cid)
+            due = [x for x in items if not x.get("sent") and now - float(x.get("ts") or 0) >= c["hours"] * 3600]
+            if not due: continue
+            send(int(cid), c["text"])
+            for x in due: x["sent"] = True
+            store.put(_fu_path(cid), {"items": items[-20:]})
+        except Exception: _elog(); continue
+def followups_cmd(cid):
+    """Owner: who is waiting on a follow-up and who already got one."""
+    if cid != OWNER: return menu(cid)
+    idx = store.get(FU_INDEX) or []
+    idx = [str(x) for x in idx] if isinstance(idx, list) else []
+    pend = sent = 0
+    for c in idx:
+        for x in _fu_items(c):
+            if x.get("sent"): sent += 1
+            else: pend += 1
+    c = _followup_cfg()
+    head = ("المتابعة شغالة، بعد " + _ar(int(c["hours"])) + " ساعة من التسليم." if c["on"] else "المتابعة مقفولة (مفيش رسالة بتتبعت للعملاء).")
+    return send(cid, "📮 متابعة العملاء\n" + head + "\nمستنيين: " + _ar(pend) + " · اتبعتلهم: " + _ar(sent))
+
 # ------------------------------------------------------------------ encrypted backup of the money data (owner only)
 BK_HOUR = 3            # Egypt hour after which the daily backup is sent
 _BK_LAST = [0.0]; _BK_PEND = {}   # restore previews waiting for the owner's choice: id -> (files, ts)
@@ -2897,6 +2966,9 @@ def handle(msg):
             lines.append(f"{name}: {'✅' if c == 200 else '❌'} {c}")
         up = int((time.time() - START) / 60)
         return send(cid, "فحص الصحة:\n" + "\n".join(lines) + f"\nمدة تشغيل النسخة الحالية: {up} دقيقة")
+    if text.startswith("/followups"):
+        if uid != OWNER: return menu(cid)   # owner-only
+        return followups_cmd(cid)
     if text.startswith("/stats"):
         if uid != OWNER: return menu(cid)   # owner-only
         return stats_screen(cid)
@@ -3555,6 +3627,7 @@ def main():
         try:
             if store.ON and time.time() - _TRSW[0] > 86400: _TRSW[0] = time.time(); tr_sweep()
         except Exception: _elog()
+        watchdog.bg("followups", followup_tick)
         if time.time() - LAST_RW[0] > 300:
             LAST_RW[0] = time.time()
             watchdog.bg("report_watch", report_watch)
