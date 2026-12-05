@@ -93,10 +93,30 @@ def crypto_status():
 # The policy is an explicit allow-list. Anything else in the store is either a declared exclusion or an unknown path,
 # and an unknown path stops the backup instead of being copied silently or dropped silently.
 POLICY_FOLDERS = ("accounts", "accounts_revoked", "ledger", "names", "config", "pay", "roles", "usage", "hist",
-                  "pending", "reg", "refs", "codes_used", "jobs")
-POLICY_SINGLES = ("users.json", "reports.json", "ratings.json", "stats.json", "jobs.json")
-EXCLUDED = ("backup_key.json",)            # never inside an archive
-EXCLUDED_PREFIXES = ("alerts/",)           # the alert channel keeps its own files
+                  "pending", "reg", "refs", "codes_used", "jobs",
+                  "kb")                    # the persistent-keyboard version per chat: an integer, harmless to restore
+POLICY_SINGLES = ("users.json", "reports.json", "ratings.json", "stats.json", "jobs.json",
+                  "prefs.json")            # the only root file that is the user's own data: their preferences
+# Root files and folders that are deliberately NOT in an archive, each for a stated reason. A path here is skipped and
+# named in snapshot["skipped_paths"], never dropped silently; a path in none of these lists still stops the backup.
+EXCLUDED = ("backup_key.json",             # the key never travels inside the archive it opens
+            "backup_state.json",           # which day was last backed up: a stale value could skip a real backup
+            "report_state.json",           # which day the daily report was sent: same reason
+            "menu_mids.json",              # message ids of menus already sent: meaningless after a restart
+            "handover_cids.json",          # who was told about an update: a stale list re-sends to people
+            "unmet.json",                  # unmet-request log, carries the user's own words: analytics, not state
+            "build.json",                  # the commit this process runs: a restored value would be a lie
+            "boot.txt",                    # last boot notice time: a moment that has passed
+            "handover.txt",                # the environment handover flag: tied to this process, not to the data
+            "stats_seed_v2.txt",           # the one-time stats seed marker: restoring it re-runs the seed and doubles counts
+            "users_fix2.txt")              # the one-time users repair marker: same reason
+EXCLUDED_PREFIXES = ("alerts/",           # the alert channel keeps its own files
+                     "state/",            # conversations in flight: resuming a stale step would resume work that is gone
+                     "queue/",            # the waiting queue: stale items would re-run work
+                     "ask/",              # pending button prompts: a stale question must not come back
+                     "tr/",               # saved transcript summaries: private content, large, not recovery state
+                     "bcast/",            # broadcast jobs, including the active one: a restored job could re-send
+                     "bcast_bak/")        # the broadcast job backups: same reason
 
 
 def policy(path):
@@ -144,7 +164,8 @@ def collect():
     if n_acc < MIN_ACCOUNTS or n_led < MIN_LEDGER:
         raise BackupError("refusing an empty or incomplete backup: %d accounts, %d ledger entries" % (n_acc, n_led))
     return out, {"atomic": bool(snap.get("atomic")), "backend": snap.get("backend"), "at": snap.get("at"),
-                 "seen": len(files), "skipped": len(skipped)}
+                 "seen": len(files), "skipped": len(skipped),
+                 "skipped_paths": sorted(skipped)[:50]}   # what was left out, by name, so an exclusion is visible
 
 def _write_atomic(path, blob):
     """Write a temporary file in the same folder, flush it to disk, then rename it into place. A crash leaves either
