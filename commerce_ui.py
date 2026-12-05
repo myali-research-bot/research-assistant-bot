@@ -298,7 +298,14 @@ def price_screen(cid):
     if spec.get("_units"):
         txt += f"\n(الملف: {spec['_units']} {spec.get('_unit') or 'صفحات'}، السعر محسوب على حجمه الفعلي)"
     elif fn in ("translate", "summarize", "rewrite") and not spec.get("text"):
-        txt += "\n(السعر على أول 5 صفحات، وبيتحدد على حجم الملف)"
+        # The quote above is the first band's price (units_of returns 1 when no file or text has arrived yet), so say
+        # which band that is for this service instead of a fixed "first 5 pages", and say what happens above the last
+        # band. Numbers come from the price table itself, never typed here, and no price is touched.
+        _b = C.cfg()["prices"].get(svc) or []
+        _first = _b[0][0] if _b else 1
+        _last = _b[-1][0] if _b else 1
+        _tail = f"، وبعد {B._ar(_last)} صفحة بيتزود {B._ar(C.TAIL_EGP)} جنيه على كل صفحة" if svc in C.TAILED else ""
+        txt += f"\n(السعر لحد {B._ar(_first)} صفحات، ولو الملف أكبر بيتحدد على حجمه الفعلي{_tail})"
     B.ask(cid, txt, rows + [[("❌ إلغاء", "cm:no:" + _tok)]], push=False)
 
 
