@@ -64,7 +64,7 @@ shutil.copytree(A_REC, os.path.join(B, "receipts"))                 # chain.json
 os.makedirs(os.path.join(B, "anchor"))
 shutil.copy2(os.path.join(A, "anchor", "outbox.jsonl"), os.path.join(B, "anchor", "outbox.jsonl"))
 os.makedirs(os.path.join(B, "app"))
-for f in ("backup.py", "backup_receipts.py", "store.py", "store_sql.py", "commerce.py"):
+for f in ("backup.py", "backup_receipts.py", "backup_crypto.py", "store.py", "store_sql.py", "commerce.py"):
     shutil.copy2(f, os.path.join(B, "app", f))
 os.makedirs(os.path.join(B, "home")); os.makedirs(os.path.join(B, "tmp"))
 chk("the private signing key was NOT carried to device B", not os.path.exists(os.path.join(B, "throwaway-signing-key.pem")))

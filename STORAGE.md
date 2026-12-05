@@ -132,3 +132,28 @@ chain head or replace the last verified archive.
 Not done yet, and not claimed: the outside channel is still the local outbox placeholder, so refusing an older archive
 is only as strong as that file until phase 6. Restoring to a different machine with a different operating system and a
 different Python is not tested here; the second environment shares the same interpreter and libraries.
+
+## Phase 5: the archive is sealed by a library, and no old archive is lost
+The hand-written scheme (scrypt + an HMAC keystream) is gone from the write path. `backup_crypto.py` seals new archives
+with a real library and keeps the old format readable for ever.
+
+- Preferred: **age** (X25519) through `pyrage`. Fallback: **AES-256-GCM** through `cryptography`, key from HKDF-SHA256,
+  and the header itself is the additional authenticated data, so a changed header fails decryption.
+- `OMB_CRYPTO=age|aes-256-gcm` forces a backend; the default prefers age and falls back to AES-GCM. Asking for a backend
+  that is not installed is a clear refusal, never a silent switch.
+- Header: `OMB2` + a 4-byte length + JSON with the version, the algorithm, the key id, and the KDF/nonce parameters. An
+  unknown version or algorithm is refused by name (`describe()` says which).
+- `requirements.txt` pins `cryptography==50.0.2` and `pyrage==1.4.0`. On a host without `pyrage` the AES path is used
+  and `backup_crypto_fallback` is alerted once per backup, so nobody has to guess which one wrote an archive.
+- The key comes from `BACKUP_KEY` and nowhere else. No key means no archive: the code never invents one and never writes
+  one into the store. `OLD_BACKUP_KEY` is how the owner offers the previous key while archives made with it still exist.
+- The key registry (`BACKUP_KEYS_DIR`, else `<receipts>/enc-keys`) holds key ids, algorithms and public halves only,
+  folder `0700`, files `0600`. `retire()` refuses while an archive in the folder still needs that key.
+- `reencrypt(path)` seals an existing archive again under a new key as a **new** file with its own receipt; the old file
+  is left untouched. That is how a key that has to be replaced stops being needed without rewriting history.
+- The old format (`OMB1`) is opened only by `_legacy_unseal`, a read-only path that stays for ever. The new path refuses
+  it outright, so the two can never be confused. `testdata/v1-archive.omb` and `testdata/v2-archive.omb` are fixtures
+  that must keep opening.
+
+Any key that ever lived in the old git repository is **exposed** and must be treated as such: keep it only to read old
+archives, make a new one, re-encrypt the archives you still need, then retire it.

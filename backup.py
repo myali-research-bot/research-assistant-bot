@@ -4,58 +4,90 @@ Restore never overwrites silently: it first reports what is missing / different,
 import os, io, json, sys, time, zlib, hmac, hashlib, secrets, traceback
 import store
 
-MAGIC = b"OMB1"
+MAGIC = b"OMB1"                 # the old format: read for ever, never written again
 PREFIXES = ("ledger/", "accounts/", "accounts_revoked/", "names/", "pay/", "roles/", "hist/", "config/", "codes_used/", "refs/")
 SINGLES = ("users.json", "reports.json", "ratings.json", "stats.json", "jobs.json")
 IMMUTABLE = ("ledger/", "names/", "codes_used/")          # created once, never rewritten (same rule as the live code)
 
-def _keymaterial():
-    k = os.environ.get("BACKUP_KEY", "").strip()
-    if k: return k, "env"
-    d = store.get("backup_key.json", None)   # fallback: lives in the store itself, so it does NOT survive loss of the store
-    if not (isinstance(d, dict) and d.get("k")):
-        d = {"k": secrets.token_hex(32), "ts": time.time()}
-        if not store.put("backup_key.json", d): raise RuntimeError("backup key could not be saved")
-    return d["k"], "store"
+import backup_crypto
 
-def _all_keys():
-    out = []
-    k = os.environ.get("BACKUP_KEY", "").strip()
-    if k: out.append(k)
+
+def seal(data, secret):
+    """Seal with the library (age, or AES-256-GCM), behind a versioned header that names the algorithm and the key id."""
+    return backup_crypto.seal(data, secret)
+
+
+def unseal(blob, secret):
+    """Plain bytes from a NEW-format archive, or None. The old format is opened by _legacy_unseal only."""
+    raw, _h = backup_crypto.open_any(blob, [secret])
+    return raw
+
+
+def _legacy_unseal(blob, secret):
+    """The old hand-built scheme (scrypt + HMAC keystream). Read-only, kept for ever so no archive becomes unreadable."""
+    if len(blob) < 4 + 16 + 16 + 32 or blob[:4] != MAGIC:
+        return None
+    salt, nonce, ct, tag = blob[4:20], blob[20:36], blob[36:-32], blob[-32:]
     try:
-        d = store.get("backup_key.json", None)
-        if isinstance(d, dict) and d.get("k") and d["k"] not in out: out.append(d["k"])
-    except Exception: pass
-    return out
+        enc, mac = _legacy_keys(secret, salt)
+    except Exception:
+        return None
+    if not hmac.compare_digest(tag, hmac.new(mac, blob[:-32], hashlib.sha256).digest()):
+        return None
+    return bytes(a ^ b for a, b in zip(ct, _legacy_stream(enc, nonce, len(ct))))
 
-def _keys(secret, salt):
+
+def _legacy_keys(secret, salt):
     m = hashlib.scrypt(secret.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=64)
     return m[:32], m[32:]
 
-def _stream(enc, nonce, n):
+
+def _legacy_stream(enc, nonce, n):
     out = bytearray(); i = 0
     while len(out) < n:
         out += hmac.new(enc, nonce + i.to_bytes(8, "big"), hashlib.sha256).digest(); i += 1
     return bytes(out[:n])
 
-def seal(data, secret):
-    salt, nonce = secrets.token_bytes(16), secrets.token_bytes(16)
-    enc, mac = _keys(secret, salt)
-    ct = bytes(a ^ b for a, b in zip(data, _stream(enc, nonce, len(data))))
-    body = MAGIC + salt + nonce + ct
-    return body + hmac.new(mac, body, hashlib.sha256).digest()
 
-def unseal(blob, secret):
-    """Plain bytes, or None when the key is wrong or the file was altered or damaged."""
-    if len(blob) < 4 + 16 + 16 + 32 or blob[:4] != MAGIC: return None
-    salt, nonce, ct, tag = blob[4:20], blob[20:36], blob[36:-32], blob[-32:]
-    enc, mac = _keys(secret, salt)
-    if not hmac.compare_digest(tag, hmac.new(mac, blob[:-32], hashlib.sha256).digest()): return None
-    return bytes(a ^ b for a, b in zip(ct, _stream(enc, nonce, len(ct))))
+def _keymaterial():
+    """The archive key: from the environment, and nowhere else. A missing key refuses the backup: this code never invents
+    a key and never writes one into the store, because a key that lives with the data it protects protects nothing."""
+    k = os.environ.get("BACKUP_KEY", "").strip()
+    if not k:
+        raise BackupError("no archive key: BACKUP_KEY is not set, so no archive is written")
+    return k, "env"
 
 
-MIN_ACCOUNTS = 1          # a backup with no account and no ledger entry is not a backup: refuse it, loudly
-MIN_LEDGER = 1
+def _all_keys():
+    """Every key this process may try when opening an archive: the environment's, plus an older one the owner passes in
+    OLD_BACKUP_KEY while archives made with it still exist. Nothing is read from the store."""
+    out = []
+    for name in ("BACKUP_KEY", "OLD_BACKUP_KEY"):
+        k = os.environ.get(name, "").strip()
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
+def _open(blob):
+    """(plain bytes or None, header). New format first, then the old one, for ever."""
+    raw, hdr = backup_crypto.open_any(blob, _all_keys())
+    if raw is None and isinstance(blob, (bytes, bytearray)) and bytes(blob[:4]) == MAGIC:
+        for s in _all_keys():
+            raw = _legacy_unseal(blob, s)
+            if raw is not None:
+                break
+    return raw, hdr
+
+
+def crypto_status():
+    """What this host can actually do: which backends are importable, and which one would be used to write."""
+    libs = backup_crypto.available()
+    try:
+        chosen = backup_crypto.backend()
+    except Exception as ex:
+        chosen = "none: %s" % ex
+    return {"age": libs["age"], "aes": libs["aes"], "write_with": chosen}
 
 
 # The policy is an explicit allow-list. Anything else in the store is either a declared exclusion or an unknown path,
@@ -77,6 +109,10 @@ def policy(path):
     if "/" in path and head in POLICY_FOLDERS and path.endswith(".json"):
         return "in"
     return "unknown"
+
+
+MIN_ACCOUNTS = 1          # a backup with no account and no ledger entry is not a backup: refuse it, loudly
+MIN_LEDGER = 1
 
 
 def wanted(p):
@@ -153,13 +189,21 @@ def make(path_dir):
     empty, incomplete or unverifiable archive is never reported as success."""
     p = None
     try:
+        secret, src = _keymaterial()          # no key: stop before collecting anything
         files, snap = collect()
         if not snap["atomic"]:
             alert("backup_not_snapshot", "this store cannot give a single-instant snapshot: the archive may mix moments",
                   {"backend": snap["backend"]})
-        secret, src = _keymaterial()
+        st = crypto_status()
+        if st["write_with"] == backup_crypto.ALG_AES and not st["age"]:
+            alert("backup_crypto_fallback", "pyrage (age) is not installed: archives are written with AES-256-GCM", st)
+        try:
+            backup_crypto.register(secret)
+        except Exception as ex:
+            alert("backup_key_registry", "the key registry could not be updated: %s" % ex, {})
         name = "backup-" + time.strftime("%Y-%m-%d-%H%M%S", time.gmtime(time.time() + 7200)) + "-" + secrets.token_hex(3) + ".omb"
-        payload = {"v": 2, "ts": time.time(), "name": name, "files": files, "manifest": manifest(files), "snapshot": snap}
+        payload = {"v": 2, "ts": time.time(), "name": name, "key_id": backup_crypto.key_id(secret),
+                   "files": files, "manifest": manifest(files), "snapshot": snap}
         raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
         blob = seal(raw, secret)
         p = os.path.join(path_dir, name)
@@ -219,12 +263,36 @@ def restore_checked(path, scratch=None):
     return rep
 
 
+def reencrypt(path, new_secret=None, out_dir=None):
+    """Seal an existing archive again under a new key, as a NEW archive with its own receipt, leaving the old file exactly
+    as it is. This is how an archive made with a key that has to be replaced stays readable: nothing is rewritten in
+    place, so a failure here cannot cost the archive we already have."""
+    with open(path, "rb") as f:
+        blob = f.read()
+    d = read_full(blob)
+    if d is None:
+        alert("reencrypt_failed", "the archive could not be opened, so it was not re-encrypted", {"path": path})
+        raise BackupError("archive unreadable: " + os.path.basename(path))
+    secret = (new_secret or os.environ.get("BACKUP_KEY", "")).strip()
+    if not secret:
+        raise BackupError("no new key: BACKUP_KEY is not set")
+    payload = {k: d[k] for k in ("v", "ts", "files", "manifest", "snapshot") if k in d}
+    name = os.path.basename(path).replace(".omb", "") + "-rekey-" + secrets.token_hex(3) + ".omb"
+    payload["name"] = name
+    payload["key_id"] = backup_crypto.key_id(secret)
+    payload["reencrypted_from"] = os.path.basename(path)
+    raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
+    out_dir = out_dir or os.path.dirname(os.path.abspath(path))
+    p = os.path.join(out_dir, name)
+    _write_atomic(p, seal(raw, secret))
+    _verify_written(p, len(payload["files"]))
+    _record_receipt(p, name)
+    return p
+
+
 def read(blob):
     """Decrypt and parse; returns the files dict or None."""
-    raw = None
-    for secret in _all_keys():   # the independent key first; older backups made with the store-held key still open
-        raw = unseal(blob, secret)
-        if raw is not None: break
+    raw, _hdr = _open(blob)
     if raw is None: return None
     try:
         d = json.loads(zlib.decompress(raw).decode())
@@ -327,11 +395,7 @@ def manifest(files):
 
 def read_full(blob):
     """The whole archive: {v, ts, files, manifest}. None when the key is wrong or the archive was altered or damaged."""
-    raw = None
-    for secret in _all_keys():
-        raw = unseal(blob, secret)
-        if raw is not None:
-            break
+    raw, hdr = _open(blob)
     if raw is None:
         return None
     try:

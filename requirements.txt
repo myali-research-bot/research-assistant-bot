@@ -9,3 +9,5 @@ imageio-ffmpeg
 openpyxl
 numpy
 reportlab
+cryptography==50.0.2            # archive sealing (AES-256-GCM + HKDF): the fallback that must always be there
+pyrage==1.4.0                   # age (X25519): the preferred way to seal an archive, used when installed
