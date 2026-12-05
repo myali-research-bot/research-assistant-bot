@@ -27,8 +27,8 @@ open; their manifest is rebuilt from what they carry.
 
 ## Phase 1: a backup is never empty, never silent
 `collect()` now uses a strict listing (`walk_strict`, added to both backends) so a failed listing raises instead of
-looking like an empty store, refuses a backup with no account or no ledger entry (`BACKUP_ALLOW_EMPTY=1` is the
-deliberate, alerted escape hatch), and `make()` writes the archive to a temporary file, flushes it, renames it into
+looking like an empty store, and refuses a backup with no account or no ledger entry. There is no override: no
+environment variable and no flag can make an empty archive. `make()` writes the archive to a temporary file, flushes it, renames it into
 place, then reads it back and checks it opens with every file and every checksum. Any failure alerts and raises, and no
 half or empty file is left behind. The alert goes to its own folder first (`BACKUP_ALERTS_DIR`, else `ALERTS_DIR`, else
 `/var/lib/omb/alerts`) plus stderr; the copy inside the data store is a convenience whose failure is printed, not

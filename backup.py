@@ -82,10 +82,7 @@ def collect():
     n_acc = sum(1 for p in out if p.startswith("accounts/") and p.count("/") == 1 and p.endswith(".json"))
     n_led = sum(1 for p in out if p.startswith("ledger/") and p.count("/") == 2 and p.endswith(".json"))
     if n_acc < MIN_ACCOUNTS or n_led < MIN_LEDGER:
-        if os.environ.get("BACKUP_ALLOW_EMPTY", "").strip() != "1":
-            raise BackupError("refusing an empty or incomplete backup: %d accounts, %d ledger entries" % (n_acc, n_led))
-        alert("backup_empty_allowed", "an empty or incomplete backup was allowed on purpose",
-              {"accounts": n_acc, "ledger": n_led})
+        raise BackupError("refusing an empty or incomplete backup: %d accounts, %d ledger entries" % (n_acc, n_led))
     return out
 
 def _write_atomic(path, blob):

@@ -63,6 +63,21 @@ def s_sqlite_empty():
     chk("and the refusal is alerted locally", "backup_failed" in alert_text(), alert_text()[-160:])
 
 
+def s_allow_empty_ignored():
+    """The old escape hatch is gone: the environment variable is ignored, and the string cannot come back silently."""
+    import backup as B
+    d = tempfile.mkdtemp()
+    try:
+        B.make(d)
+        chk("the old escape hatch cannot produce an empty backup", False, "make returned normally")
+    except Exception as ex:
+        chk("the old escape hatch cannot produce an empty backup", "empty or incomplete" in str(ex), repr(ex))
+    chk("and still no archive file is written", ombs(d) == [], ombs(d))
+    chk("and no 'allowed' alert exists any more", "backup_empty_allowed" not in alert_text(), alert_text()[-160:])
+    src = open(B.__file__, encoding="utf-8").read()
+    chk("and the variable name is gone from the code", "BACKUP_ALLOW_EMPTY" not in src, [l for l in src.splitlines() if "ALLOW_EMPTY" in l][:2])
+
+
 def s_sqlite_no_ledger():
     import store, commerce as C, backup as B
     C.create_account("متجر بلا قيود", tg_id=992001, role="m", auto=True)
@@ -198,6 +213,7 @@ def s_fault_bad_archive():
 
 SCENARIOS = [
     ("sqlite_empty", s_sqlite_empty, {"STORE_BACKEND": "sqlite"}),
+    ("allow_empty_ignored", s_allow_empty_ignored, {"STORE_BACKEND": "sqlite", "BACKUP_ALLOW_EMPTY": "1"}),
     ("sqlite_no_ledger", s_sqlite_no_ledger, {"STORE_BACKEND": "sqlite"}),
     ("sqlite_ok", s_sqlite_ok, {"STORE_BACKEND": "sqlite"}),
     ("sqlite_corrupt", s_sqlite_corrupt, {"STORE_BACKEND": "sqlite"}),
