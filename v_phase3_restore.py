@@ -130,7 +130,7 @@ import sqlite3
 c = sqlite3.connect(BDB); c.execute("UPDATE files SET body=? WHERE path=?", (json.dumps({"points": 1}, ensure_ascii=False), led)); c.commit(); c.close()
 rep2 = B.restore(full["files"], overwrite=True)
 after = storefiles(BDB)
-chk("an immutable ledger entry is never overwritten by a restore", json.loads(after[led]) == {"points": 1} and rep2["left_different"] >= 1, (after[led], rep2))
+chk("an immutable ledger entry is never overwritten by a restore", json.loads(after[led]) == {"points": 1} and rep2["skipped_immutable"] >= 1, (after[led], rep2))
 
 print("TOTAL %d/%d" % (N[0] - len(FAILS), N[0]))
 print("ALL CHECKS PASSED" if not FAILS else "FAILED: " + ", ".join(FAILS))

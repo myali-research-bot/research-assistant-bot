@@ -158,10 +158,10 @@ def make(path_dir):
             alert("backup_not_snapshot", "this store cannot give a single-instant snapshot: the archive may mix moments",
                   {"backend": snap["backend"]})
         secret, src = _keymaterial()
-        payload = {"v": 2, "ts": time.time(), "files": files, "manifest": manifest(files), "snapshot": snap}
+        name = "backup-" + time.strftime("%Y-%m-%d-%H%M%S", time.gmtime(time.time() + 7200)) + "-" + secrets.token_hex(3) + ".omb"
+        payload = {"v": 2, "ts": time.time(), "name": name, "files": files, "manifest": manifest(files), "snapshot": snap}
         raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
         blob = seal(raw, secret)
-        name = "backup-" + time.strftime("%Y-%m-%d-%H%M%S", time.gmtime(time.time() + 7200)) + "-" + secrets.token_hex(3) + ".omb"
         p = os.path.join(path_dir, name)
         _write_atomic(p, blob)
         _verify_written(p, len(files))
@@ -244,22 +244,71 @@ def diff(files):
     return missing, diffr, same
 
 def restore(files, overwrite=False):
-    """Recreate missing files; with overwrite also replace differing mutable ones (never ledger/names: those are immutable). Returns counts."""
-    missing, diffr, _same = diff(files)
-    made = over = bad = skipped = 0
-    for p in missing:
-        try: d = json.loads(files[p])
-        except Exception: bad += 1; continue
-        ok = store.create(p, d) if p.startswith(IMMUTABLE) else store.put(p, d)
-        if ok is True or ok == "exists": made += 1
-        else: bad += 1
-    for p in diffr:
-        if not overwrite or p.startswith(IMMUTABLE): skipped += 1; continue
-        try: ok = store.put(p, json.loads(files[p]))
-        except Exception: ok = False
-        if ok: over += 1
-        else: bad += 1
-    return {"created": made, "overwritten": over, "failed": bad, "left_different": skipped}
+    """Recreate the archive's files in the target store: missing ones created, differing ones replaced only with
+    overwrite (and never ledger/names/codes_used, which are immutable). Every write is read back and compared, and any
+    unreadable existing file, failed write or bad body raises after an alert. Counters are kept apart so a file that
+    could not be read is never counted as created."""
+    counts = {"created": 0, "present_same": 0, "present_different": 0, "overwritten": 0,
+              "skipped_immutable": 0, "failed": 0, "unreadable": 0}
+    checked = getattr(store, "get_checked", None)
+    for p in sorted(files):
+        try:
+            want = json.loads(files[p])
+        except Exception:
+            counts["failed"] += 1
+            alert("restore_failed", "a file in the archive has no usable body", {"path": p})
+            raise BackupError("unreadable body in the archive: " + p)
+        if checked is not None:
+            ok_read, cur = checked(p)
+        else:
+            cur = store.get_text(p)
+            ok_read = True
+        if ok_read is False:
+            counts["unreadable"] += 1
+            alert("restore_failed", "an existing file could not be read: it is not treated as missing", {"path": p})
+            raise BackupError("unreadable existing file: " + p)
+        if cur is not None:
+            if _canon_text(cur if isinstance(cur, str) else json.dumps(cur, ensure_ascii=False)) == _canon_text(files[p]):
+                counts["present_same"] += 1
+                continue
+            counts["present_different"] += 1
+            if not overwrite or p.startswith(IMMUTABLE):
+                counts["skipped_immutable"] += 1
+                continue
+            try:
+                ok = store.put(p, want)
+            except Exception:
+                ok = False
+            if ok:
+                counts["overwritten"] += 1
+        else:
+            try:
+                ok = store.create(p, want) if p.startswith(IMMUTABLE) else store.put(p, want)
+            except Exception:
+                ok = False
+            if ok is True:
+                counts["created"] += 1
+            elif ok == "exists":          # it appeared between the read and the write: read it back and compare
+                back = store.get_text(p)
+                if back is not None and _canon_text(back) == _canon_text(files[p]):
+                    counts["present_same"] += 1
+                    continue
+                counts["failed"] += 1
+                alert("restore_failed", "a file already existed and differs from the archive", {"path": p})
+                raise BackupError("already exists and differs: " + p)
+        if ok is not True:
+            counts["failed"] += 1
+            alert("restore_failed", "a file could not be written during the restore", {"path": p, "result": ok})
+            raise BackupError("write failed during restore: " + p)
+        back = store.get_text(p)
+        if back is None or _canon_text(back) != _canon_text(files[p]):
+            counts["failed"] += 1
+            alert("restore_failed", "a file did not come back as it was written", {"path": p})
+            raise BackupError("read-back mismatch after restore: " + p)
+    if counts["failed"] or counts["unreadable"]:
+        alert("restore_failed", "the restore did not complete", counts)
+        raise BackupError("restore incomplete: %r" % (counts,))
+    return counts
 
 
 # ---- checksum manifest, restore test, and an alert when a restore cannot be trusted -------------------------------
@@ -318,18 +367,22 @@ def balances(files):
     derived). Returns {accounts:{acct:{available,held,entries}}, entries, points, per_account}."""
     import commerce as C
     by = {}
-    for p, t in files.items():
+    for p, t in sorted(files.items()):
         if not p.startswith("ledger/"):
             continue
         parts = p.split("/")
-        if len(parts) != 3:
-            continue
+        if len(parts) != 3 or not parts[2].endswith(".json"):
+            alert("restore_failed", "a ledger path in the archive is not shaped like an entry", {"path": p})
+            raise BackupError("unexpected ledger path: " + p)
         try:
             e = json.loads(t)
         except Exception:
-            continue
-        if isinstance(e, dict) and e.get("id"):
-            by.setdefault(parts[1], []).append(e)
+            alert("restore_failed", "a ledger entry in the archive cannot be read", {"path": p})
+            raise BackupError("unreadable ledger entry: " + p)
+        if not (isinstance(e, dict) and e.get("id")):
+            alert("restore_failed", "a ledger entry in the archive has no id", {"path": p})
+            raise BackupError("ledger entry without an id: " + p)
+        by.setdefault(parts[1], []).append(e)
     out = {}
     for acct, ents in by.items():
         ents.sort(key=lambda e: (e.get("ts", 0), e.get("id", "")))
@@ -380,43 +433,279 @@ def alert(kind, msg, extra=None):
     return rec
 
 
-def restore_test(blob, scratch=None):
-    """Open an archive, check every checksum, rebuild the balances from its ledger, put the files back into an empty
-    store and compare counts and sums. Raises BackupError (after alerting) when the archive cannot be trusted."""
-    d = read_full(blob)
+# ---- what the archive's own content has to satisfy before it is restored -----------------------------------------
+def _cfg_from(files):
+    """The commerce config as the archive carries it, so the checks use the archive's own prices, not today's."""
+    import commerce as C
+    c = json.loads(json.dumps(C.DEFAULT_CFG))
+    t = files.get("config/commerce.json")
+    if t:
+        try:
+            o = json.loads(t)
+        except Exception:
+            return c
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if isinstance(v, dict) and isinstance(c.get(k), dict):
+                    c[k].update(v)
+                else:
+                    c[k] = v
+    return c
+
+
+def integrity(files):
+    """Rules the archive has to satisfy on its own: every entry readable and shaped like an entry, entry ids unique,
+    movement keys unique inside an account, every entry belonging to an account that is in the archive, every settle or
+    release pointing at a hold that exists, and every amount the config can check matching the config (a top-up's points
+    and EGP against its pack, a refund's returned EGP against the fee rule). A stored balance, if one ever appears in an
+    account record, must equal the balance the ledger derives. Returns a report; any problem makes it not ok."""
+    cfgd = _cfg_from(files)
+    problems = []
+    accts = {p.split("/")[1][:-5] for p in files if p.startswith("accounts/") and p.endswith(".json") and p.count("/") == 1}
+    revoked = {p.split("/")[1][:-5] for p in files if p.startswith("accounts_revoked/") and p.endswith(".json") and p.count("/") == 1}
+    ids, keys, by_acct = {}, {}, {}
+    for p, t in sorted(files.items()):
+        if not p.startswith("ledger/"):
+            continue
+        parts = p.split("/")
+        if len(parts) != 3 or not parts[2].endswith(".json"):
+            problems.append("unexpected ledger path: " + p)
+            continue
+        try:
+            e = json.loads(t)
+        except Exception:
+            problems.append("unreadable ledger entry: " + p)
+            continue
+        if not (isinstance(e, dict) and e.get("id")):
+            problems.append("ledger entry without an id: " + p)
+            continue
+        acct = parts[1]
+        if acct not in accts and acct not in revoked:
+            problems.append("ledger entry for an account that is not in the archive: " + p)
+        if e["id"] in ids:
+            problems.append("duplicate entry id %s in %s and %s" % (e["id"], ids[e["id"]], p))
+        ids[e["id"]] = p
+        # the movement key is the id itself for keyed entries: commerce builds "e-" + the key (topup-<ref>, hold-<job>, ...)
+        k = e.get("key") or (e["id"][2:] if str(e["id"]).startswith("e-") else None)
+        if k:
+            if (acct, k) in keys:
+                problems.append("duplicate movement key %s in account %s: %s and %s" % (k, acct, keys[(acct, k)], p))
+            keys[(acct, k)] = p
+        by_acct.setdefault(acct, []).append((p, e))
+
+    packs = cfgd.get("packs") or {}
+    for acct, ents in sorted(by_acct.items()):
+        holds = {e["id"] for _p, e in ents if e.get("type") == "hold"}
+        for p, e in ents:
+            t = e.get("type")
+            if t == "topup":
+                pack = packs.get(e.get("pack") or "")
+                if not isinstance(pack, dict):
+                    problems.append("topup with a pack the config does not know: " + p)
+                else:
+                    if e.get("amt") != pack.get("points"):
+                        problems.append("topup amount %r does not match pack %r (%r points): %s"
+                                        % (e.get("amt"), e.get("pack"), pack.get("points"), p))
+                    if "egp" in e and e.get("egp") != pack.get("egp"):
+                        problems.append("topup egp %r does not match pack %r (%r): %s"
+                                        % (e.get("egp"), e.get("pack"), pack.get("egp"), p))
+            elif t == "refund":
+                try:
+                    want = max(0, int(e.get("amt") or 0) * int(cfgd.get("point_egp") or 0)
+                               - int(cfgd.get("refund_fee_egp") or 0))
+                except Exception:
+                    want = None
+                if want is not None and "egp_back" in e and e.get("egp_back") != want:
+                    problems.append("refund gives back %r EGP, the fee rule says %r: %s" % (e.get("egp_back"), want, p))
+            elif t in ("settle", "release"):
+                h = e.get("hold")
+                if h and h not in holds:
+                    problems.append("%s points at a hold that is not in the account: %s" % (t, p))
+
+    import commerce as C
+    derived = {a: C.compute([e for _p, e in ents]) for a, ents in by_acct.items()}
+    stored_fields = 0
+    for p, t in sorted(files.items()):
+        if not (p.startswith("accounts/") and p.endswith(".json") and p.count("/") == 1):
+            continue
+        try:
+            a = json.loads(t)
+        except Exception:
+            problems.append("unreadable account record: " + p)
+            continue
+        if not isinstance(a, dict):
+            problems.append("account record is not an object: " + p)
+            continue
+        d = derived.get(str(a.get("no")), {})
+        for fld, dk in (("balance", "available"), ("available", "available"), ("held", "held")):
+            if fld in a:
+                stored_fields += 1
+                if a.get(fld) != d.get(dk):
+                    problems.append("stored %s %r in %s, the ledger derives %r" % (fld, a.get(fld), p, d.get(dk)))
+    return {"ok": not problems, "problems": problems, "entries": len(ids), "accounts": len(accts),
+            "movement_keys": len(keys), "stored_balance_fields": stored_fields}
+
+
+def _canon_text(t):
+    try:
+        return json.dumps(json.loads(t), sort_keys=True, ensure_ascii=False)
+    except Exception:
+        return t
+
+
+def _store_fingerprint():
+    """A hash of everything in the live store, so a restore can prove it did not touch it."""
+    try:
+        snap = store.snapshot()
+        return hashlib.sha256(json.dumps(snap.get("files") or {}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    except Exception as ex:
+        return "unavailable: %r" % (ex,)
+
+
+def _read_db_rows(db):
+    """Every row of a second database, read straight from the file: what actually landed there."""
+    import sqlite3
+    c = sqlite3.connect(db)
+    try:
+        rows = c.execute("SELECT path, body FROM files ORDER BY path").fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    finally:
+        c.close()
+    return {p: t for p, t in rows}
+
+
+# ---- a real restore, into a second real database ------------------------------------------------------------------
+CHILD = """
+import os, sys, json
+sys.path.insert(0, os.environ.get("OMB_CODE_DIR") or ".")
+import backup as B
+blob = open(os.environ["OMB_ARCHIVE"], "rb").read()
+files = B.read(blob)
+if files is None:
+    print(json.dumps({"error": "archive unreadable"})); sys.exit(3)
+rep = B.restore(files, overwrite=os.environ.get("OMB_OVERWRITE") == "1")
+print(json.dumps(rep))
+"""
+
+
+def restore_into(archive_path, target_dir=None, overwrite=False, keep=False):
+    """Restore an archive into a SECOND, empty database in a temporary folder (0700, database 0600), using the same six
+    store functions in a separate process, then prove what landed there: every file byte-for-byte against the archive,
+    every balance re-derived from the second database's own ledger, and the live store untouched (fingerprint before and
+    after). The temporary folder is removed unless keep. Returns a report; anything wrong raises after an alert."""
+    import subprocess, tempfile, shutil
+    with open(archive_path, "rb") as f:
+        blob = f.read()
+    d = read_full(blob)                       # open it first: a damaged or wrongly-keyed file says so, plainly
     if d is None:
         alert("restore_failed", "the archive could not be opened: wrong key, or the file was altered or damaged")
         raise BackupError("archive unreadable")
+    v = verify_archive(archive_path)          # then prove it is the one we made, and the newest one
+    if v["status"] != "verified_latest":
+        allow = (os.environ.get("ALLOW_UNVERIFIED_RESTORE", "").strip() == "1" if v["status"] == "unverified"
+                 else os.environ.get("ALLOW_OLDER_RESTORE", "").strip() == "1")
+        if not allow:
+            alert("restore_refused", "refusing to restore: %s" % v["reason"], {"status": v["status"], "seq": v.get("seq")})
+            raise BackupError("archive not trusted: " + v["reason"])
+        alert("restore_untrusted_allowed", "restoring an archive that is not the trusted latest: %s" % v["reason"],
+              {"status": v["status"], "seq": v.get("seq")})
     files, man = d["files"], d.get("manifest") or {}
     ok, problems = verify(files, man)
     if not ok:
         alert("restore_failed", "the checksum manifest does not match the contents", {"problems": problems[:20]})
         raise BackupError("manifest mismatch: %s" % ", ".join(problems[:5]))
-    src = balances(files)
-    # put every file back into an empty store and read it out again: same counts, same sums, same bytes
-    sc = scratch if scratch is not None else {}
-    for p, t in files.items():
+    integ = integrity(files)
+    if not integ["ok"]:
+        alert("restore_failed", "the archive fails its own integrity rules", {"problems": integ["problems"][:20]})
+        raise BackupError("integrity: %s" % "; ".join(integ["problems"][:3]))
+
+    tmp = target_dir or tempfile.mkdtemp(prefix="omb-restore-")
+    os.makedirs(tmp, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(tmp, 0o700)
+    except Exception:
+        pass
+    db = os.path.join(tmp, "restored.db")
+    fp_before = _store_fingerprint()
+    env = dict(os.environ, STORE_BACKEND="sqlite", STORE_SQLITE=db, OMB_ARCHIVE=archive_path,
+               OMB_OVERWRITE="1" if overwrite else "0",
+               OMB_CODE_DIR=os.path.dirname(os.path.abspath(__file__)))
+    try:
+        r = subprocess.run([sys.executable, "-c", CHILD], env=env, capture_output=True, text=True, timeout=600)
+    except Exception as ex:
+        alert("restore_failed", "the second database could not be filled: %s" % ex, {"dir": tmp})
+        raise BackupError("second database failed: %r" % (ex,))
+    if r.returncode != 0:
+        tail = (r.stderr or "").strip().splitlines()[-3:]
+        alert("restore_failed", "the restore into the second database failed", {"rc": r.returncode, "stderr": tail})
+        raise BackupError("restore into the second database failed: " + " | ".join(tail))
+    try:
+        rep = json.loads((r.stdout or "").strip().splitlines()[-1])
+    except Exception:
+        alert("restore_failed", "the second database reported nothing usable", {"stdout": (r.stdout or "")[-200:]})
+        raise BackupError("second database reported nothing usable")
+    if rep.get("error"):
+        alert("restore_failed", "the second database could not read the archive", rep)
+        raise BackupError("second database: " + str(rep["error"]))
+    try:
+        os.chmod(db, 0o600)
+    except Exception:
+        pass
+
+    rows = _read_db_rows(db)
+    missing = sorted(p for p in files if p not in rows)
+    extra = sorted(p for p in rows if p not in files)
+    different = sorted(p for p in files if p in rows and _canon_text(rows[p]) != _canon_text(files[p]))
+    bal_archive = balances(files)
+    bal_second = balances(rows) if rows else {"accounts": {}, "entries": 0, "points": 0}
+    bal_same = (bal_archive["entries"] == bal_second["entries"] and bal_archive["points"] == bal_second["points"]
+                and all(bal_archive["accounts"][a]["available"] == bal_second["accounts"].get(a, {}).get("available")
+                        and bal_archive["accounts"][a]["held"] == bal_second["accounts"].get(a, {}).get("held")
+                        for a in bal_archive["accounts"]))
+    fp_after = _store_fingerprint()
+    removed = False
+    if not keep:
         try:
-            sc[p] = json.loads(t)
-        except Exception:
-            sc[p] = t
-    back = {}
-    for p in sorted(files):
-        v = sc.get(p)
-        if v is None:
-            alert("restore_failed", "a file did not come back after the restore", {"path": p})
-            raise BackupError("restore lost a file: " + p)
-        back[p] = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, sort_keys=True)
-    dst = balances(back)
-    if src["entries"] != dst["entries"] or src["points"] != dst["points"]:
-        alert("restore_failed", "the rebuilt balances do not match the archive",
-              {"src": {"entries": src["entries"], "points": src["points"]},
-               "dst": {"entries": dst["entries"], "points": dst["points"]}})
-        raise BackupError("balance mismatch after restore")
-    for acct, v in src["accounts"].items():
-        w = dst["accounts"].get(acct) or {}
-        if v["available"] != w.get("available") or v["held"] != w.get("held"):
-            alert("restore_failed", "an account balance differs after the restore", {"account": acct, "was": v, "now": w})
-            raise BackupError("account %s differs after restore" % acct)
-    return {"ok": True, "files": len(files), "accounts": len(src["accounts"]), "entries": src["entries"],
-            "points": src["points"], "manifest": man.get("count"), "checksums": len(problems) == 0}
+            shutil.rmtree(tmp)
+            removed = not os.path.exists(tmp)
+        except Exception as ex:
+            alert("restore_cleanup_failed", "the temporary restore folder could not be removed: %s" % ex, {"dir": tmp})
+    report = {"ok": (not missing and not extra and not different and bal_same and fp_before == fp_after),
+              "verification": v, "second_database": db, "temp_dir": tmp, "temp_removed": removed,
+              "files": len(files), "landed": len(rows), "missing": missing[:10], "extra": extra[:10],
+              "different": different[:10], "balances_match": bal_same,
+              "entries": bal_second["entries"], "points": bal_second["points"],
+              "accounts": len(bal_second["accounts"]), "integrity": integ,
+              "store_untouched": fp_before == fp_after, "counters": rep,
+              "manifest": man.get("count"), "checksums": True}
+    if not report["ok"]:
+        alert("restore_failed", "the restore into the second database does not match the archive",
+              {"missing": report["missing"], "extra": report["extra"], "different": report["different"],
+               "balances_match": bal_same, "store_untouched": report["store_untouched"]})
+        raise BackupError("restore mismatch: %s" % (report["missing"] or report["different"] or report["extra"]
+                                                    or ("balances" if not bal_same else "store touched")))
+    return report
+
+
+def restore_test(blob, scratch=None):
+    """The real thing now: write the archive to a temporary file and restore it into a second database, then compare.
+    Kept as a function so every existing caller keeps working; `scratch` is accepted and ignored (there is no in-memory
+    stand-in any more)."""
+    import tempfile, shutil
+    d = tempfile.mkdtemp(prefix="omb-blob-")
+    try:
+        os.chmod(d, 0o700)
+        d0 = read_full(blob) or {}
+        p = os.path.join(d, d0.get("name") or "archive.omb")   # its own name, so its receipt can vouch for it
+        with open(p, "wb") as f:
+            f.write(blob)
+        os.chmod(p, 0o600)
+        return restore_into(p, keep=True)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def restore_checked(path, scratch=None):
+    """A restore that proves the archive first (signed receipt chain + published head), then restores it for real."""
+    return restore_into(path)

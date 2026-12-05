@@ -103,3 +103,32 @@ The outside channel is `ANCHOR_OUTBOX`: one line per publication, appended to a 
 transport is not wired yet (no token, no account, nothing purchased). Until it is a real channel off the device, a local
 attacker who can rewrite both the chain and that file can still present an older archive as current. Phase 6 replaces it
 with the real external alert channel.
+
+## Phase 4: a real restore, into a second database, that can fail
+`restore_test()` used to restore into a dictionary and then compare the archive with itself. It proved nothing. Now:
+
+- `backup.integrity(files)` checks the archive on its own before anything is written: every ledger entry readable and
+  shaped like an entry (an unreadable one names its file and stops the restore), entry ids unique, movement keys unique
+  inside an account, every entry belonging to an account that is in the archive, every settle/release pointing at a hold
+  that exists, every top-up amount and EGP matching its pack in the archive's own config, every refund matching the fee
+  rule, and any stored balance matching the balance the ledger derives. Accounts carry no stored balance today; if one
+  ever appears it is compared, not trusted.
+- `backup.restore_into(archive_path)` fills a **second real database** in a temporary folder (`0700`, database `0600`)
+  through the same six store functions, in a **separate process**, then reads that database back and compares every file
+  with the archive, re-derives every balance from the second database's own ledger, and fingerprints the live store
+  before and after to prove it was not touched. The temporary folder is removed unless `keep`.
+- `backup.restore(files)` keeps its counters apart: created, present_same, present_different, overwritten,
+  skipped_immutable, failed, unreadable. A file that cannot be read is never counted as created: it stops the restore.
+  Every write is read back and compared, and a failed write or a read-back mismatch alerts and raises.
+- `restore_test(blob)` now writes the archive to a temporary file under its own name and runs the real restore, so every
+  existing caller gets the real thing. `restore_checked(path)` proves the receipt chain first, then restores for real.
+
+A restore on a separate environment is covered by `t_restoreoffsite.py`: two folders stand in for two machines, device B
+gets only the archives, the receipt chain, the public keys, the encryption key and the published head (read from the
+outside channel), never the private signing key, and runs with an empty environment. Device A is then deleted and B
+still verifies and restores. An unsigned backup on B is written, alerted, refused for a restore, and does not move the
+chain head or replace the last verified archive.
+
+Not done yet, and not claimed: the outside channel is still the local outbox placeholder, so refusing an older archive
+is only as strong as that file until phase 6. Restoring to a different machine with a different operating system and a
+different Python is not tested here; the second environment shares the same interpreter and libraries.
