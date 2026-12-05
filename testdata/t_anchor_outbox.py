@@ -224,6 +224,23 @@ chk("no store path and no user data",
     all("/tmp" not in t and "users.json" not in t and "roles/" not in t for t in texts), texts)
 chk("no file content: every notice is short", all(len(t) < 200 for t in texts), [len(t) for t in texts])
 
+print()
+print("9) the bot's answer is what decides 'sent'")
+import bot  # noqa: E402
+seen = []
+bot.tg = lambda m, **k: (seen.append(m), {"ok": True})[1]
+chk("telegram saying ok is a success", bot._anchor_notify("x") is True and seen == ["sendMessage"], seen)
+bot.tg = lambda m, **k: {"ok": False, "error_code": 401}
+chk("a refused message is not a success", bot._anchor_notify("x") is False)
+
+
+def _boom(m, **k):
+    raise RuntimeError("no network")
+
+
+bot.tg = _boom
+chk("an exception is a failure, not a crash", bot._anchor_notify("x") is False)
+
 cal.close()
 e1.close()
 e2.close()
