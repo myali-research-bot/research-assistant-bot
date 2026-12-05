@@ -1,5 +1,5 @@
 """Private durable store for running jobs (a PRIVATE GitHub repo, via the contents API). Disabled when env is missing."""
-import os, json, base64, threading, time, requests
+import os, json, base64, threading, time, weakref, requests
 TOKEN = os.environ.get("STORE_TOKEN", "").strip(); REPO = os.environ.get("STORE_REPO", "").strip()
 API = f"https://api.github.com/repos/{REPO}/contents/"
 H = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
@@ -177,25 +177,91 @@ def listdir(prefix, strict=False):
         return []
 def list_jobs():
     return listdir("jobs")
+CACHES = weakref.WeakSet()          # every live cache, so a restore can find them all
+EPOCH = 0                           # bumped by every restore: a cache made before it may not write after it
+_WRITE_LOCK = threading.RLock()     # one lock around every cache write, so a restore can wait for all of them
+_MISS = object()
+def new_epoch():
+    """Shut the door on every cache alive now. Waits for a write already inside put to finish, so once this returns
+    no write that started before it can still land. Call it BEFORE the restored files are written."""
+    global EPOCH
+    with _WRITE_LOCK:
+        EPOCH += 1
+        return EPOCH
 class Cache(dict):
-    """dict that persists itself (debounced, in a thread) every time a part is stored."""
+    """dict that persists itself (debounced, in a thread) every time a part is stored. It remembers the epoch it was
+    made in: after a restore it may not write again, because its contents are from before the restore and would put
+    the old state back on top of the restored one."""
+    __hash__ = object.__hash__      # a dict is unhashable; the registry needs identity hashing
     def __init__(self, jid, record, init=None):
-        super().__init__(init or {}); self.jid = jid; self.record = record; self._t = None; self.closed = False; self._cl = threading.Lock()
+        super().__init__(init or {})
+        self.jid = jid; self.record = record; self._t = None; self.closed = False; self._cl = threading.Lock()
+        self._epoch = EPOCH; self._written = dict(init or {})
+        CACHES.add(self)
+    def _live(self):
+        return (not self.closed) and self._epoch == EPOCH
+    def _write(self):
+        """Write, if this cache is still allowed to. The caller holds _WRITE_LOCK, so the epoch it reads is the one the
+        write happens under: a restore cannot slip in between the check and the write."""
+        if not self._live(): return False
+        self.record["cache"] = dict(self); self.record["saved_at"] = time.time()
+        ok = put(f"jobs/{self.jid}.json", self.record)
+        if ok: self._written = dict(self)
+        return bool(ok)
+    def unsaved(self):
+        """How many keys this cache holds that were never written to the store."""
+        return sum(1 for k, v in dict(self).items() if self._written.get(k, _MISS) != v)
     def _flush(self):
         time.sleep(3)
         with self._cl:
             self._t = None
-            if self.closed: return
-            self.record["cache"] = dict(self); self.record["saved_at"] = time.time(); put(f"jobs/{self.jid}.json", self.record)
+            with _WRITE_LOCK:
+                self._write()
     def close(self):
-        """Stop all further writes (call before deleting the job file, so a late flush cannot bring it back)."""
+        """Stop all further writes (call before deleting the job file, so a late flush cannot bring it back).
+        Waits for a write already inside put: it does not return while one is running."""
         with self._cl: self.closed = True
+        CACHES.discard(self)
     def __setitem__(self, k, v):
         super().__setitem__(k, v)
-        if ON and not self._t: self._t = threading.Thread(target=self._flush, daemon=True); self._t.start()
+        if ON and not self._t and self._live(): self._t = threading.Thread(target=self._flush, daemon=True); self._t.start()
     def flush_now(self):
-        if self.closed: return
-        self.record["cache"] = dict(self); self.record["saved_at"] = time.time(); put(f"jobs/{self.jid}.json", self.record)
+        """Write now. False when this cache may not write any more: closed, or a restore happened since it was made."""
+        with self._cl:
+            with _WRITE_LOCK:
+                return self._write()
+def stop_caches_for_restore():
+    """Stop every live cache before a restore, and report the jobs that lose work that was never written.
+    Call it before the files are rewritten. Returns [{jid, cid, unsaved}] for each cache holding unwritten keys."""
+    with _WRITE_LOCK:
+        new_epoch()
+        out = []
+        for c in list(CACHES):
+            c.closed = True
+            n = c.unsaved()
+            if n:
+                out.append({"jid": c.jid, "cid": (c.record or {}).get("cid"), "unsaved": n})
+            CACHES.discard(c)
+        return out
+def mark_stopped(reports):
+    """Record each job a restore stopped, so it is not lost silently: the status and the count that never got written.
+    Reads the restored record first, so the restored cache is kept and only the status is added."""
+    out = []
+    for r in reports or []:
+        jid = r.get("jid")
+        rec = get(f"jobs/{jid}.json") or {}
+        if not isinstance(rec, dict): rec = {}
+        rec.setdefault("jid", jid)
+        if r.get("cid") and not rec.get("cid"): rec["cid"] = r["cid"]
+        rec["status"] = "stopped_by_restore"; rec["unsaved"] = int(r.get("unsaved") or 0); rec["stopped_at"] = time.time()
+        out.append({"jid": jid, "unsaved": rec["unsaved"], "written": bool(put(f"jobs/{jid}.json", rec))})
+    return out
+def stopped_message(report):
+    """The words the user gets when a restore stopped their running job."""
+    n = int((report or {}).get("unsaved") or 0)
+    return ("وقفنا الطلب اللي كان شغال وقت الاسترجاع، عشان مايكتبش فوق النسخة اللي رجّعناها.\n"
+            "الخطوات اللي كان لسه فاضل تتسجل: %d.\n"
+            "ابعت الطلب تاني لما تحب." % n)
 def create(path, data):
     """Create a NEW file; never overwrites. True = created, 'exists' = already there (GitHub 422), False = could not confirm."""
     if not ON: return False
