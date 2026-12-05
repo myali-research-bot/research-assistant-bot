@@ -112,6 +112,8 @@ EXCLUDED = ("backup_key.json",             # the key never travels inside the ar
             "stats_seed_v2.txt",           # the one-time stats seed marker: restoring it re-runs the seed and doubles counts
             "users_fix2.txt")              # the one-time users repair marker: same reason
 EXCLUDED_PREFIXES = ("alerts/",           # the alert channel keeps its own files
+                     "anchor/",           # the daily chain-head proofs: they live outside the store, and an old one
+                                          # restored over a new one would hide exactly what it exists to show
                      "jobs/",             # a running job's own cache: the job is gone after a restore, and its cache
                                           # writing back is exactly what can undo a restore (store.Cache guard)
                      "state/",            # conversations in flight: resuming a stale step would resume work that is gone
