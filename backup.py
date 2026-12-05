@@ -276,8 +276,10 @@ def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
 
     The new archive carries the sha256, the size and the receipt sequence of the file it came from, and the same binding
     is signed inside the new receipt, so anyone can tell which archive this one came from and whether that archive was
-    itself trusted. Nothing is written in place: a temporary file is checked first, and a failure removes it, so a failed
-    re-encryption leaves no file behind that could be mistaken for an archive."""
+    itself trusted. Nothing is written in place and no existing file is ever replaced: the new archive is written to a
+    temporary file, checked, and published under a name that was free, atomically (os.link, or O_EXCL where a filesystem
+    has no hard links), so a file that appears at that name is left alone and the operation stops. A failure removes the
+    temporary file and the archive this call created, and nothing else."""
     src = os.path.abspath(path)
     with open(src, "rb") as f:
         blob = f.read()
@@ -312,7 +314,16 @@ def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
     secret = (new_secret or os.environ.get("BACKUP_KEY", "")).strip()
     if not secret:
         raise BackupError("no new key: BACKUP_KEY is not set")
-    name = os.path.basename(src).replace(".omb", "") + "-rekey-" + secrets.token_hex(3) + ".omb"
+    out_dir = out_dir or os.path.dirname(src)
+    stem = os.path.basename(src).replace(".omb", "") + "-rekey-"
+    name = p = None
+    for _ in range(8):                     # a name that is free now; publishing below is what actually claims it
+        cand = stem + secrets.token_hex(3) + ".omb"
+        if not os.path.lexists(os.path.join(out_dir, cand)):
+            name, p = cand, os.path.join(out_dir, cand)
+            break
+    if p is None:
+        raise BackupError("no unused name for the re-encrypted archive in " + out_dir)
     payload = {k: d[k] for k in ("v", "ts", "files", "manifest", "snapshot") if k in d}
     payload["name"] = name
     payload["key_id"] = backup_crypto.key_id(secret)
@@ -320,22 +331,42 @@ def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
     payload["source"] = {"archive": os.path.basename(src), "sha256": src_sha, "size": src_size,
                          "seq": v.get("seq"), "key_id": v.get("key_id"), "verified": trusted}
     raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
-    out_dir = out_dir or os.path.dirname(src)
-    p = os.path.join(out_dir, name)
-    p_existed = os.path.exists(p)
     tmp = os.path.join(out_dir, ".rekey-%d-%s.tmp" % (os.getpid(), secrets.token_hex(4)))
+    mine_sha = None                        # the bytes THIS call wrote: a file is removed only while it still has them
     try:
-        with open(tmp, "wb") as f:
-            f.write(seal(raw, secret))
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # O_EXCL: this temporary name is ours or nothing
+        sealed = seal(raw, secret)
+        with os.fdopen(fd, "wb") as f:
+            f.write(sealed)
             f.flush()
             os.fsync(f.fileno())
+        mine_sha = hashlib.sha256(sealed).hexdigest()
         _verify_written(tmp, len(payload["files"]), keys=[secret])   # with the key it was sealed under, not the environment's
         with open(src, "rb") as f:                                   # the source must still be the file we read
             if hashlib.sha256(f.read()).hexdigest() != src_sha:
                 alert("reencrypt_source_changed", "the source archive changed while it was being re-encrypted",
                       {"path": src})
                 raise BackupError("the source archive changed during re-encryption")
-        os.replace(tmp, p)
+        try:
+            os.link(tmp, p)            # atomic: the finished file appears under the name, or the name stays untouched
+        except FileExistsError:
+            alert("reencrypt_name_taken", "a file appeared at the output name during re-encryption: nothing was written there",
+                  {"path": p})
+            raise BackupError("the output name was taken during re-encryption: nothing was replaced")
+        except OSError:
+            # a filesystem without hard links: claim the name atomically with O_EXCL and fill it from the checked copy
+            try:
+                fd2 = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                alert("reencrypt_name_taken", "a file appeared at the output name during re-encryption: nothing was written there",
+                      {"path": p})
+                raise BackupError("the output name was taken during re-encryption: nothing was replaced")
+            with os.fdopen(fd2, "wb") as f:
+                f.write(open(tmp, "rb").read())
+                f.flush()
+                os.fsync(f.fileno())
+        _verify_written(p, len(payload["files"]), keys=[secret])
+        os.unlink(tmp)
         _record_receipt(p, name, extra={"source_archive": os.path.basename(src), "source_sha256": src_sha,
                                         "source_size": src_size, "source_seq": v.get("seq"),
                                         "source_key_id": v.get("key_id"), "source_verified": trusted})
@@ -357,10 +388,26 @@ def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
             raise BackupError("the receipt for the new archive could not be written: " + name)
         return p
     except Exception as ex:
+        # Only a file this call created is removed, and only while it is still that same file: an archive that was here
+        # before, or one another process put at that name, is never deleted, and a deletion that fails is never silent.
         for q in (tmp, p):
-            if q and os.path.exists(q) and not (q == p and p_existed):
-                try: os.unlink(q)          # never leave a file that could be mistaken for a good archive
-                except Exception: pass
+            if not q or mine_sha is None:
+                continue
+            try:
+                with open(q, "rb") as f:
+                    if hashlib.sha256(f.read()).hexdigest() != mine_sha:
+                        continue           # not the file this call wrote: leave it alone
+            except FileNotFoundError:
+                continue
+            except Exception as ex2:
+                alert("reencrypt_cleanup_failed", "a file this re-encryption created could not be checked: %s" % ex2,
+                      {"path": q})
+                continue
+            try:
+                os.unlink(q)               # never leave a file that could be mistaken for a good archive
+            except Exception as ex2:
+                alert("reencrypt_cleanup_failed", "a file this re-encryption created could not be removed: %s" % ex2,
+                      {"path": q})
         if not isinstance(ex, BackupError):
             alert("reencrypt_failed", "re-encryption failed: %s" % ex, {"path": src})
         raise

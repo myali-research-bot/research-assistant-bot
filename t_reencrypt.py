@@ -320,25 +320,164 @@ chk("with no signing key the new archive is removed too",
 chk("and the source is untouched after that failure", snap(fresh11) == before11b)
 chk("and no temporary file is left behind", [f for f in os.listdir(ARCH) if f.startswith(".rekey-")] == [])
 
-# a file that was already at the output name is never deleted by this cleanup
+# a file that was already at the output name is never replaced and never deleted
 real_token = B.secrets.token_hex
-B.secrets.token_hex = lambda n=32: "c0ffee" if n == 3 else real_token(n)
-same_name = os.path.join(ARCH, os.path.basename(fresh11).replace(".omb", "") + "-rekey-c0ffee.omb")
-with open(same_name, "wb") as f:
+def _names(*seq):
+    left = list(seq)
+    B.secrets.token_hex = lambda n=32: (left.pop(0) if (n == 3 and left) else real_token(n))
+def _unnames():
+    B.secrets.token_hex = real_token
+taken = os.path.join(ARCH, os.path.basename(fresh11).replace(".omb", "") + "-rekey-c0ffee.omb")
+with open(taken, "wb") as f:
     f.write(b"a file that was already here before the operation\n")
-before_same = snap(same_name)
+before_same = snap(taken)
+_names("c0ffee", "c0ffef")
 os.chmod(chain_file, 0o400)
 try:
     B.reencrypt(fresh11, new_secret=KEY_B, out_dir=ARCH); raised13 = "no error"
 except Exception as ex:
     raised13 = str(ex)
 os.chmod(chain_file, 0o600)
-B.secrets.token_hex = real_token
-after_same = snap(same_name)
+_unnames()
 chk("the operation failed on the receipt again", "receipt for the new archive could not be written" in raised13, raised13)
-chk("a file that already had the output name is NOT deleted", os.path.exists(same_name), after_same)
+chk("a file that already had the output name is NOT deleted", os.path.exists(taken))
+chk("and its content, size and mtime are unchanged", snap(taken) == before_same, (before_same, snap(taken)))
 chk("and the source archive is still untouched", snap(fresh11) == before11)
-print("NOTE pre-existing output name: sha before %s, after %s" % (before_same[0], after_same[0]))
+chk("and no temporary file is left behind", [f for f in os.listdir(ARCH) if f.startswith(".rekey-")] == [],
+    os.listdir(ARCH))
+
+# ---- 12. the output name is claimed atomically, and only this call's own file is ever removed ----
+def _fresh_latest():
+    os.environ["BACKUP_KEY"] = KEY_A
+    os.environ.pop("OLD_BACKUP_KEY", None)
+    f, _, _ = B.make(ARCH)
+    os.environ["BACKUP_KEY"] = KEY_B
+    os.environ["OLD_BACKUP_KEY"] = KEY_A
+    return f
+
+# a taken output name is skipped, and the file that had it is untouched
+fresh12 = _fresh_latest()
+before12 = snap(fresh12)
+taken2 = os.path.join(ARCH, os.path.basename(fresh12).replace(".omb", "") + "-rekey-d00d00.omb")
+with open(taken2, "wb") as f:
+    f.write(b"distinctive fake content: this file must survive\n")
+before_taken2 = snap(taken2)
+_names("d00d00", "d00d01")
+ok12 = B.reencrypt(fresh12, new_secret=KEY_B, out_dir=ARCH)
+_unnames()
+chk("a taken output name is skipped, and the archive is written under a free one",
+    os.path.basename(ok12).endswith("-rekey-d00d01.omb") and B.verify_archive(ok12)["status"] == "verified_latest",
+    (ok12, B.verify_archive(ok12)))
+chk("the file that had the first name keeps its content, size and mtime", snap(taken2) == before_taken2,
+    (before_taken2, snap(taken2)))
+chk("and the source archive is untouched", snap(fresh12) == before12)
+
+# a file that appears BETWEEN the name check and the publish is not replaced: the publish itself refuses
+fresh13 = _fresh_latest()
+before13 = snap(fresh13)
+real_link = os.link
+def _appear(srcp, dstp):
+    with open(dstp, "wb") as f:                 # another process takes the name at the last moment
+        f.write(b"another process wrote this name first\n")
+    return real_link(srcp, dstp)
+os.link = _appear
+try:
+    B.reencrypt(fresh13, new_secret=KEY_B, out_dir=ARCH); raised14 = "no error"
+except Exception as ex:
+    raised14 = str(ex)
+os.link = real_link
+intruder = [f for f in ombs() if open(os.path.join(ARCH, f), "rb").read() == b"another process wrote this name first\n"]
+chk("a file that appears at the output name stops the operation", "taken during re-encryption" in raised14, raised14)
+chk("and it is alerted by name", "reencrypt_name_taken" in alerts())
+chk("and that file is NOT replaced", len(intruder) == 1, ombs())
+chk("and no temporary file is left behind", [f for f in os.listdir(ARCH) if f.startswith(".rekey-")] == [])
+chk("and the source archive is untouched", snap(fresh13) == before13)
+for f in intruder:
+    os.unlink(os.path.join(ARCH, f))
+
+# the ownership proof: a file this call did not write is never deleted, even at its own output name
+fresh14 = _fresh_latest()
+before14 = snap(fresh14)
+keep = os.path.join(ARCH, "keep-me.omb")
+with open(keep, "wb") as f:
+    f.write(b"not an archive, just a file that was already here\n")
+before_keep = snap(keep)
+real_rec = B._record_receipt
+def _swap(path, name, extra=None):
+    os.unlink(path)                              # another process replaces the name under us
+    with open(path, "wb") as f:
+        f.write(b"another process replaced this name\n")
+B._record_receipt = _swap
+try:
+    B.reencrypt(fresh14, new_secret=KEY_B, out_dir=ARCH); raised15 = "no error"
+except Exception as ex:
+    raised15 = str(ex)
+B._record_receipt = real_rec
+swapped = [f for f in ombs() if open(os.path.join(ARCH, f), "rb").read() == b"another process replaced this name\n"]
+chk("a receipt that never landed still fails the operation", "receipt for the new archive could not be written" in raised15, raised15)
+chk("a file another process put at the output name is NOT deleted", len(swapped) == 1, ombs())
+chk("and the file that was there before is untouched", snap(keep) == before_keep)
+for f in swapped:
+    os.unlink(os.path.join(ARCH, f))
+
+# a deletion that fails is never silent
+fresh15 = _fresh_latest()
+before15 = snap(fresh15)
+before_files = set(ombs())
+real_unlink = os.unlink
+def _no_unlink(path, *a, **k):
+    if str(path).endswith(".omb"):
+        raise PermissionError("injected: this file cannot be removed")
+    return real_unlink(path, *a, **k)
+os.chmod(chain_file, 0o400)
+os.unlink = _no_unlink
+try:
+    B.reencrypt(fresh15, new_secret=KEY_B, out_dir=ARCH); raised16 = "no error"
+except Exception as ex:
+    raised16 = str(ex)
+os.unlink = real_unlink
+os.chmod(chain_file, 0o600)
+leftovers = [f for f in ombs() if f not in before_files]
+chk("a cleanup that cannot delete is alerted, not swallowed", "reencrypt_cleanup_failed" in alerts(), alerts()[-300:])
+chk("and the file it could not remove is the one it created", len(leftovers) == 1, (leftovers, ombs()))
+chk("and the file that was there before is still untouched", snap(keep) == before_keep)
+chk("and the source archive is untouched", snap(fresh15) == before15)
+for f in leftovers:
+    real_unlink(os.path.join(ARCH, f))
+
+# a filesystem without hard links: the name is still claimed with O_EXCL, and a taken name is still skipped
+import errno as _errno
+def _no_link(a, b):
+    raise OSError(_errno.EOPNOTSUPP, "injected: this filesystem has no hard links")
+fresh16 = _fresh_latest()
+before16 = snap(fresh16)
+os.link = _no_link
+ok13 = B.reencrypt(fresh16, new_secret=KEY_B, out_dir=ARCH)
+os.link = real_link
+chk("without hard links the archive is still published, atomically, with O_EXCL",
+    os.path.exists(ok13) and B.verify_archive(ok13)["status"] == "verified_latest", B.verify_archive(ok13))
+chk("and the source archive is untouched", snap(fresh16) == before16)
+
+fresh17 = _fresh_latest()
+before17 = snap(fresh17)
+taken3 = os.path.join(ARCH, os.path.basename(fresh17).replace(".omb", "") + "-rekey-e00e00.omb")
+with open(taken3, "wb") as f:
+    f.write(b"taken in the O_EXCL path too\n")
+before_taken3 = snap(taken3)
+_names("e00e00", "e00e01")
+os.link = _no_link
+ok14 = None
+try:
+    ok14 = B.reencrypt(fresh17, new_secret=KEY_B, out_dir=ARCH); raised17 = "no error"
+except Exception as ex:
+    raised17 = str(ex)
+os.link = real_link
+_unnames()
+chk("in the O_EXCL path a taken name is skipped as well",
+    raised17 == "no error" and ok14 and os.path.basename(ok14).endswith("-rekey-e00e01.omb"), (raised17, ok14))
+chk("and the taken file is untouched", snap(taken3) == before_taken3)
+chk("and the source archive is still untouched", snap(fresh17) == before17)
+
 
 print("TOTAL %d/%d" % (N[0] - len(FAILS), N[0]))
 if FAILS:
