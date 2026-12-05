@@ -28,7 +28,7 @@ os.environ.update({"STORE_BACKEND": "sqlite", "STORE_SQLITE": os.path.join(BASE,
                    "BACKUP_KEY": "t-outbox-hard-fake-key", "TELEGRAM_TOKEN": "1:x", "OWNER_ID": "1",
                    "NO_SELF_UPDATE": "1", "ALERTS_DIR": os.path.join(BASE, "alerts"), "RECEIPTS_DIR": REC,
                    "SIGN_KEYS_DIR": os.path.join(REC, "keys"), "SIGN_KEY_PATH": SIGN,
-                   "ANCHOR_DIR": ADIR, "ANCHOR_OUTBOX": OUT, "ANCHOR_TIMEOUT": "5"})
+                   "ANCHOR_DIR": ADIR, "ANCHOR_NOTICE_OUTBOX": OUT, "ANCHOR_TIMEOUT": "5"})
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 
@@ -67,8 +67,8 @@ def fresh_dir(tag, outbox=True):
     d = os.path.join(BASE, tag)
     os.makedirs(d, exist_ok=True)
     os.environ["ANCHOR_DIR"] = os.path.join(d, "anchor")
-    os.environ["ANCHOR_OUTBOX"] = os.path.join(d, "outbox", "outbox.jsonl")
-    return os.environ["ANCHOR_OUTBOX"]
+    os.environ["ANCHOR_NOTICE_OUTBOX"] = os.path.join(d, "outbox", "outbox.jsonl")
+    return os.environ["ANCHOR_NOTICE_OUTBOX"]
 
 
 a = C.create_account("تاجر البصمة", tg_id=970333, role="m")[0]
@@ -106,7 +106,7 @@ go = os.path.join(BASE, "go")
 sent = os.path.join(BASE, "sent.log")
 env = dict(os.environ)
 env.update({"GO": go, "SENT": sent, "NOW": repr(T0 + 60), "ANCHOR_DIR": os.environ["ANCHOR_DIR"],
-            "ANCHOR_OUTBOX": os.environ["ANCHOR_OUTBOX"]})
+            "ANCHOR_NOTICE_OUTBOX": os.environ["ANCHOR_NOTICE_OUTBOX"]})
 if os.path.exists(go):
     os.remove(go)
 if os.path.exists(sent):
@@ -205,7 +205,7 @@ with open(child2, "w", encoding="utf-8") as f:
         .replace("__ROOT__", repr(ROOT)))
 env2 = dict(os.environ)
 env2.update({"STEPS": steps_file, "NOW": repr(T0 + 400), "ANCHOR_DIR": os.environ["ANCHOR_DIR"],
-             "ANCHOR_OUTBOX": os.environ["ANCHOR_OUTBOX"]})
+             "ANCHOR_NOTICE_OUTBOX": os.environ["ANCHOR_NOTICE_OUTBOX"]})
 if os.path.exists(steps_file):
     os.remove(steps_file)
 out = subprocess.run([sys.executable, child2], capture_output=True, text=True, env=env2, timeout=120)
@@ -245,7 +245,7 @@ bad = [
 ]
 for label, path in bad:
     size0 = os.path.getsize(path) if os.path.exists(path) else None
-    os.environ["ANCHOR_OUTBOX"] = path
+    os.environ["ANCHOR_NOTICE_OUTBOX"] = path
     try:
         anchor.outbox_path()
         ok, why = False, "no error"
@@ -255,14 +255,14 @@ for label, path in bad:
     chk("...and nothing was written there",
         (os.path.getsize(path) == size0) if size0 is not None else not os.path.exists(path), path)
 os.environ["JOBS_PATH"] = os.path.join(BASE, "jobs", "jobs.json")
-os.environ["ANCHOR_OUTBOX"] = os.path.join(BASE, "jobs", "outbox.jsonl")
+os.environ["ANCHOR_NOTICE_OUTBOX"] = os.path.join(BASE, "jobs", "outbox.jsonl")
 try:
     anchor.outbox_path()
     ok = False
 except anchor.OutboxError:
     ok = True
 chk("refused: inside the job cache a restore writes into", ok)
-chk("...and no file was created there", not os.path.exists(os.environ["ANCHOR_OUTBOX"]))
+chk("...and no file was created there", not os.path.exists(os.environ["ANCHOR_NOTICE_OUTBOX"]))
 
 print()
 print("7) an outbox that refuses its path does not touch the backup or the report")

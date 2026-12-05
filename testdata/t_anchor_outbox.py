@@ -27,7 +27,7 @@ os.environ.update({"STORE_BACKEND": "sqlite", "STORE_SQLITE": os.path.join(BASE,
                    "BACKUP_KEY": "t-anchor-outbox-fake-key", "TELEGRAM_TOKEN": "1:x", "OWNER_ID": "1",
                    "NO_SELF_UPDATE": "1", "ALERTS_DIR": os.path.join(BASE, "alerts"), "RECEIPTS_DIR": REC,
                    "SIGN_KEYS_DIR": os.path.join(REC, "keys"), "SIGN_KEY_PATH": SIGN,
-                   "ANCHOR_DIR": ADIR, "ANCHOR_OUTBOX": OUT, "ANCHOR_TIMEOUT": "5"})
+                   "ANCHOR_DIR": ADIR, "ANCHOR_NOTICE_OUTBOX": OUT, "ANCHOR_TIMEOUT": "5"})
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 
@@ -139,7 +139,7 @@ chk("a second verification of the same day cannot queue a second copy",
 print()
 print("4) a restart picks up what was left")
 os.environ["ANCHOR_DIR"] = os.path.join(BASE, "anchor2")
-os.environ["ANCHOR_OUTBOX"] = os.path.join(BASE, "outbox", "outbox2.jsonl")
+os.environ["ANCHOR_NOTICE_OUTBOX"] = os.path.join(BASE, "outbox", "outbox2.jsonl")
 anchor.outbox_add("notice", "2026-12-08", "✅ إثبات بصمة 2026-12-08 اتأكد · بلوك 1 · وقت", now=T0)
 anchor.outbox_add("file", "2026-12-08", "📎 إثبات بصمة 2026-12-08", path="/tmp/fake.ots", now=T0)
 left = anchor.outbox_tasks()
@@ -154,7 +154,7 @@ child = (
 ) % (ROOT, HERE)
 env = dict(os.environ)
 env["ANCHOR_DIR"] = os.environ["ANCHOR_DIR"]
-env["ANCHOR_OUTBOX"] = os.environ["ANCHOR_OUTBOX"]
+env["ANCHOR_NOTICE_OUTBOX"] = os.environ["ANCHOR_NOTICE_OUTBOX"]
 out = subprocess.run([sys.executable, "-c", child.replace("time_now", repr(T0 + 60))], capture_output=True, text=True,
                      env=env, timeout=120)
 chk("a fresh process reads the log and finishes the work", out.returncode == 0 and out.stdout.strip().endswith('["sent", "sent"]'),
@@ -163,7 +163,7 @@ chk("a fresh process reads the log and finishes the work", out.returncode == 0 a
 print()
 print("5) a crash after Telegram took it: the outcome is unknown, and it says so")
 os.environ["ANCHOR_DIR"] = os.path.join(BASE, "anchor3")
-os.environ["ANCHOR_OUTBOX"] = os.path.join(BASE, "outbox", "outbox3.jsonl")
+os.environ["ANCHOR_NOTICE_OUTBOX"] = os.path.join(BASE, "outbox", "outbox3.jsonl")
 anchor.outbox_add("notice", "2026-12-09", "✅ إثبات بصمة 2026-12-09 اتأكد", now=T0)
 anchor.outbox_mark("notice:2026-12-09", "attempting", attempts=1, at=T0, duplicate_risk=False)   # then the process died
 chk("an attempt in flight is not retried immediately", anchor.outbox_due(T0 + 60) == [], anchor.outbox_due(T0 + 60))
@@ -180,7 +180,7 @@ chk("...so a second copy is possible and is not hidden", len(got) == 1, got)
 print()
 print("6) a line has to be today's backup before it is stamped")
 os.environ["ANCHOR_DIR"] = os.path.join(BASE, "anchor4")
-os.environ["ANCHOR_OUTBOX"] = os.path.join(BASE, "outbox", "outbox4.jsonl")
+os.environ["ANCHOR_NOTICE_OUTBOX"] = os.path.join(BASE, "outbox", "outbox4.jsonl")
 os.environ["RECEIPTS_DIR"] = os.path.join(BASE, "receipts-empty")
 os.makedirs(os.environ["RECEIPTS_DIR"], exist_ok=True)
 st = anchor.stamp()
@@ -195,7 +195,7 @@ chk("today's own backup unlocks today's line",
 
 print("7) the proof from before the upgrade is kept")
 os.environ["ANCHOR_DIR"] = os.path.join(BASE, "anchor5")
-os.environ["ANCHOR_OUTBOX"] = os.path.join(BASE, "outbox", "outbox5.jsonl")
+os.environ["ANCHOR_NOTICE_OUTBOX"] = os.path.join(BASE, "outbox", "outbox5.jsonl")
 cal.upgrade = None
 cal.mode = "ok"
 st = anchor.stamp(day=TODAY)
@@ -215,7 +215,7 @@ chk("...and the live proof grew, it did not shrink", len(after) >= len(before) a
 print()
 print("8) the log carries no secret")
 blob = ""
-for f in (OUT, os.environ["ANCHOR_OUTBOX"], os.path.join(BASE, "outbox", "outbox2.jsonl"),
+for f in (OUT, os.environ["ANCHOR_NOTICE_OUTBOX"], os.path.join(BASE, "outbox", "outbox2.jsonl"),
           os.path.join(BASE, "outbox", "outbox3.jsonl")):
     if os.path.exists(f):
         blob += open(f, encoding="utf-8").read()

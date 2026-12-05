@@ -21,7 +21,7 @@ os.environ.update({"STORE_BACKEND": "sqlite", "STORE_SQLITE": os.path.join(BASE,
                    "BACKUP_KEY": "t-anchor-chain-fake-key", "TELEGRAM_TOKEN": "1:x", "OWNER_ID": "1",
                    "NO_SELF_UPDATE": "1", "ALERTS_DIR": os.path.join(BASE, "alerts"), "RECEIPTS_DIR": REC,
                    "SIGN_KEYS_DIR": os.path.join(REC, "keys"), "SIGN_KEY_PATH": SIGN,
-                   "ANCHOR_OUTBOX": os.path.join(BASE, "outbox", "outbox.jsonl"), "ANCHOR_DIR": ADIR,
+                   "ANCHOR_NOTICE_OUTBOX": os.path.join(BASE, "outbox", "outbox.jsonl"), "ANCHOR_DIR": ADIR,
                    "ANCHOR_CALENDARS": "http://127.0.0.1:1", "ANCHOR_TIMEOUT": "2"})
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization

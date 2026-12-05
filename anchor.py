@@ -26,7 +26,8 @@ EXPLORERS = ("https://blockstream.info", "https://mempool.space")
 TIMEOUT = 20.0
 MAX_PENDING_DAYS = 7
 UPGRADE_EVERY = 6 * 3600          # the owner's rule: push pending proofs forward every 6 hours, not on every pass
-OUTBOX = "anchor-outbox.jsonl"    # every proof notice that still has to reach the owner, append only
+OUTBOX = "anchor-notice-outbox.jsonl"    # every proof notice that still has to reach the owner, append only
+LEGACY_SHARED = "anchor-outbox.jsonl"    # the file the publication log uses; older builds put notices here too
 BACKOFF = (300, 900, 1800, 3600, 7200, 21600)   # 5m, 15m, 30m, 1h, 2h, 6h: a retry never hammers Telegram
 ATTEMPT_STALE = 900               # an attempt with no result for 15 minutes was cut off, so its outcome is unknown
 
@@ -454,12 +455,16 @@ def _set_last_upgrade(t):
 
 # ------------------------------------------------------------------ the outbox: a proof notice is not "sent" until Telegram took it
 class OutboxError(Exception):
-    """The notice log is misconfigured, or cannot be read safely."""
+    """The notice log is misconfigured, or cannot be written safely."""
 
 
 def _protected_paths():
     """The files and folders a notice log must never live in: the store's own database, the folders a restore writes back
-    into (the receipts, the archives, the job cache), and any store folder the environment names."""
+    into (the receipts, the archives, the job cache), and any store folder the environment names.
+
+    This check is only as good as those environment variables: it reads STORE_SQLITE, STORE_DIR, RECEIPTS_DIR, BACKUP_DIR,
+    ARCHIVE_DIR, ARCHIVES_DIR, JOBS_DIR, STORE_CACHE and JOBS_PATH. A store folder the environment does not name is not
+    checked, so the inode check in outbox_path() is what catches a hard link to the store file itself."""
     dirs, files = [], []
     v = (os.environ.get("STORE_SQLITE") or "").strip()
     if v:
@@ -474,17 +479,35 @@ def _protected_paths():
     return dirs, files
 
 
-def outbox_path():
-    """The durable log of proof notices. ANCHOR_OUTBOX overrides it; by default it sits next to the proofs.
+def legacy_outbox():
+    """The shared file older builds used for BOTH the publication log and the proof notices."""
+    return (os.environ.get("ANCHOR_OUTBOX") or "").strip()
 
-    A path that is the store database, or that lives inside a folder a backup carries or a restore writes back, is
-    refused: a notice log there could be rolled back to a state that says "not sent"."""
-    p = (os.environ.get("ANCHOR_OUTBOX") or "").strip() or os.path.join(anchor_dir(), OUTBOX)
+
+def outbox_path():
+    """The durable log of proof notices: its own file, never the publication log.
+
+    ANCHOR_NOTICE_OUTBOX names it. With nothing set it sits next to the publication log (or next to the proofs when there
+    is no publication log). A path that is the store database, a hard link to it, or inside a folder a backup carries or a
+    restore writes back, is refused: a notice log there could be rolled back to a state that says "not sent"."""
+    p = (os.environ.get("ANCHOR_NOTICE_OUTBOX") or "").strip()
+    if not p:
+        base = os.path.dirname(legacy_outbox()) if legacy_outbox() else ""
+        p = os.path.join(base or anchor_dir(), OUTBOX)
     rp = os.path.realpath(p)
     dirs, files = _protected_paths()
     for f in files:
-        if rp == os.path.realpath(f):
+        rf = os.path.realpath(f)
+        if rp == rf:
             raise OutboxError("the notice log cannot be the store database itself (%s)" % f)
+        try:
+            a, b = os.stat(p), os.stat(rf)
+            if a.st_dev == b.st_dev and a.st_ino == b.st_ino:
+                raise OutboxError("the notice log is a hard link to the store database (%s)" % f)
+        except OutboxError:
+            raise
+        except OSError:
+            pass
     for d in dirs:
         rd = os.path.realpath(d)
         if rp == rd or rp.startswith(rd + os.sep):
@@ -493,26 +516,60 @@ def outbox_path():
 
 
 def _tighten_mode(p):
-    """A log created wider than 0600 is narrowed on first use. The change is recorded in the index, not done silently."""
+    """A log created wider than 0600 is narrowed on first use. A chmod that fails is not a reason to stop recording: the
+    file stays as it is, and the failure is recorded in the index instead of hiding the notice."""
     try:
         mode = os.stat(p).st_mode & 0o777
-    except FileNotFoundError:
+    except OSError:
         return None
-    if mode & 0o077:
+    if not (mode & 0o077):
+        return None
+    try:
         os.chmod(p, 0o600)
-        return mode
-    return None
+    except OSError:
+        try:
+            _index({"state": "outbox_mode_failed", "was": oct(mode), "at": time.time()})
+        except Exception:
+            pass
+        return None
+    return mode
 
 
-def _outbox_add_line(entry):
+def _append_raw(data):
+    """Append one record. If the file does not end with a newline (a half-written record from a crash), a newline is
+    written first, so the next record can never be glued onto the broken one. One write, then fsync."""
     p = outbox_path()
     os.makedirs(os.path.dirname(p) or ".", mode=0o700, exist_ok=True)
     was = _tighten_mode(p)
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    except OSError as ex:
+        raise OutboxError("cannot open the notice log: %s" % ex)
+    try:
+        try:
+            size = os.fstat(fd).st_size
+        except OSError:
+            size = 0
+        if size:
+            try:
+                with open(p, "rb") as f:
+                    f.seek(-1, os.SEEK_END)
+                    tail = f.read(1)
+            except OSError:
+                tail = b"\n"
+            if tail != b"\n":
+                os.write(fd, b"\n")
+        n = 0
+        while n < len(data):
+            n += os.write(fd, data[n:])
+        os.fsync(fd)
+    except OSError as ex:
+        raise OutboxError("cannot write the notice log: %s" % ex)
+    finally:
+        try:
+            os.close(fd)
+        except Exception:
+            pass
     if was is not None:
         try:
             _index({"state": "outbox_mode", "was": oct(was), "now": "0o600", "at": time.time()})
@@ -521,17 +578,27 @@ def _outbox_add_line(entry):
     return p
 
 
+def _outbox_add_line(entry):
+    return _append_raw((json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+
+
 def outbox_read():
     """(tasks, problems). The file is read as bytes and every line is decoded and parsed on its own, so one bad line can
-    never take the rest with it. Nothing is rewritten, moved or removed: the original bytes stay where they are."""
+    never take the rest with it. A last line with no newline is a record that was never finished: it is ignored, not
+    reported as damage. Publication lines from the shared log are not notices and are skipped. Nothing is rewritten."""
     p = outbox_path()
     try:
         with open(p, "rb") as f:
             raw = f.read()
     except FileNotFoundError:
         return [], []
+    except OSError as ex:
+        raise OutboxError("cannot read the notice log: %s" % ex)
+    lines = raw.split(b"\n")
+    if raw and not raw.endswith(b"\n"):
+        lines.pop()                     # an unfinished tail, ignored on purpose
     out, order, problems = {}, [], []
-    for i, line in enumerate(raw.split(b"\n"), 1):
+    for i, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
@@ -550,6 +617,8 @@ def outbox_read():
             problems.append({"line": i, "why": "not a JSON object",
                              "fingerprint": hashlib.sha256(line).hexdigest()})
             continue
+        if "id" not in e and isinstance(e.get("seq"), int) and isinstance(e.get("hash"), str):
+            continue                    # a publication line from the shared log: not a notice, not damage
         tid = e.get("id")
         if not tid:
             problems.append({"line": i, "why": "no task id",
@@ -570,28 +639,79 @@ def outbox_tasks():
     return outbox_read()[0]
 
 
-def outbox_new_problems(problems):
-    """The problems nobody has been told about yet. The fingerprint goes into the append-only index, so a bad line is
-    reported once and not on every pass."""
-    if not problems:
-        return []
+def outbox_migrate_legacy():
+    """Older builds wrote the notices into the shared publication file. Copy those records, byte for byte, into the notice
+    log: the shared file is never rewritten or trimmed, and the copy is skipped for a task the notice log already has."""
+    src = legacy_outbox()
+    if not src or not os.path.exists(src):
+        return 0
     try:
-        seen = {e.get("fingerprint") for e in index_entries() if e.get("state") == "outbox_corrupt"}
+        if os.path.realpath(src) == os.path.realpath(outbox_path()):
+            return 0
+        with open(src, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return 0
+    have = {t["id"] for t in outbox_tasks()}
+    moved = 0
+    for line in raw.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            e = json.loads(line.decode("utf-8"))
+        except Exception:
+            continue
+        if not isinstance(e, dict) or not e.get("id") or e.get("op") not in ("add", "state"):
+            continue
+        if e["id"] in have:
+            continue
+        try:
+            _append_raw(line + b"\n")
+        except OutboxError:
+            break
+        have.add(e["id"])
+        moved += 1
+    return moved
+
+
+def outbox_report_problems(notify, problems):
+    """Tell the owner about a bad line, once. The fingerprint is recorded only AFTER Telegram took the message, so a
+    warning that failed is not marked as told and is tried again on the next pass."""
+    if not problems:
+        return {"told": 0, "failed": 0}
+    try:
+        seen = {(e.get("fingerprint"), e.get("line")) for e in index_entries()
+                if e.get("state") == "outbox_corrupt"}
     except Exception:
         seen = set()
-    new = [p for p in problems if p["fingerprint"] not in seen]
-    for p in new:
+    told, failed = 0, 0
+    for p in problems:
+        key = (p["fingerprint"], p["line"])
+        if key in seen:
+            continue
+        text = ("⚠️ سطر تالف في سجل إشعارات الإثباتات (سطر %d: %s). مفيش أي حاجة اتمسحت، وباقي الإشعارات شغالة، "
+                "بس ممكن يكون فيه إشعار ضايع في السطر ده." % (p["line"], p["why"]))
+        try:
+            ok = bool(notify(text, None))
+        except Exception:
+            ok = False
+        if not ok:
+            failed += 1
+            continue
         try:
             _index({"state": "outbox_corrupt", "line": p["line"], "why": p["why"],
                     "fingerprint": p["fingerprint"], "at": time.time()})
         except Exception:
             pass
-    return new
+        seen.add(key)
+        told += 1
+    return {"told": told, "failed": failed}
 
 
 def outbox_add(kind, day, text, path=None, now=None, **extra):
     """Put one notice in the log, once, as ONE line: the words and the file belong to the same task, so a crash can never
     leave the words recorded and the file forgotten."""
+    outbox_migrate_legacy()
     tid = "%s:%s" % (kind, day)
     if any(t["id"] == tid for t in outbox_tasks()):
         return None
@@ -609,8 +729,10 @@ def outbox_mark(tid, state, **fields):
 
 
 def _steps(t):
-    """What still has to be delivered for this task. A legacy 'file' task carries a caption, and its caption is not a
-    message of its own, so it has only the file step."""
+    """What still has to be delivered for this task. A task already marked sent is finished, whatever its step flags say:
+    builds before the step flags existed wrote 'sent' and nothing else."""
+    if t.get("state") == "sent":
+        return []
     steps = []
     if t.get("text") and t.get("kind") != "file" and not t.get("text_sent"):
         steps.append("text")
@@ -625,14 +747,16 @@ def _backoff(attempts):
 
 
 def outbox_due(now=None):
-    """The tasks a pass should try now: never attempted, failed and past their backoff, or an attempt that was cut off."""
+    """The tasks a pass should try now: never attempted, failed and past their backoff, or an attempt that was cut off.
+    A task whose state is sent is never due, whatever else it carries."""
     nowt = float(now if now is not None else time.time())
     due = []
     for t in outbox_tasks():
+        if t.get("state") == "sent":
+            continue
         if not _steps(t):
             continue
-        st = t.get("state")
-        if st == "attempting":
+        if t.get("state") == "attempting":
             if nowt - float(t.get("at") or 0) >= ATTEMPT_STALE:
                 due.append(dict(t, duplicate_risk=True))
             continue
@@ -682,45 +806,58 @@ def outbox_unlock(fd):
 def outbox_flush(notify, now=None, lock_timeout=0.0):
     """Deliver every due notice, one step at a time, under an inter-process lock. A step is recorded as done only when
     Telegram took it, so a crash between the words and the file leaves a task that finishes the file on the next pass
-    instead of losing it. At-least-once, and the log says so."""
+    instead of losing it. One task that cannot be recorded does not stop the others. At-least-once, and the log says so."""
     nowt = float(now if now is not None else time.time())
     fd = outbox_lock(lock_timeout)
     if fd is None:
-        return {"locked": True, "sent": [], "problems": []}
-    sent, problems = [], []
+        return {"locked": True, "sent": [], "problems": [], "errors": []}
+    sent, problems, errors = [], [], []
     try:
-        tasks, problems = outbox_read()
+        try:
+            outbox_migrate_legacy()
+        except OutboxError as ex:
+            errors.append({"id": "*", "why": str(ex)[:200]})
+        try:
+            _tasks, problems = outbox_read()
+        except OutboxError as ex:
+            errors.append({"id": "*", "why": str(ex)[:200]})
         for t in outbox_due(nowt):
-            steps = _steps(t)
-            if not steps:
-                continue
-            att = int(t.get("attempts") or 0) + 1
-            risky = bool(t.get("duplicate_risk"))
-            outbox_mark(t["id"], "attempting", attempts=att, at=nowt, duplicate_risk=risky)
-            ok = True
-            for step in steps:
-                try:
-                    if step == "text":
-                        good = bool(notify(t.get("text"), None))
-                    else:
-                        good = bool(notify(t.get("text") if t.get("kind") == "file" else None, t.get("path")))
-                except Exception:
-                    good = False
-                if not good:
-                    ok = False
-                    break
-                outbox_mark(t["id"], "attempting", attempts=att, at=nowt, duplicate_risk=risky,
-                            **{step + "_sent": True})
-            if ok:
-                done = {s + "_sent": True for s in steps}
-                outbox_mark(t["id"], "sent", sent_at=nowt, attempts=att, duplicate_risk=risky, **done)
-            else:
-                outbox_mark(t["id"], "failed", attempts=att, at=nowt, next_try=nowt + _backoff(att),
-                            error="telegram did not accept it", duplicate_risk=risky)
-            sent.append({"id": t["id"], "sent": ok, "attempt": att, "duplicate_risk": risky})
+            try:
+                steps = _steps(t)
+                if not steps:
+                    continue
+                att = int(t.get("attempts") or 0) + 1
+                risky = bool(t.get("duplicate_risk"))
+                outbox_mark(t["id"], "attempting", attempts=att, at=nowt, duplicate_risk=risky)
+                ok = True
+                for step in steps:
+                    try:
+                        if step == "text":
+                            good = bool(notify(t.get("text"), None))
+                        else:
+                            good = bool(notify(t.get("text") if t.get("kind") == "file" else None, t.get("path")))
+                    except Exception:
+                        good = False
+                    if not good:
+                        ok = False
+                        break
+                    outbox_mark(t["id"], "attempting", attempts=att, at=nowt, duplicate_risk=risky,
+                                **{step + "_sent": True})
+                if ok:
+                    outbox_mark(t["id"], "sent", sent_at=nowt, attempts=att, duplicate_risk=risky,
+                                **{s + "_sent": True for s in steps})
+                else:
+                    outbox_mark(t["id"], "failed", attempts=att, at=nowt, next_try=nowt + _backoff(att),
+                                error="telegram did not accept it", duplicate_risk=risky)
+                sent.append({"id": t["id"], "sent": ok, "attempt": att, "duplicate_risk": risky})
+            except OutboxError as ex:
+                # this task could not be recorded (a full disk, a read-only file): the rest still get their turn
+                errors.append({"id": t.get("id"), "why": str(ex)[:200]})
+            except Exception as ex:
+                errors.append({"id": t.get("id"), "why": repr(ex)[:200]})
     finally:
         outbox_unlock(fd)
-    return {"locked": False, "sent": sent, "problems": problems}
+    return {"locked": False, "sent": sent, "problems": problems, "errors": errors}
 
 
 def _seq_head(day):
@@ -820,9 +957,7 @@ def tick(notify=None, now=None):
         try:
             res = outbox_flush(notify, now=now)
             rep["outbox"] = res
-            for bad in outbox_new_problems(res.get("problems") or []):
-                say("⚠️ سطر تالف في سجل إشعارات الإثباتات (سطر %d: %s). مفيش أي حاجة اتمسحت، وباقي الإشعارات شغالة، "
-                    "بس ممكن يكون فيه إشعار ضايع في السطر ده." % (bad["line"], bad["why"]))
+            rep["outbox_warnings"] = outbox_report_problems(notify, res.get("problems") or [])
         except OutboxError as ex:
             rep["outbox"] = {"error": str(ex)}
             say("⚠️ سجل إشعارات الإثباتات متوقف: %s" % ex)
