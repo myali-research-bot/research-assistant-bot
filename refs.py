@@ -41,7 +41,7 @@ def is_arabic(s): return bool(re.search(r"[\u0600-\u06FF]", s or ""))
 
 def search_openalex(q, n=15):
     d = _get("https://api.openalex.org/works", {"search": q, "per-page": n, "filter": "has_doi:true",
-             "select": "doi,title,publication_year,authorships,primary_location,abstract_inverted_index", "mailto": "mohamed-research-bot26@users.noreply.github.com"})
+             "select": "doi,title,publication_year,authorships,primary_location,abstract_inverted_index", "mailto": "academic-assistant-bot@users.noreply.github.com"})
     out = []
     for w in (d or {}).get("results", []):
         doi = (w.get("doi") or "").replace("https://doi.org/", "")
@@ -51,7 +51,7 @@ def search_openalex(q, n=15):
             out.append(dict(doi=doi.lower(), title=_clean_txt(w["title"]), authors=auth, year=w.get("publication_year"), venue=_clean_txt(src), src="openalex", abstract=_inv_abs(w.get("abstract_inverted_index"))))
     return out
 def search_crossref(q, n=15):
-    d = _get("https://api.crossref.org/works", {"query": q, "rows": n, "select": "DOI,title,author,issued,container-title,abstract,volume,issue,page", "mailto": "mohamed-research-bot26@users.noreply.github.com"})
+    d = _get("https://api.crossref.org/works", {"query": q, "rows": n, "select": "DOI,title,author,issued,container-title,abstract,volume,issue,page", "mailto": "academic-assistant-bot@users.noreply.github.com"})
     out = []
     for w in ((d or {}).get("message") or {}).get("items", []):
         t = (w.get("title") or [""])[0]

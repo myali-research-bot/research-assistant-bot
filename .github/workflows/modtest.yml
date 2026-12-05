@@ -16,7 +16,7 @@ jobs:
       - name: Run module tests
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          MODA_CONTACT: "https://github.com/mohamed-research-bot26/research-assistant-bot"
+          MODA_CONTACT: "https://github.com/myali-research-bot/research-assistant-bot"
         run: python -u test_mods.py
       - name: Publish output to test-output branch
         if: always()
