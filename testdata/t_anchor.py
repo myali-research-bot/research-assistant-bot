@@ -133,8 +133,9 @@ print()
 print("5) the calendar is down: the backup still runs")
 cal.mode = "fail"
 made_before = backup.make(ARCH)[0]
+use_dir("cal-down")          # its own folder, so today's line is still unstamped there
 notes = []
-rep3 = anchor.stamp(day="2026-12-06")
+rep3 = anchor.stamp()
 chk("the day is recorded as unstamped, with the reason",
     rep3["state"] == "unstamped" and "500" in rep3["reason"], rep3)
 made_after = backup.make(ARCH)[0]
@@ -149,7 +150,8 @@ print()
 print("6) no network at all")
 cal.mode = "ok"
 os.environ["ANCHOR_CALENDARS"] = "http://127.0.0.1:1"
-rep4 = anchor.stamp(day="2026-12-07")
+use_dir("no-net")
+rep4 = anchor.stamp()
 chk("an unreachable calendar is unstamped, not an exception", rep4["state"] == "unstamped", rep4)
 chk("...and the backup still works", bool(backup.make(ARCH)[0]))
 os.environ["ANCHOR_CALENDARS"] = cal.url
@@ -190,7 +192,7 @@ chk("nothing was pruned", len(after) >= len(before), (len(before), len(after)))
 print()
 print("9) pending proofs are pushed forward every 6 hours, not on every pass")
 use_dir("upgrade-cadence")
-t0 = 1796000000.0
+t0 = time.time()   # the freshness rule needs the real clock here: today's head, today's line
 hits0 = cal.hits["timestamp"]
 r1 = anchor.tick(now=t0)
 chk("the first pass asks the calendar to push the proof forward", len(r1["upgrades"]) >= 1, r1)

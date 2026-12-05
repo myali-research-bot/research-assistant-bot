@@ -144,6 +144,22 @@ def _save_proof(day, timestamp, digest):
     _write(_ots(day), ctx.getbytes())
 
 
+def _keep_old_proof(day):
+    """Keep the proof exactly as it was before the upgrade rewrites it, as .v1, .v2 ... next to it: the upgraded file is a
+    superset, but the bytes from before the upgrade are what the calendar answered about, and they are kept."""
+    p = _ots(day)
+    if not os.path.exists(p):
+        return None
+    n = 1
+    while os.path.exists(p + ".v%d" % n):
+        n += 1
+    dst = p + ".v%d" % n
+    with open(p, "rb") as f:
+        blob = f.read()
+    _write(dst, blob)
+    return dst
+
+
 def _load_proof(day):
     p = _ots(day)
     if not os.path.exists(p):
@@ -170,6 +186,15 @@ def stamp(day=None, notify=None, now=None):
         seq, head = R.head()
     except Exception as ex:
         return {"state": "unstamped", "day": day, "reason": "no chain head: %s" % ex}
+    try:
+        hd = head_day()
+    except Exception as ex:
+        return {"state": "unstamped", "day": day, "reason": "cannot read the chain head: %s" % ex}
+    if hd != day:
+        # today's line has to commit to today's backup: stamping yesterday's head under today's date would say the chain
+        # moved today when it did not
+        return {"state": "stale", "day": day, "head_day": hd, "seq": seq, "head": head,
+                "reason": "the newest backup is from %s, so there is nothing new to stamp for %s" % (hd, day)}
     line = digest_line(seq, head, day)
     existing = head_of_day(day)
     if existing is not None:
@@ -242,10 +267,11 @@ def upgrade(day=None):
     if not got:
         return {"state": "pending", "day": day, "reason": "; ".join(errors)[:300]}
     try:
+        kept = _keep_old_proof(day)
         _save_proof(day, ts, ts.msg)
     except Exception as ex:
         return {"state": "pending", "day": day, "reason": "cannot save the proof: %s" % ex}
-    return {"state": "upgraded", "day": day, "attestations": got}
+    return {"state": "upgraded", "day": day, "attestations": got, "kept": kept}
 
 
 class _Header(object):
@@ -421,6 +447,15 @@ def _set_last_upgrade(t):
         os.replace(tmp, _up_state_path())
     except Exception:
         pass
+
+
+def head_day():
+    """The UTC day of the newest receipt, or None when there is no chain. This is what a stamp is allowed to commit to."""
+    import backup_receipts as R
+    chain = R.load_chain()
+    if not chain:
+        return None
+    return time.strftime(DAY_FMT, time.gmtime(float(chain[-1].get("ts") or 0)))
 
 
 def tick(notify=None, now=None):

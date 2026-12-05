@@ -35,6 +35,7 @@ with open(SIGN, "wb") as f:
 os.chmod(SIGN, 0o600)
 
 import store  # noqa: E402
+import backup_receipts as R  # noqa: E402
 import backup  # noqa: E402
 import commerce as C  # noqa: E402
 import anchor  # noqa: E402
@@ -75,7 +76,8 @@ chk("the anchor folder is not the store, and no store path lives inside it",
 cal = FakeCalendar()
 os.environ["ANCHOR_CALENDARS"] = cal.url
 os.environ["ANCHOR_EXPLORERS"] = "http://127.0.0.1:1"
-anchor.stamp(day="2026-12-05")
+_p = os.path.join(ARCH, "first.omb"); open(_p, "wb").write(b"first"); R.record(_p)   # a head to stamp
+chk("today's line is stamped against today's backup", anchor.stamp()["state"] == "pending", anchor.stamp())
 before = {f: open(os.path.join(ADIR, f), "rb").read() for f in sorted(os.listdir(ADIR))}
 chk("there is something to protect", bool(before), sorted(before))
 made, n_files, _src = backup.make(ARCH)
@@ -94,6 +96,7 @@ notes = []
 
 def notify(text, path=None):
     notes.append((text, path))
+    return True
 
 
 use = os.path.join(BASE, "anchor-fresh")
