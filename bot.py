@@ -2409,7 +2409,7 @@ def _on_callback_run(cid, data, cq):
         return owner_msg_menu(cid)
     if k == "hs": return hist_resend(cid, v)
     if k == "hv": return hist_versions(cid, v)
-    if k == "bk": return backup_cb(cid, v)
+    if k == "bk": return backup_cb(cid, v, uid=(cq.get("from") or {}).get("id"))
     if k == "ts":
         m_, _, t_ = v.partition(":"); return tsum_press(cid, m_, t_)
     if k == "ocr":
@@ -2711,7 +2711,8 @@ def followups_cmd(cid):
 
 # ------------------------------------------------------------------ encrypted backup of the money data (owner only)
 BK_HOUR = 3            # Egypt hour after which the daily backup is sent
-_BK_LAST = [0.0]; _BK_PEND = {}   # restore previews waiting for the owner's choice: id -> (files, ts)
+_BK_LAST = [0.0]; _BK_PEND = {}   # restore previews waiting for the owner's choice:
+                                # id -> {blob, name, ts, cid, used, files} (one use, then gone)
 def _egy_day(): return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7200))
 def backup_now(manual=False):
     """Make the encrypted backup and send it to the owner. Returns True only when Telegram accepted the file. Never raises."""
@@ -2792,37 +2793,109 @@ def report_preview(cid):
     if cid != OWNER: return menu(cid)
     return send(cid, _report_text(_report_day(0)))
 
+def _restore_reason(ex):
+    """The archive's refusal in the owner's words. The library's reasons are exact and in English; this is the short
+    Arabic version of the ones a person can act on."""
+    t = str(ex or "")
+    for needle, words in (("could not be opened", "المفتاح مش مطابق، أو الملف اتعدّل أو بايظ"),
+                          ("not trusted", "الملف مش موثّق بإيصال، يعني مش من نسخة عملها البوت أو اتغيّر بعدها"),
+                          ("manifest mismatch", "محتوى الملف مش مطابق للبصمات اللي جواه"),
+                          ("may not have", "جواه مسار مش مسموح للمخزن"),
+                          ("unreadable body", "جواه ملف مش مقروء"),
+                          ("integrity", "الدفتر والحسابات جواه مش متسقين"),
+                          ("not available on this backend", "نوع المخزن اللي شغال دلوقتي مايدعمش الاسترجاع"),
+                          ("transaction failed", "قاعدة البيانات رفضت الكتابة، فمفيش أي حاجة اتكتبت")):
+        if needle in t:
+            return words
+    return t[:180]
+
+
+def _flush_caches():
+    """Everything the bot holds in memory from the store. Cleared before a restore so nothing can write an old copy back
+    over what we are about to restore, and again after it so nothing read in between stays."""
+    for obj in (state, EDIT, KB_SET, _HAS_STATE):
+        try: obj.clear()
+        except Exception: _elog()
+    try: _SEEN_USERS.clear()
+    except Exception: _elog()
+    try:
+        CU.C.ENT.clear(); CU.SESS.clear(); CU._ROLES.clear()
+    except Exception: _elog()
+
+
 def restore_preview(cid, msg):
+    """Owner: /restore with a .omb file. Nothing is restored here: the archive is checked completely (receipt by name
+    and checksum, manifest, integrity), its bytes are kept under their own name, and the owner gets the counts with the
+    buttons. The whole check runs again when he confirms, and the request is good for one use."""
     if cid != OWNER: return menu(cid)
     d = msg.get("document") or {}
-    if not d.get("file_id") or not str(d.get("file_name", "")).endswith(".omb"): return send(cid, "ابعت ملف النسخة الاحتياطية (امتداد .omb) مع كتابة /restore.")
+    name = str(d.get("file_name") or "")
+    if not d.get("file_id") or not name.endswith(".omb"): return send(cid, "ابعت ملف النسخة الاحتياطية (امتداد .omb) مع كتابة /restore.")
     if (d.get("file_size") or 0) > 40 * 1024 * 1024: return send(cid, "الملف كبير بشكل غير معتاد، مش هفتحه.")
+    if getattr(store, "apply_atomic", None) is None:
+        return send(cid, "الاسترجاع مقفول على نوع المخزن اللي شغال دلوقتي: مفيش طريقة تكتب كل الملفات مع بعض. النسخة الاحتياطية بتتعمل عادي.")
     try: blob = download(d["file_id"])
     except Exception: return send(cid, "مقدرتش أنزّل الملف، ابعته تاني.")
-    files = backup.read(blob)
-    if files is None: return send(cid, "❌ الملف ده مش سليم أو المفتاح مش متطابق (ممكن يكون اتعدّل أو من نسخة تانية). مفيش حاجة اتغيرت.")
+    try: pre = backup.precheck(blob, name=name)
+    except backup.BackupError as ex: return send(cid, "❌ الملف ده مش صالح للاسترجاع: " + _restore_reason(ex) + "\nمفيش حاجة اتغيرت.")
+    files = pre["files"]
     m, df, sm = backup.diff(files)
-    rid = f"{int(time.time())}{random.randrange(100, 999)}"; _BK_PEND[rid] = (files, time.time())
-    for k in [k for k, v in _BK_PEND.items() if time.time() - v[1] > 900]: _BK_PEND.pop(k, None)
+    rid = f"{int(time.time())}{random.randrange(100, 999)}"
+    _BK_PEND[rid] = {"blob": blob, "name": name, "ts": time.time(), "cid": cid, "used": False, "files": len(files)}
+    for k in [k for k, v in _BK_PEND.items() if time.time() - v.get("ts", 0) > 900]: _BK_PEND.pop(k, None)
     lines = ["📦 معاينة الاسترجاع (لسه مفيش حاجة اتغيرت)", "", f"ملفات في النسخة: {_ar(len(files))}", f"ناقصة من المخزن حاليًا: {_ar(len(m))}", f"مختلفة عن الحالية: {_ar(len(df))}", f"متطابقة: {_ar(len(sm))}"]
     if df: lines += ["", "أمثلة للمختلف:"] + [f"• {x}" for x in df[:8]]
     rows = [[(f"♻️ استرجع الناقص فقط ({_ar(len(m))})", f"bk:m:{rid}")]]
     if df: rows.append([(f"⚠️ استرجع الناقص + استبدل المختلف (ماعدا الدفتر والأسماء)", f"bk:a:{rid}")])
     rows.append([("❌ إلغاء", f"bk:x:{rid}")])
     ask(cid, "\n".join(lines), rows, push=False, nav=False)
-def backup_cb(cid, v):
+
+
+def backup_cb(cid, v, uid=None):
+    """The restore buttons. One use per preview, marked before any work starts, and only the owner in his own chat."""
     if cid != OWNER: return menu(cid)
     act, _, rid = v.partition(":")
     if act == "now":
         send(cid, "⏳ بجهّز النسخة الاحتياطية..."); ok = backup_now(manual=True)
         return None if ok else send(cid, "النسخة ماتبعتتش، شوف التنبيه اللي فوق.")
-    ent = _BK_PEND.pop(rid, None)
-    if act == "x": return send(cid, "اتلغى. مفيش حاجة اتغيرت.")
-    if not ent or time.time() - ent[1] > 900: return send(cid, "المعاينة انتهت، ابعت الملف تاني مع /restore.")
-    r = backup._restore_files(ent[0], overwrite=(act == "a"))
-    try: C_ = CU.C; C_.ENT.clear(); CU.SESS.clear(); CU._ROLES.clear(); _SEEN_USERS.clear(); _HAS_STATE.clear()
-    except Exception: pass
-    send(cid, f"✅ تم الاسترجاع\nاتعمل: {_ar(r['created'])} · اتبدّل: {_ar(r['overwritten'])} · فشل: {_ar(r['failed'])} · سايبه مختلف: {_ar(r['left_different'])}" + ("\n⚠️ في ملفات فشلت، شغّل الاسترجاع تاني." if r["failed"] else ""))
+    if act == "x":
+        _BK_PEND.pop(rid, None)
+        return send(cid, "اتلغى. مفيش حاجة اتغيرت.")
+    if act not in ("m", "a"): return menu(cid)
+    ent = _BK_PEND.get(rid)
+    if not ent or ent.get("used") or time.time() - ent.get("ts", 0) > 900:
+        _BK_PEND.pop(rid, None)
+        return send(cid, "المعاينة انتهت، ابعت الملف تاني مع /restore.")
+    if ent.get("cid") != cid or uid != cid:
+        return send(cid, "الزرار ده للمالك في شاته بس.")
+    ent["used"] = True          # one use, marked before any work: a second press can never start a second restore
+    _flush_caches()
+    try:
+        rep = backup.restore_verified(ent["blob"], name=ent["name"], overwrite=(act == "a"))
+    except backup.BackupError as ex:
+        _BK_PEND.pop(rid, None); _flush_caches()
+        return send(cid, "❌ الاسترجاع ماتمّش: " + _restore_reason(ex) + "\nمفيش حاجة اتغيرت.")
+    except Exception:
+        _elog(); _BK_PEND.pop(rid, None); _flush_caches()
+        return send(cid, "❌ الاسترجاع ماتمّش وحصل خطأ. مفيش حاجة اتغيرت.")
+    _BK_PEND.pop(rid, None)
+    _flush_caches()
+    stopped = rep.get("stopped_jobs") or []
+    if stopped:
+        try: store.mark_stopped(stopped)
+        except Exception: _elog()
+        for r in stopped:
+            try: send(int(r.get("cid") or OWNER), store.stopped_message(r))
+            except Exception: _elog()
+    c = rep["counters"]
+    msg = (f"✅ تم الاسترجاع\nاتعمل: {_ar(c['created'])} · اتبدّل: {_ar(c['overwritten'])} · متطابق: {_ar(c['present_same'])}"
+           f" · سايبه مختلف: {_ar(c['left_different'])} · فشل: {_ar(c['failed'])}")
+    if c["left_different"]:
+        msg += "\nℹ️ الملفات اللي سبناها مختلفة هي اللي مش مسموح نستبدلها (الدفتر والأسماء والأكواد)."
+    if c["failed"]:
+        msg += "\n⚠️ في ملفات فشلت، شغّل الاسترجاع تاني."
+    return send(cid, msg)
+
 
 # ------------------------------------------------------------------ transcript summary buttons (تلخيص / فهمني المطلوب / المهم بس)
 TR_KEEP_DAYS = 7; TR_MAX_KEEP = 3; TR_MAX_CHARS = 200000; TR_CHUNK = 28000
