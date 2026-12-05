@@ -53,37 +53,62 @@ def unseal(blob, secret):
     if not hmac.compare_digest(tag, hmac.new(mac, blob[:-32], hashlib.sha256).digest()): return None
     return bytes(a ^ b for a, b in zip(ct, _stream(enc, nonce, len(ct))))
 
-def wanted(p): return p.startswith(PREFIXES) or p in SINGLES
 
 MIN_ACCOUNTS = 1          # a backup with no account and no ledger entry is not a backup: refuse it, loudly
 MIN_LEDGER = 1
 
 
-def _listing():
-    """The store listing, but a failed listing raises instead of looking like an empty store."""
-    f = getattr(store, "walk_strict", None)
-    if f is None:
-        raise BackupError("this store has no strict listing: refusing to guess what should be backed up")
-    return f()
+# The policy is an explicit allow-list. Anything else in the store is either a declared exclusion or an unknown path,
+# and an unknown path stops the backup instead of being copied silently or dropped silently.
+POLICY_FOLDERS = ("accounts", "accounts_revoked", "ledger", "names", "config", "pay", "roles", "usage", "hist",
+                  "pending", "reg", "refs", "codes_used", "jobs")
+POLICY_SINGLES = ("users.json", "reports.json", "ratings.json", "stats.json", "jobs.json")
+EXCLUDED = ("backup_key.json",)            # never inside an archive
+EXCLUDED_PREFIXES = ("alerts/",)           # the alert channel keeps its own files
 
+
+def policy(path):
+    """'in' = back it up, 'out' = declared exclusion, 'unknown' = nobody decided, so stop and ask a human."""
+    if path in EXCLUDED or any(path.startswith(x) for x in EXCLUDED_PREFIXES):
+        return "out"
+    if path in POLICY_SINGLES:
+        return "in"
+    head = path.split("/")[0]
+    if "/" in path and head in POLICY_FOLDERS and path.endswith(".json"):
+        return "in"
+    return "unknown"
+
+
+def wanted(p):
+    """Kept for older callers: true only for a path the policy says goes into an archive. The policy is the one
+    definition of that; this never decides anything on its own."""
+    return policy(p) == "in"
 
 def collect():
-    """{path: text} of everything worth restoring. Raises when the listing fails, when any listed file cannot be read,
-    or when the result is empty or incomplete: no half backups and no empty ones counted as success."""
-    paths = [p for p in _listing() if wanted(p) and p != "backup_key.json"]
-    out = {}
-    for p in paths:
-        t = store.get_text(p)
-        if t is None:
-            raise BackupError("unreadable: " + p)
-        out[p] = t
-    if len(out) != len(paths):
-        raise BackupError("collected %d of %d files" % (len(out), len(paths)))
+    """({path: text}, snapshot) for everything worth restoring, taken from ONE instant of the store.
+    Raises when the snapshot fails, when the store holds a path the policy does not know, or when the result is empty
+    or incomplete: no half backups, no empty ones, and no silent drops."""
+    snap = store.snapshot()                # one transaction on the database backend; raises on any failure
+    files = snap.get("files") or {}
+    out, skipped, unknown = {}, [], []
+    for p, t in files.items():
+        k = policy(p)
+        if k == "in":
+            out[p] = t
+        elif k == "out":
+            skipped.append(p)
+        else:
+            unknown.append(p)
+    if unknown:
+        alert("backup_policy", "the store holds paths the backup policy does not know: refusing to guess",
+              {"count": len(unknown), "paths": sorted(unknown)[:20]})
+        raise BackupError("unknown paths in the store: %s" % ", ".join(sorted(unknown)[:5]))
     n_acc = sum(1 for p in out if p.startswith("accounts/") and p.count("/") == 1 and p.endswith(".json"))
     n_led = sum(1 for p in out if p.startswith("ledger/") and p.count("/") == 2 and p.endswith(".json"))
     if n_acc < MIN_ACCOUNTS or n_led < MIN_LEDGER:
         raise BackupError("refusing an empty or incomplete backup: %d accounts, %d ledger entries" % (n_acc, n_led))
-    return out
+    return out, {"atomic": bool(snap.get("atomic")), "backend": snap.get("backend"), "at": snap.get("at"),
+                 "seen": len(files), "skipped": len(skipped)}
 
 def _write_atomic(path, blob):
     """Write a temporary file in the same folder, flush it to disk, then rename it into place. A crash leaves either
@@ -128,9 +153,12 @@ def make(path_dir):
     empty, incomplete or unverifiable archive is never reported as success."""
     p = None
     try:
-        files = collect()
+        files, snap = collect()
+        if not snap["atomic"]:
+            alert("backup_not_snapshot", "this store cannot give a single-instant snapshot: the archive may mix moments",
+                  {"backend": snap["backend"]})
         secret, src = _keymaterial()
-        payload = {"v": 2, "ts": time.time(), "files": files, "manifest": manifest(files)}
+        payload = {"v": 2, "ts": time.time(), "files": files, "manifest": manifest(files), "snapshot": snap}
         raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
         blob = seal(raw, secret)
         name = "backup-" + time.strftime("%Y-%m-%d-%H%M%S", time.gmtime(time.time() + 7200)) + "-" + secrets.token_hex(3) + ".omb"

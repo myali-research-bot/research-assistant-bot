@@ -199,6 +199,23 @@ def walk_strict():
     return sorted(x["path"] for x in j.get("tree", []) if x.get("type") == "blob")
 
 
+def snapshot():
+    """Every file with a flag saying whether it came from one instant. The database backend reads in a single
+    transaction (atomic=True); the folder and GitHub backends read file by file and cannot promise that (atomic=False),
+    so the backup records the difference instead of pretending."""
+    import time as _t
+    if not ON:
+        raise RuntimeError("store is off")
+    paths = walk_strict()
+    out = {}
+    for p in paths:
+        t = get_text(p)
+        if t is None:
+            raise RuntimeError("unreadable: " + p)
+        out[p] = t
+    return {"files": out, "atomic": False, "backend": "local" if LOCAL else "github", "at": _t.time()}
+
+
 def get_text(path):
     """Raw text of one file, or None."""
     if LOCAL:
@@ -239,6 +256,10 @@ if BACKEND == "sqlite":
 
     def walk_strict():
         return store_sql.walk_strict() if ON else []
+
+    def snapshot():
+        import time as _t
+        return {"files": store_sql.snapshot() if ON else {}, "atomic": True, "backend": "sqlite", "at": _t.time()}
 
     def get_text(path):
         return store_sql.get_text(path) if ON else None

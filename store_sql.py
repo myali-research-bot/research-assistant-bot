@@ -215,6 +215,26 @@ def walk_strict():
         raise RuntimeError("store walk failed: %s" % ex)
 
 
+def snapshot():
+    """Every file as one consistent read: a single transaction over one statement, so the result is the store at one
+    instant. A writer committing at the same moment is either fully visible or not visible at all, never half."""
+    if not ON:
+        raise RuntimeError("store is off")
+    c = _conn()
+    try:
+        c.execute("BEGIN DEFERRED")
+    except Exception as ex:
+        raise RuntimeError("store snapshot failed: %s" % ex)
+    try:
+        rows = c.execute("SELECT path, body FROM files ORDER BY path").fetchall()
+        c.execute("COMMIT")
+    except Exception as ex:
+        try: c.execute("ROLLBACK")
+        except Exception: pass
+        raise RuntimeError("store snapshot failed: %s" % ex)
+    return {p: b for p, b in rows}
+
+
 def get_text(path):
     """Raw text of one file, or None."""
     if not ON:
