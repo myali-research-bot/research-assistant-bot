@@ -2816,7 +2816,7 @@ def _restore_reason(ex):
     """The archive's refusal in the owner's words. The library's reasons are exact and in English; this is the short
     Arabic version of the ones a person can act on."""
     t = str(ex or "")
-    for needle, words in (("could not be opened", "المفتاح مش مطابق، أو الملف اتعدّل أو بايظ"),
+    for needle, words in (("could not be opened", "مش سليم أو المفتاح مش متطابق (ممكن يكون اتعدّل أو من نسخة تانية)"),
                           ("not trusted", "الملف مش موثّق بإيصال، يعني مش من نسخة عملها البوت أو اتغيّر بعدها"),
                           ("manifest mismatch", "محتوى الملف مش مطابق للبصمات اللي جواه"),
                           ("may not have", "جواه مسار مش مسموح للمخزن"),

@@ -1,5 +1,19 @@
 import os, sys, json, tempfile, shutil, time
-os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"; os.environ["NO_SELF_UPDATE"]="1"; os.environ["STORE_LOCAL_DIR"]=tempfile.mkdtemp(); os.environ["BACKUP_KEY"]="indep-key"
+import os as _os
+_B=tempfile.mkdtemp()
+_os.environ["TELEGRAM_TOKEN"]="123:abc"; _os.environ["OWNER_ID"]="1"; _os.environ["NO_SELF_UPDATE"]="1"; _os.environ["BACKUP_KEY"]="indep-key"
+# a restore only exists where a write can be all-or-nothing, so this test runs on the sqlite backend, with a throwaway
+# signing key so the archive it makes carries a real receipt (nothing here is real data or a real key)
+_os.environ["STORE_BACKEND"]="sqlite"; _os.environ["STORE_SQLITE"]=_os.path.join(_B,"state.db")
+_os.environ["RECEIPTS_DIR"]=_os.path.join(_B,"receipts"); _os.environ["SIGN_KEYS_DIR"]=_os.path.join(_B,"receipts","keys")
+_os.environ["SIGN_KEY_PATH"]=_os.path.join(_B,"sign.pem"); _os.environ["ANCHOR_OUTBOX"]=_os.path.join(_B,"anchor","outbox.jsonl")
+_os.environ["ALERTS_DIR"]=_os.path.join(_B,"alerts")
+_os.makedirs(_os.environ["RECEIPTS_DIR"]); _os.makedirs(_os.path.dirname(_os.environ["ANCHOR_OUTBOX"]))
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization as _ser
+with open(_os.environ["SIGN_KEY_PATH"],"wb") as _f:
+    _f.write(Ed25519PrivateKey.generate().private_bytes(_ser.Encoding.PEM,_ser.PrivateFormat.PKCS8,_ser.NoEncryption()))
+_os.chmod(_os.environ["SIGN_KEY_PATH"],0o600)
 sys.path.insert(0,'/tmp/fix')
 import store, bot, backup, commerce as C
 n=0
@@ -18,7 +32,7 @@ def btns(cid):
     for m,k in reversed(OUT):
         if m in("sendMessage","editMessageText") and str(k.get("chat_id"))==str(cid) and k.get("reply_markup"): return [b["callback_data"] for r in json.loads(k["reply_markup"])["inline_keyboard"] for b in r]
     return []
-def cb(c,d): bot.on_callback({"id":None,"message":{"chat":{"id":c},"message_id":1},"data":d})
+def cb(c,d): bot.on_callback({"id":None,"from":{"id":c},"message":{"chat":{"id":c},"message_id":1},"data":d})   # a real callback always carries from.id
 def say(c,t,**kw):
     m={"chat":{"id":c},"from":{"id":c},"message_id":1,"text":t}; m.update(kw); bot.handle(m)
 C.S=store
@@ -47,15 +61,17 @@ chk("failed delivery alerts the owner and the day is NOT marked done", any("ات
 bot.sendfile=fake_sendfile
 # store error while collecting: alert, nothing sent
 real_get=store.get_text; store.get_text=lambda p: None
+real_snap=store.snapshot; store.snapshot=lambda: (_ for _ in ()).throw(RuntimeError("unreadable store"))   # on sqlite the archive comes from one snapshot, not from get_text
 OUT.clear(); SENT.clear(); ok=bot.backup_now(); chk("unreadable store: no half backup is sent, owner alerted", ok is False and not SENT and any("فشل" in t for t in texts(1)))
-store.get_text=real_get
+store.get_text=real_get; store.snapshot=real_snap
 # disaster + restore through the bot
-SENT.clear(); bot.backup_now(manual=True); blob=KEEP[len(KEEP)]
+SENT.clear(); bot.backup_now(manual=True); blob=KEEP[len(SENT)]; NAME=os.path.basename(SENT[-1][1])   # the bytes and the name of ONE archive, as Telegram gives them back
 led=sorted(e["id"] for e in C.entries(no))
-shutil.rmtree(store.LDIR); os.makedirs(store.LDIR); C.ENT.clear()
+[store.delete(p) for p in store.walk()]; C.ENT.clear()
 chk("store wiped: balance zero", C.balance(no)==0)
 bot.download=lambda fid: blob
-def doc(name="b.omb",size=1000): return {"document":{"file_id":"f","file_name":name,"file_size":size},"caption":"/restore"}
+NAME=os.path.basename(SENT[0][1])   # Telegram gives the archive back under its own name, and a receipt vouches for a name
+def doc(name=None,size=1000): return {"document":{"file_id":"f","file_name":name or NAME,"file_size":size},"caption":"/restore"}
 OUT.clear(); say(55,"",**doc()); chk("normal user /restore with a file: ignored (menu only)", not any("معاينة" in t for t in texts(55)))
 OUT.clear(); say(1,"",**doc("x.txt")); chk("wrong file type refused", any(".omb" in t for t in texts(1)))
 bot.download=lambda fid: blob[:-3]; OUT.clear(); say(1,"",**doc()); chk("damaged file refused, nothing changed", any("مش سليم" in t for t in texts(1)) and C.balance(no)==0)
@@ -64,6 +80,7 @@ bot.download=lambda fid: blob; OUT.clear(); say(1,"",**doc()); chk("preview show
 rid=[b for b in btns(1) if b.startswith("bk:m:")][0].split(":",2)[2]
 OUT.clear(); cb(55,f"bk:m:{rid}"); chk("normal user cannot press the restore button", C.balance(no)==0)
 OUT.clear(); cb(1,f"bk:m:{rid}"); C.ENT.clear(); chk("owner restores: balance and ledger identical", C.balance(no)==bal and sorted(e["id"] for e in C.entries(no))==led and any("تم الاسترجاع" in t for t in texts(1)), (C.balance(no),bal))
+time.sleep(0.9)   # past the 0.7 s double-tap window: this is a real second press, not a duplicate event
 OUT.clear(); cb(1,f"bk:m:{rid}"); chk("same preview cannot be used twice", any("انتهت" in t for t in texts(1)))
 OUT.clear(); cb(1,"bk:m:nope"); chk("forged restore id refused", any("انتهت" in t for t in texts(1)))
 # login still works after restore with the same PIN hash
