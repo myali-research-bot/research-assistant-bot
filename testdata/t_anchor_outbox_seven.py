@@ -154,9 +154,13 @@ chk("the publication log still works on the same old path", R.published_head() i
     and R.published_head().get("seq") == 2, R.published_head())
 chk("...and the two logs are different files", os.path.realpath(anchor.outbox_path()) != os.path.realpath(SHARED))
 os.environ["ANCHOR_NOTICE_OUTBOX"] = SHARED
-tasks3, problems3 = anchor.outbox_read()
-chk("pointing the notice reader at the shared file skips publication lines without calling them damage",
-    problems3 == [] and [t["id"] for t in tasks3] == ["notice:2026-12-23"], (problems3, tasks3))
+try:
+    anchor.outbox_read()
+    refused, why3 = None, ""
+except anchor.OutboxError as ex:
+    refused, why3 = ex, str(ex)
+chk("pointing the notice log at the publication log is refused, not silently mixed",
+    refused is not None and "publication log" in why3, why3)
 
 print()
 print("3) a task marked sent is finished, whatever flags it carries")
@@ -277,17 +281,19 @@ chk("the unfinished tail is ignored, not reported as corrupt", problems7 == [], 
 print()
 print("8) one record is one write, then one fsync")
 p = area("write")
-writes, syncs = [], [0]
+writes, syncs, wfds = [], [0], set()
 real_w, real_f = anchor.os.write, anchor.os.fsync
 
 
 def count_w(fd, data):
     writes.append(bytes(data))
+    wfds.add(fd)
     return real_w(fd, data)
 
 
 def count_f(fd):
-    syncs[0] += 1
+    if fd in wfds:                      # only the record's own file, not the index the migration marks
+        syncs[0] += 1
     return real_f(fd)
 
 
