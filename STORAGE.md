@@ -38,3 +38,68 @@ swallowed.
 Unset `STORE_BACKEND` (or set it to `github`) and the bot is back on the repo backend: no data was moved, nothing was
 rewritten, and the two backends are separate stores. The GitHub store remains the source of truth until a migration is
 run on purpose, with a backup taken first and a checksum comparison afterwards.
+
+## Phase 2: one instant, and an explicit file policy
+`store.snapshot()` reads the whole store as one instant: on the database backend one `BEGIN DEFERRED`, one `SELECT`,
+one `COMMIT`. The folder and GitHub backends cannot promise that, so they say so (`atomic: False`) and the archive
+records it instead of pretending. `backup.collect()` returns the files and that description, and refuses an empty,
+partial or unknown-path result.
+
+`backup.policy()` is the one definition of what goes into an archive: an explicit allow-list of folders and single
+files, an explicit exclusion list (`backup_key.json`, `alerts/`), and everything else is `unknown`, which stops the
+backup and raises an alert naming the path. A new folder never enters an archive, and never disappears from one,
+without someone deciding it. `backup.wanted()` now just asks the policy, so there is only one answer.
+
+`make()` puts the snapshot description into the archive and alerts `backup_not_snapshot` when the backend could not give
+one. Restoring from such an archive is possible but never silent.
+
+## Phase 3: the archive proves itself from outside itself
+An archive and a receipt next to it travel together: whoever can replace one can replace the other. So the proof lives
+outside the archive:
+
+- `backup_receipts.py` writes one receipt per archive, outside the archive and outside the data store: the archive's
+  name, its sha256 and size, the time, a sequence number, the hash of the receipt before it, the id of the signing key,
+  and an Ed25519 signature over all of that. `chain.jsonl` is append-only, `0600`, one line per record.
+- The head of the chain (sequence + hash + key id) is published outside the device on every backup and compared on every
+  restore. An archive is `verified_latest` only when its bytes match a signed receipt in an unbroken chain whose head is
+  the published head; `verified_older` when the chain has moved on; `unverified` otherwise.
+- `backup.restore_checked(path)` refuses anything but `verified_latest`. An older archive needs `ALLOW_OLDER_RESTORE=1`,
+  an unverified one needs `ALLOW_UNVERIFIED_RESTORE=1`, and both alert when used.
+- If the signing key is missing or the publication fails, the backup is still written but stays **unverified**, with an
+  alert (`backup_unverified`, `backup_anchor_failed`). A backup is never failed by a missing proof, and a proof is never
+  invented.
+
+### The signing key: creation, storage, recovery
+The private key is **not** in the repository, not in the database, not in the store and not in any archive. It is read at
+run time from `SIGN_KEY_PATH` (or `SIGN_KEY`, hex or base64), used for one signature, and never written by this code.
+Only public keys are kept, in `SIGN_KEYS_DIR` (default `<receipts>/keys`), so old receipts stay checkable.
+
+Create it once, on a machine that is not the server, and keep it outside the device:
+
+    python3 backup_receipts.py newkey /media/usb/omb-signing-key.pem      # refuses paths inside the repo
+    # or, with your own tooling:
+    openssl genpkey -algorithm ed25519 -out /media/usb/omb-signing-key.pem && chmod 600 /media/usb/omb-signing-key.pem
+
+Store it where a stolen server does not reach it: a password manager entry plus one printed copy in a safe, or a USB key
+kept off-site. `newkey` writes `0600` and prints only the key id. Never put it in `.env` on the server, never in a
+backup, never in a chat.
+
+Recovery: put the same file back, set `SIGN_KEY_PATH`, and the next backup continues the same chain under the same key
+id. If the key is lost, old archives still open (they are encrypted with `BACKUP_KEY`, a different key) and old receipts
+still verify (their public keys are in the registry), but nothing new can be signed until a new key is created. That is
+the documented cost of losing it; the chain says so by refusing to continue.
+
+Rotation: authorise the new key with the old one, then switch.
+
+    SIGN_KEY_PATH=/media/usb/omb-signing-key.pem python3 -c \
+      "import backup_receipts as r; print(r.rotate('/media/usb/omb-signing-key-2.pem'))"
+    # then set SIGN_KEY_PATH to the new file
+
+A rotation is a record in the same chain, signed by the key that was active, naming the new key id. A key that was never
+authorised this way is refused even if its public half is registered: registering a public key authorises nothing.
+
+### What is still a placeholder
+The outside channel is `ANCHOR_OUTBOX`: one line per publication, appended to a file. The comparison is real; the
+transport is not wired yet (no token, no account, nothing purchased). Until it is a real channel off the device, a local
+attacker who can rewrite both the chain and that file can still present an older archive as current. Phase 6 replaces it
+with the real external alert channel.

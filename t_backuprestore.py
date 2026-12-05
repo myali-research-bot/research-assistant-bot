@@ -14,6 +14,18 @@ ALERTS = tempfile.mkdtemp()
 os.environ["ALERTS_DIR"] = ALERTS
 KEY = "0" * 8 + hashlib.sha256(b"throwaway-test-key").hexdigest()[:56]
 os.environ["BACKUP_KEY"] = KEY          # a throwaway key, for the tests only
+# receipts: a throwaway signing key in a temp folder, so an archive made here is a real signed archive
+RD = tempfile.mkdtemp()
+os.environ["RECEIPTS_DIR"] = os.path.join(RD, "receipts")
+os.environ["SIGN_KEYS_DIR"] = os.path.join(RD, "receipts", "keys")
+os.environ["ANCHOR_OUTBOX"] = os.path.join(RD, "anchor", "outbox.jsonl")
+SIGN_KEY = os.path.join(RD, "throwaway-signing-key.pem")
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization as _ser
+with open(SIGN_KEY, "wb") as _f:
+    _f.write(Ed25519PrivateKey.generate().private_bytes(_ser.Encoding.PEM, _ser.PrivateFormat.PKCS8, _ser.NoEncryption()))
+os.chmod(SIGN_KEY, 0o600)
+os.environ["SIGN_KEY_PATH"] = SIGN_KEY
 
 import store, store_sql, commerce as C, backup as B
 
@@ -139,6 +151,35 @@ victim = sorted(p for p in tampered if p.startswith("ledger/"))[0]
 tampered[victim] = tampered[victim].replace('"amt": ', '"amt": 9', 1)
 ok2, probs = B.verify(tampered, full["manifest"])
 chk("an altered ledger entry is caught by the checksum manifest", ok2 is False and any(x.startswith("changed:" + victim) for x in probs), probs[:3])
+
+# --- the misleading-green fix: an attacker edits the encrypted bytes, not the dict after decrypting ---
+import backup_receipts as R
+os.makedirs(os.path.join(RD, "atk"), exist_ok=True)
+def copy_archive():
+    src = path
+    dst = os.path.join(RD, "atk", os.path.basename(src))
+    open(dst, "wb").write(open(src, "rb").read())
+    return dst
+raw_bad = copy_archive()
+b2 = bytearray(open(raw_bad, "rb").read()); b2[len(b2) // 2] ^= 0x01
+open(raw_bad, "wb").write(bytes(b2))
+try:
+    B.restore_test(open(raw_bad, "rb").read()); raw_refused = "no error"
+except B.BackupError as ex:
+    raw_refused = str(ex)
+chk("an archive whose encrypted bytes were edited fails the restore test", raw_refused == "archive unreadable", raw_refused)
+
+# --- and the receipt, which travels outside the archive, catches what the archive cannot ---
+chk("the archive made here is a signed, verified latest archive",
+    R.verify_archive(path)["status"] == "verified_latest", R.verify_archive(path))
+lines = [l for l in open(os.path.join(RD, "receipts", "chain.jsonl"), encoding="utf-8").read().splitlines() if l.strip()]
+chk("the receipt is written outside the archive and outside the data store",
+    os.path.dirname(os.path.join(RD, "receipts", "chain.jsonl")).startswith(RD)
+    and not any(p.startswith("receipts/") for p in store.walk()))
+edited = json.loads(lines[-1]); edited["sha256"] = "0" * 64
+open(os.path.join(RD, "receipts", "chain.jsonl"), "w", encoding="utf-8").write(json.dumps(edited, sort_keys=True) + "\n")
+chk("an edited receipt is refused even though the archive itself is untouched",
+    R.verify_archive(path)["status"] == "unverified", R.verify_archive(path))
 
 print("TOTAL %d/%d" % (N[0] - len(FAILS), N[0]))
 print("FAILED: " + "; ".join(FAILS) if FAILS else "ALL CHECKS PASSED")

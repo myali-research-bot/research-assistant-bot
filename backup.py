@@ -165,6 +165,7 @@ def make(path_dir):
         p = os.path.join(path_dir, name)
         _write_atomic(p, blob)
         _verify_written(p, len(files))
+        _record_receipt(p, name)
         return p, len(files), src
     except Exception as ex:
         if p and os.path.exists(p):
@@ -172,6 +173,51 @@ def make(path_dir):
             except Exception: pass
         alert("backup_failed", "the backup was not created: %s" % ex, {"dir": path_dir})
         raise
+
+def _record_receipt(path, name):
+    """Sign a receipt for the archive just written and publish the new chain head. A receipt that cannot be written, or a
+    head that cannot be published, never fails the backup: it makes the archive UNVERIFIED, loudly. Silence is the only
+    thing that is not allowed here."""
+    try:
+        import backup_receipts as R
+        rec = R.record(path)
+        if rec is None:
+            alert("backup_unverified", "no signing key was supplied: this archive is not vouched for by a receipt",
+                  {"archive": name})
+        elif not rec.get("published"):
+            alert("backup_anchor_failed",
+                  "the chain head could not be published outside the device: the archive stays unverified",
+                  {"archive": name, "seq": rec.get("seq")})
+    except Exception as ex:
+        alert("backup_unverified", "the receipt for this archive could not be written: %s" % ex, {"archive": name})
+
+
+def verify_archive(path, chain_dir=None):
+    """{status, ok, reason, seq}: verified_latest, verified_older or unverified, from the signed chain and the
+    published head, both of which live outside the archive."""
+    import backup_receipts as R
+    return R.verify_archive(path, chain_dir)
+
+
+def restore_checked(path, scratch=None):
+    """A restore that first proves the archive is the one we made and the newest one, then runs the whole restore test.
+    An unverified or older archive is refused unless the owner allows that case explicitly, and either way it alerts."""
+    v = verify_archive(path)
+    if v["status"] != "verified_latest":
+        allow = (os.environ.get("ALLOW_UNVERIFIED_RESTORE", "").strip() == "1" if v["status"] == "unverified"
+                 else os.environ.get("ALLOW_OLDER_RESTORE", "").strip() == "1")
+        if not allow:
+            alert("restore_refused", "refusing to restore: %s" % v["reason"],
+                  {"status": v["status"], "seq": v.get("seq")})
+            raise BackupError("archive not trusted: " + v["reason"])
+        alert("restore_untrusted_allowed", "restoring an archive that is not the trusted latest: %s" % v["reason"],
+              {"status": v["status"], "seq": v.get("seq")})
+    with open(path, "rb") as f:
+        blob = f.read()
+    rep = restore_test(blob, scratch)
+    rep["verification"] = v
+    return rep
+
 
 def read(blob):
     """Decrypt and parse; returns the files dict or None."""
