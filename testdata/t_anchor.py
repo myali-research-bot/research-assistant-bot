@@ -187,6 +187,26 @@ after = sorted(os.listdir(ADIR))
 chk("every old file is still there after a full pass", set(before) <= set(after), sorted(set(before) - set(after))[:5])
 chk("nothing was pruned", len(after) >= len(before), (len(before), len(after)))
 
+print()
+print("9) pending proofs are pushed forward every 6 hours, not on every pass")
+use_dir("upgrade-cadence")
+t0 = 1796000000.0
+hits0 = cal.hits["timestamp"]
+r1 = anchor.tick(now=t0)
+chk("the first pass asks the calendar to push the proof forward", len(r1["upgrades"]) >= 1, r1)
+chk("...and the calendar was actually contacted", cal.hits["timestamp"] > hits0, cal.hits)
+hits1 = cal.hits["timestamp"]
+r2 = anchor.tick(now=t0 + 1800)
+chk("half an hour later the calendar is left alone", r2["upgrades"] == [] and cal.hits["timestamp"] == hits1,
+    (r2.get("upgrades"), cal.hits))
+chk("...and the pass says when the next one is due",
+    isinstance(r2.get("next_upgrade_in"), int) and 5 * 3600 < r2["next_upgrade_in"] <= 6 * 3600, r2.get("next_upgrade_in"))
+r3 = anchor.tick(now=t0 + 6 * 3600 + 60)
+chk("six hours later it is pushed forward again", len(r3["upgrades"]) >= 1 and cal.hits["timestamp"] > hits1,
+    (r3.get("upgrades"), cal.hits))
+chk("...and a pass with no proof to chase still reports the cadence, not a crash",
+    isinstance(anchor.tick(now=t0 + 6 * 3600 + 120).get("upgrades"), list))
+
 cal.close()
 print()
 if FAILED:

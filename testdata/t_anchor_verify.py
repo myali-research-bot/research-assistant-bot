@@ -102,6 +102,7 @@ cal.upgrade = (HEIGHT + 1, raw2)
 e1.blocks[HEIGHT + 1] = raw2
 e2.blocks[HEIGHT + 1] = raw2
 notes[:] = []
+anchor._set_last_upgrade(0)      # the six hour rhythm has its own test; here we jump over it
 rep3 = anchor.tick(notify=notify)
 chk("the next tick upgrades and verifies it", [x.get("state") for x in rep3["verifications"]] == ["verified"],
     rep3["verifications"])

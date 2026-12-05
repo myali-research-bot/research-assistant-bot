@@ -25,6 +25,7 @@ CALENDARS = ("https://a.pool.opentimestamps.org", "https://b.pool.opentimestamps
 EXPLORERS = ("https://blockstream.info", "https://mempool.space")
 TIMEOUT = 20.0
 MAX_PENDING_DAYS = 7
+UPGRADE_EVERY = 6 * 3600          # the owner's rule: push pending proofs forward every 6 hours, not on every pass
 
 _LIB = None
 
@@ -397,6 +398,31 @@ def pending_days():
     return out
 
 
+def _up_state_path():
+    return os.path.join(anchor_dir(), "anchor-upgrade-state.json")
+
+
+def _last_upgrade():
+    """When the pending proofs were last pushed forward. A missing or unreadable state means 'never', which upgrades once
+    and then keeps the six hour rhythm."""
+    try:
+        with open(_up_state_path(), encoding="utf-8") as f:
+            return float(json.load(f).get("last") or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _set_last_upgrade(t):
+    try:
+        os.makedirs(anchor_dir(), exist_ok=True)
+        tmp = _up_state_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"last": float(t)}, f)
+        os.replace(tmp, _up_state_path())
+    except Exception:
+        pass
+
+
 def tick(notify=None, now=None):
     """One pass, called from the bot: stamp today if it is not stamped, then push every pending proof forward and verify
     it. Returns a small report; it never raises, and never changes the outcome of a backup."""
@@ -428,19 +454,27 @@ def tick(notify=None, now=None):
     except Exception as ex:
         rep["stamp"] = {"state": "unstamped", "reason": repr(ex)}
     try:
-        for d in pending_days():
-            up = upgrade(d)
-            rep["upgrades"].append(up)
-            if up.get("state") != "upgraded":
-                continue
-            v = verify(d)
-            rep["verifications"].append(v)
-            if v.get("state") == "verified":
-                say("✅ إثبات بصمة %s اتأكد · بلوك %d · %s UTC"
-                    % (d, v["height"], time.strftime("%Y-%m-%d %H:%M", time.gmtime(v["block_time"]))),
-                    _ots(d) if os.path.exists(_ots(d)) else None)
-            elif v.get("state") == "unverified":
-                say("⚠️ إثبات بصمة %s لسه مش متحقق: %s" % (d, v.get("reason", "")))
+        nowt = float(now) if now is not None else time.time()
+        last = _last_upgrade()
+        if nowt - last >= UPGRADE_EVERY:
+            try:
+                for d in pending_days():
+                    up = upgrade(d)
+                    rep["upgrades"].append(up)
+                    if up.get("state") != "upgraded":
+                        continue
+                    v = verify(d)
+                    rep["verifications"].append(v)
+                    if v.get("state") == "verified":
+                        say("✅ إثبات بصمة %s اتأكد · بلوك %d · %s UTC"
+                            % (d, v["height"], time.strftime("%Y-%m-%d %H:%M", time.gmtime(v["block_time"]))),
+                            _ots(d) if os.path.exists(_ots(d)) else None)
+                    elif v.get("state") == "unverified":
+                        say("⚠️ إثبات بصمة %s لسه مش متحقق: %s" % (d, v.get("reason", "")))
+            finally:
+                _set_last_upgrade(nowt)
+        else:
+            rep["next_upgrade_in"] = int(UPGRADE_EVERY - (nowt - last))
     except Exception as ex:
         rep["upgrades"].append({"state": "error", "reason": repr(ex)})
     try:
