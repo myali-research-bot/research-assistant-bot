@@ -1,7 +1,7 @@
 """Daily encrypted backup of the money data (ledger, accounts, names, payments, roles, history, config) sent to the owner on Telegram,
 and an owner-only restore. Standard library only: scrypt key, encrypt-then-MAC (HMAC-SHA256 counter keystream), zlib.
 Restore never overwrites silently: it first reports what is missing / different, and by default only recreates missing files."""
-import os, io, json, time, zlib, hmac, hashlib, secrets, traceback
+import os, io, json, sys, time, zlib, hmac, hashlib, secrets, traceback
 import store
 
 MAGIC = b"OMB1"
@@ -55,27 +55,98 @@ def unseal(blob, secret):
 
 def wanted(p): return p.startswith(PREFIXES) or p in SINGLES
 
+MIN_ACCOUNTS = 1          # a backup with no account and no ledger entry is not a backup: refuse it, loudly
+MIN_LEDGER = 1
+
+
+def _listing():
+    """The store listing, but a failed listing raises instead of looking like an empty store."""
+    f = getattr(store, "walk_strict", None)
+    if f is None:
+        raise BackupError("this store has no strict listing: refusing to guess what should be backed up")
+    return f()
+
+
 def collect():
-    """{path: text} of everything worth restoring. Raises when any listed file cannot be read (no half backups)."""
-    paths = [p for p in store.walk() if wanted(p) and p != "backup_key.json"]
+    """{path: text} of everything worth restoring. Raises when the listing fails, when any listed file cannot be read,
+    or when the result is empty or incomplete: no half backups and no empty ones counted as success."""
+    paths = [p for p in _listing() if wanted(p) and p != "backup_key.json"]
     out = {}
     for p in paths:
         t = store.get_text(p)
-        if t is None: raise RuntimeError("unreadable: " + p)
+        if t is None:
+            raise BackupError("unreadable: " + p)
         out[p] = t
+    if len(out) != len(paths):
+        raise BackupError("collected %d of %d files" % (len(out), len(paths)))
+    n_acc = sum(1 for p in out if p.startswith("accounts/") and p.count("/") == 1 and p.endswith(".json"))
+    n_led = sum(1 for p in out if p.startswith("ledger/") and p.count("/") == 2 and p.endswith(".json"))
+    if n_acc < MIN_ACCOUNTS or n_led < MIN_LEDGER:
+        if os.environ.get("BACKUP_ALLOW_EMPTY", "").strip() != "1":
+            raise BackupError("refusing an empty or incomplete backup: %d accounts, %d ledger entries" % (n_acc, n_led))
+        alert("backup_empty_allowed", "an empty or incomplete backup was allowed on purpose",
+              {"accounts": n_acc, "ledger": n_led})
     return out
 
+def _write_atomic(path, blob):
+    """Write a temporary file in the same folder, flush it to disk, then rename it into place. A crash leaves either
+    nothing or the whole archive, never a truncated file that looks valid."""
+    d = os.path.dirname(path) or "."
+    tmp = os.path.join(d, ".tmp-%d-%d-%s" % (os.getpid(), time.time_ns(), secrets.token_hex(4)))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(blob)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        try:
+            dfd = os.open(d, os.O_RDONLY)
+            try: os.fsync(dfd)
+            finally: os.close(dfd)
+        except Exception:
+            pass
+    except Exception:
+        try: os.unlink(tmp)
+        except Exception: pass
+        raise
+
+
+def _verify_written(path, n_files):
+    """Read the archive back from disk and prove it opens, carries every file and passes its own checksums."""
+    with open(path, "rb") as f:
+        blob = f.read()
+    d = read_full(blob)
+    if d is None:
+        raise BackupError("the archive that was just written cannot be opened")
+    if len(d["files"]) != n_files:
+        raise BackupError("the archive holds %d files, the store gave %d" % (len(d["files"]), n_files))
+    ok, problems = verify(d["files"], d.get("manifest") or {})
+    if not ok:
+        raise BackupError("the archive fails its own checksums: %s" % ", ".join(problems[:5]))
+
+
 def make(path_dir):
-    """Build the encrypted file. Returns (file_path, n_files, key_source)."""
-    files = collect()
-    secret, src = _keymaterial()
-    payload = {"v": 2, "ts": time.time(), "files": files, "manifest": manifest(files)}
-    raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
-    blob = seal(raw, secret)
-    name = "backup-" + time.strftime("%Y-%m-%d-%H%M", time.gmtime(time.time() + 7200)) + ".omb"
-    p = os.path.join(path_dir, name)
-    with open(p, "wb") as f: f.write(blob)
-    return p, len(files), src
+    """Build the encrypted file. Returns (file_path, n_files, key_source). Any failure raises, after an alert: an
+    empty, incomplete or unverifiable archive is never reported as success."""
+    p = None
+    try:
+        files = collect()
+        secret, src = _keymaterial()
+        payload = {"v": 2, "ts": time.time(), "files": files, "manifest": manifest(files)}
+        raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
+        blob = seal(raw, secret)
+        name = "backup-" + time.strftime("%Y-%m-%d-%H%M%S", time.gmtime(time.time() + 7200)) + "-" + secrets.token_hex(3) + ".omb"
+        p = os.path.join(path_dir, name)
+        _write_atomic(p, blob)
+        _verify_written(p, len(files))
+        return p, len(files), src
+    except Exception as ex:
+        if p and os.path.exists(p):
+            try: os.unlink(p)          # never leave a file that could be mistaken for a good backup
+            except Exception: pass
+        alert("backup_failed", "the backup was not created: %s" % ex, {"dir": path_dir})
+        raise
 
 def read(blob):
     """Decrypt and parse; returns the files dict or None."""
@@ -198,24 +269,43 @@ def balances(files):
             "points": sum(v["available"] + v["held"] for v in out.values())}
 
 
+def _alert_dir():
+    """Where a local alert goes: its own folder, never the data store, so a broken store cannot swallow the alert."""
+    return (os.environ.get("BACKUP_ALERTS_DIR", "").strip()
+            or os.environ.get("ALERTS_DIR", "").strip()
+            or "/var/lib/omb/alerts")
+
+
 def alert(kind, msg, extra=None):
-    """A failed restore must never pass quietly: it is written to the store where the owner sees it, printed, and
-    appended to a local log when ALERTS_DIR is set."""
+    """A failure must never pass quietly. The alert is delivered locally first (a file outside the data store, plus
+    stderr); the copy in the store is a convenience only, and its failure is reported instead of swallowed.
+    Never raises: it is called on failure paths."""
     rec = {"kind": kind, "msg": msg, "ts": time.time(), "extra": extra or {}}
     line = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + kind + " " + msg
-    print("ALERT " + line, flush=True)
-    d = os.environ.get("ALERTS_DIR", "").strip()
-    if d:
-        try:
-            os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, "alerts.log"), "a", encoding="utf-8") as f:
-                f.write(line + "\n")
-        except Exception:
-            pass
+    delivered = []
+    print("ALERT " + line, file=sys.stderr, flush=True)
+    d = _alert_dir()
     try:
-        store.put("alerts/%d-%s.json" % (int(rec["ts"] * 1000), kind), rec)
-    except Exception:
-        pass
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        p = os.path.join(d, "alerts.log")
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        delivered.append(p)
+    except Exception as ex:
+        print("ALERT-FILE-FAILED %s: %r" % (d, ex), file=sys.stderr, flush=True)
+    delivered.append("stderr")
+    try:
+        ok = store.put("alerts/%d-%s.json" % (int(rec["ts"] * 1000), kind), rec)
+        if ok:
+            delivered.append("store")
+        else:
+            print("ALERT-STORE-SKIPPED the store refused the copy", file=sys.stderr, flush=True)
+    except Exception as ex:
+        print("ALERT-STORE-SKIPPED %r" % (ex,), file=sys.stderr, flush=True)
+    rec["delivered"] = delivered
     return rec
 
 

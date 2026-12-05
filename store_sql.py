@@ -204,6 +204,17 @@ def walk():
         return []
 
 
+def walk_strict():
+    """Every file path in the store, for the backup. Raises when the listing cannot be read: a failed listing must
+    never look like an empty store, or the backup that follows is a valid file with nothing in it."""
+    if not ON:
+        raise RuntimeError("store is off")
+    try:
+        return sorted(r[0] for r in _conn().execute("SELECT path FROM files ORDER BY path").fetchall())
+    except Exception as ex:
+        raise RuntimeError("store walk failed: %s" % ex)
+
+
 def get_text(path):
     """Raw text of one file, or None."""
     if not ON:

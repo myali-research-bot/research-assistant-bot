@@ -174,6 +174,31 @@ def walk():
         if r.get("truncated"): return []   # incomplete listing: refuse rather than back up half
         return sorted(t["path"] for t in r.get("tree", []) if t.get("type") == "blob")
     except Exception: return []
+def walk_strict():
+    """Every file path in the store; raises when the listing cannot be read (never an empty list for a failure)."""
+    if not ON:
+        raise RuntimeError("store is off")
+    if LOCAL:
+        if not os.path.isdir(LDIR):
+            raise RuntimeError("local store folder missing: " + LDIR)
+        out = []
+        for d, _ds, fs in os.walk(LDIR):
+            for f in fs:
+                if f.endswith(".json") or f.endswith(".txt"):
+                    out.append(os.path.relpath(os.path.join(d, f), LDIR).replace(os.sep, "/"))
+        return sorted(out)
+    base = f"https://api.github.com/repos/{REPO}"
+    r = requests.get(base, headers=H, timeout=30)
+    r.raise_for_status()
+    br = r.json().get("default_branch") or "main"
+    t = requests.get(f"{base}/git/trees/{br}?recursive=1", headers=H, timeout=60)
+    t.raise_for_status()
+    j = t.json()
+    if j.get("truncated"):
+        raise RuntimeError("store listing truncated: refusing a partial backup")
+    return sorted(x["path"] for x in j.get("tree", []) if x.get("type") == "blob")
+
+
 def get_text(path):
     """Raw text of one file, or None."""
     if LOCAL:
@@ -211,6 +236,9 @@ if BACKEND == "sqlite":
 
     def walk():
         return store_sql.walk() if ON else []
+
+    def walk_strict():
+        return store_sql.walk_strict() if ON else []
 
     def get_text(path):
         return store_sql.get_text(path) if ON else None

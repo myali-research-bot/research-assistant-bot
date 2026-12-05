@@ -25,6 +25,15 @@ rebuilds every balance from the ledger and compares counts and sums, and an aler
 `ALERTS_DIR/alerts.log` when set) whenever a restore cannot be trusted. Archives written before this branch (v1) still
 open; their manifest is rebuilt from what they carry.
 
+## Phase 1: a backup is never empty, never silent
+`collect()` now uses a strict listing (`walk_strict`, added to both backends) so a failed listing raises instead of
+looking like an empty store, refuses a backup with no account or no ledger entry (`BACKUP_ALLOW_EMPTY=1` is the
+deliberate, alerted escape hatch), and `make()` writes the archive to a temporary file, flushes it, renames it into
+place, then reads it back and checks it opens with every file and every checksum. Any failure alerts and raises, and no
+half or empty file is left behind. The alert goes to its own folder first (`BACKUP_ALERTS_DIR`, else `ALERTS_DIR`, else
+`/var/lib/omb/alerts`) plus stderr; the copy inside the data store is a convenience whose failure is printed, not
+swallowed.
+
 ## Rollback
 Unset `STORE_BACKEND` (or set it to `github`) and the bot is back on the repo backend: no data was moved, nothing was
 rewritten, and the two backends are separate stores. The GitHub store remains the source of truth until a migration is
