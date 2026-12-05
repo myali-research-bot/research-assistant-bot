@@ -85,6 +85,55 @@ def delete(path):
             if s: requests.delete(API + path, headers=H, json={"message": "done", "sha": s}, timeout=30)
             _sha.pop(path, None)
         except Exception: pass
+def apply_atomic(ops):
+    """All of it or none of it on the local folder: every body is staged in a temp file, then swapped in, and if
+    anything fails the files already swapped are put back byte for byte. The GitHub backend has no such path, so it
+    refuses: a restore is never attempted there."""
+    if not ON:
+        raise RuntimeError("store is off")
+    if not LOCAL:
+        raise RuntimeError("restore is not available on this backend")
+    ops = list(ops or [])
+    for o, _p, _b in ops:
+        if o not in ("put", "create", "delete"):
+            raise RuntimeError("unknown op: %r" % (o,))
+    with _lock:
+        plan = []
+        for o, p, b in ops:
+            lp = _lp(p); old = None
+            if os.path.exists(lp):
+                with open(lp, "rb") as f: old = f.read()
+            tmp = None
+            if o == "create" and old is not None:
+                plan.append((o, p, lp, old, None)); continue
+            if o in ("put", "create"):
+                d = os.path.dirname(lp)
+                if d: os.makedirs(d, exist_ok=True)
+                tmp = lp + ".atomic-tmp"
+                with open(tmp, "w", encoding="utf-8") as f: json.dump(b, f, ensure_ascii=False)
+            plan.append((o, p, lp, old, tmp))
+        done = []
+        try:
+            for o, p, lp, old, tmp in plan:
+                if o == "create" and tmp is None: continue
+                if o == "delete":
+                    if os.path.exists(lp): os.remove(lp)
+                else:
+                    os.replace(tmp, lp)
+                done.append((lp, old))
+        except Exception:
+            for lp, old in reversed(done):
+                try:
+                    if old is None: os.remove(lp)
+                    else:
+                        with open(lp, "wb") as f: f.write(old)
+                except Exception: pass
+            for o, p, lp, old, tmp in plan:
+                if tmp and os.path.exists(tmp):
+                    try: os.remove(tmp)
+                    except Exception: pass
+            raise
+        return [("exists" if (o == "create" and tmp is None) else True) for o, p, lp, old, tmp in plan]
 def listdir(prefix, strict=False):
     """strict=True: a GitHub error raises instead of looking like an empty folder (a missing folder is still empty)."""
     if not ON: return []
@@ -244,6 +293,9 @@ if BACKEND == "sqlite":
 
     def delete(path):
         return store_sql.delete(path) if ON else None
+
+    def apply_atomic(ops):
+        return store_sql.apply_atomic(ops) if ON else None
 
     def listdir(prefix, strict=False):
         return store_sql.listdir(prefix, strict) if ON else []

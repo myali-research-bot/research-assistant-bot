@@ -267,3 +267,65 @@ def integrity():
         return str(_conn().execute("PRAGMA integrity_check").fetchone()[0])
     except Exception as ex:
         return "unreadable: %s" % ex
+
+
+def apply_atomic(ops):
+    """Write every op as ONE transaction on this thread's connection, or write none of them.
+
+    ops = [(op, path, body)] with op in put / create / delete; body is ignored for delete.
+    - It never calls put / create / delete: each of those opens its own BEGIN IMMEDIATE (see _write), and calling one
+      from inside a transaction is a nested transaction. The same statements are executed here instead.
+    - BEGIN IMMEDIATE takes the write lock before the first statement, so a second writer waits or fails with a clear
+      SQLITE_BUSY after busy_timeout; it can never land half of a restore.
+    - Any exception rolls everything back and is raised. It is never turned into False: a caller of a transaction has
+      to know that nothing was written.
+    - Per-file locks are taken in alphabetical path order and released in reverse, so two concurrent apply_atomic calls
+      cannot deadlock, and they cannot cycle against put/create/delete (which take a single lock each).
+    - _HOOK is called inside the transaction, one call per op, for tests only: a hook must record, never touch the store.
+    Returns one result per op: True, "exists" for a create that found the path already there, or the deleted rowcount.
+    """
+    if not ON:
+        raise RuntimeError("store is off")
+    ops = list(ops or [])
+    for o, p, _b in ops:
+        if o not in ("put", "create", "delete"):
+            raise RuntimeError("unknown op: %r" % (o,))
+    locks = [_pl(p) for p in sorted({p for _o, p, _b in ops})]
+    for l in locks:
+        l.acquire()
+    try:
+        c = _conn()
+        c.execute("BEGIN IMMEDIATE")
+        out = []
+        try:
+            now = time.time()
+            for o, p, b in ops:
+                if _HOOK:
+                    try:
+                        _HOOK(o, p)
+                    except Exception:
+                        pass
+                if o == "put":
+                    c.execute("INSERT INTO files(path,body,version,updated_at) VALUES(?,?,1,?) "
+                              "ON CONFLICT(path) DO UPDATE SET body=excluded.body, version=files.version+1, "
+                              "updated_at=excluded.updated_at",
+                              (p, json.dumps(b, ensure_ascii=False), now))
+                    out.append(True)
+                elif o == "create":
+                    cur = c.execute("INSERT INTO files(path,body,version,updated_at) VALUES(?,?,1,?) "
+                                    "ON CONFLICT(path) DO NOTHING", (p, json.dumps(b, ensure_ascii=False), now))
+                    out.append(True if cur.rowcount == 1 else "exists")
+                else:
+                    cur = c.execute("DELETE FROM files WHERE path=?", (p,))
+                    out.append(cur.rowcount)
+            c.execute("COMMIT")
+            return out
+        except Exception:
+            try:
+                c.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+    finally:
+        for l in reversed(locks):
+            l.release()
