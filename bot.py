@@ -2390,7 +2390,8 @@ def on_callback(cq):
     finally:
         with _INFL_L: _INFL.discard(_ik)
 def _on_callback_run(cid, data, cq):
-    EDIT[cid] = cq["message"]["message_id"]
+    _mid = (cq.get("message") or {}).get("message_id")   # an incomplete payload is ignored, never a crash: the debounce above uses .get for the same reason
+    if _mid is not None: EDIT[cid] = _mid
     k, _, v = data.partition(":")
     if k == "cm": return CU.on_cb(cid, v)
     if k == "sec": return section_screen(cid, v)
