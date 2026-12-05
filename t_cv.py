@@ -47,6 +47,11 @@ def check(c, msg):
 
 def cb(data):
     bot.on_callback({"message": {"chat": {"id": CID}, "message_id": 5}, "from": {"id": CID}, "id": "q1", "data": data})
+def skip():
+    """Press the skip button at a human pace. The bot ignores a repeat of the same button on the same message
+    inside DEB_WIN (0.7 s): that is what stops a real double tap or a duplicated Telegram update from doing two
+    things. A person cannot press the same button twice inside 0.7 s on purpose, so the test waits."""
+    time.sleep(0.75); cb("cvskip")
 def msg(text):
     bot.handle({"chat": {"id": CID}, "from": {"id": CID}, "text": text})
 
@@ -86,21 +91,21 @@ msg("sara@example.com")
 qcheck("target", "target")
 msg("محاسب مبتدئ")
 qcheck("objective", "objective (optional)")
-cb("cvskip")   # no objective
+skip()   # no objective
 qcheck("education", "education")
 msg("بكالوريوس محاسبة جامعة القاهرة 2024")
 qcheck("experience", "experience (optional)")
 
-# skip remaining optional questions via the skip button until skills (required)
-for _ in range(3):   # experience, projects, activities
-    cb("cvskip")
+# skip remaining optional questions until skills (required): experience, projects, activities
+for _ in range(3):
+    skip()
 qcheck("skills", "skills")
 msg("إكسل، تحليل بيانات")
 qcheck("languages", "languages")
 msg("العربية أم، الإنجليزية جيد")
 qcheck("courses", "courses (optional)")
 for _ in range(4):   # courses, extra, city, job_post
-    cb("cvskip")
+    skip()
 # after last optional (job_post) the polish thread runs; mock model always fails ->
 # the bot must NOT silently build raw text: it must show the honest unpolished prompt
 t0 = time.time()
@@ -124,9 +129,14 @@ while time.time() - t0 < 90 and not any(s[0] == "ask" and any("cvpolish" == c fo
 cb("cvraw")
 check("01099998888" in [s for s in sent if s[0] == "ask"][-1][1], "edited phone in summary")
 
-# confirm -> build
+# confirm -> build. The build runs as a queued job on its own thread (start_or_queue), so the test waits for it
+# the same way t_queue does instead of reading the result the instant the button returns.
 sent.clear()
 cb("cvok")
+_t0 = time.time()
+while time.time() - _t0 < 150 and (CID in bot.active or bot.QUEUE.get(CID)):
+    time.sleep(0.2)
+time.sleep(0.5)
 check(len(files) >= 2, f"CV files built and sent ({len(files)} files)")
 check(any(f.endswith(".docx") for f in files) and any(f.endswith(".pdf") for f in files), "both docx and pdf delivered")
 print(f"ALL {ok} CV-FLOW CHECKS PASSED")
