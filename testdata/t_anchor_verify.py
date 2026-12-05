@@ -112,12 +112,13 @@ files = [(t, p) for t, p in notes if p]
 chk("the owner gets the confirmation in words", bool(words), notes)
 chk("...and the .ots proof file after it",
     bool(files) and files[0][1].endswith(".ots") and os.path.exists(files[0][1]), notes)
-chk("...and the outbox recorded both as sent, not just attempted",
-    sorted(t["state"] for t in anchor.outbox_tasks()) == ["sent", "sent"]
-    and all(t.get("sent_at") for t in anchor.outbox_tasks()), anchor.outbox_tasks())
+_t = anchor.outbox_tasks()
+chk("...and the outbox recorded the words and the file as sent, not just attempted",
+    len(_t) == 1 and _t[0]["state"] == "sent" and _t[0].get("text_sent") and _t[0].get("file_sent")
+    and _t[0].get("sent_at"), _t)
 chk("the notice carries no key, no token and no store path",
-    all("t-anchor-verify-fake-key" not in t and "1:x" not in t and "/tmp" not in t and "users.json" not in t
-        for t, _p in notes), notes)
+    all("t-anchor-verify-fake-key" not in (t or "") and "1:x" not in (t or "") and "/tmp" not in (t or "")
+        and "users.json" not in (t or "") for t, _p in notes), notes)
 os.environ["ANCHOR_DIR"] = ADIR
 
 print()

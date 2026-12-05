@@ -89,12 +89,13 @@ verifiable()
 dead = lambda text, path=None: False        # Telegram refuses
 rep1 = anchor.tick(notify=dead, now=T0)
 tasks = anchor.outbox_tasks()
-chk("two notices were queued: the words and the .ots file",
-    sorted(t["kind"] for t in tasks) == ["file", "notice"], tasks)
-chk("neither is marked sent", all(t["state"] == "failed" for t in tasks), tasks)
-chk("...and neither carries a sent_at", all(not t.get("sent_at") for t in tasks), tasks)
-chk("...and the pass reports them as unsent", [r["sent"] for r in rep1["outbox"]] == [False, False], rep1.get("outbox"))
-chk("each one now has a time to try again", all(t.get("next_try", 0) > T0 for t in tasks), tasks)
+chk("one task carries the words and the .ots file together",
+    len(tasks) == 1 and tasks[0]["kind"] == "notice" and bool(tasks[0]["text"])
+    and (tasks[0]["path"] or "").endswith(".ots"), tasks)
+chk("the task is not marked sent", tasks[0]["state"] == "failed", tasks)
+chk("...and it carries no sent_at", not tasks[0].get("sent_at"), tasks)
+chk("...and the pass reports it as unsent", [r["sent"] for r in rep1["outbox"]["sent"]] == [False], rep1.get("outbox"))
+chk("it now has a time to try again", tasks[0].get("next_try", 0) > T0, tasks)
 chk("the local record says when the proof verified, separately from any send",
     any(e.get("state") == "verified" and e.get("at") for e in anchor.index_entries()), anchor.index_entries()[-2:])
 chk("...and the task carries that verification time too", all(t.get("verified_at") for t in tasks), tasks)
@@ -124,14 +125,15 @@ def good(text, path=None):
 at = now + 3600
 rep3 = anchor.outbox_flush(good, now=at)
 tasks = anchor.outbox_tasks()
-chk("both tasks are sent now", [t["state"] for t in tasks] == ["sent", "sent"], tasks)
+chk("the task is sent now, words and file", [t["state"] for t in tasks] == ["sent"]
+    and tasks[0].get("text_sent") and tasks[0].get("file_sent"), tasks)
 chk("...each with the time Telegram took it", all(t.get("sent_at") == at for t in tasks), tasks)
 chk("...and the attempt count is honest", all(t.get("attempts") == 5 for t in tasks), [t.get("attempts") for t in tasks])
 chk("the owner got the words and then the file", len(sent) == 2 and sent[1][1].endswith(".ots"), sent)
 again = anchor.outbox_flush(good, now=at + 100000)
-chk("a later pass sends nothing again", again == [] and len(sent) == 2, (again, len(sent)))
+chk("a later pass sends nothing again", again["sent"] == [] and len(sent) == 2, (again, len(sent)))
 chk("a second verification of the same day cannot queue a second copy",
-    anchor.outbox_add("notice", TODAY, "x", now=at) is None and len(anchor.outbox_tasks()) == 2,
+    anchor.outbox_add("notice", TODAY, "x", now=at) is None and len(anchor.outbox_tasks()) == 1,
     anchor.outbox_tasks())
 
 print()

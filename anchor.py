@@ -453,52 +453,145 @@ def _set_last_upgrade(t):
 
 
 # ------------------------------------------------------------------ the outbox: a proof notice is not "sent" until Telegram took it
+class OutboxError(Exception):
+    """The notice log is misconfigured, or cannot be read safely."""
+
+
+def _protected_paths():
+    """The files and folders a notice log must never live in: the store's own database, the folders a restore writes back
+    into (the receipts, the archives, the job cache), and any store folder the environment names."""
+    dirs, files = [], []
+    v = (os.environ.get("STORE_SQLITE") or "").strip()
+    if v:
+        files.append(os.path.abspath(v))
+    for k in ("STORE_DIR", "RECEIPTS_DIR", "BACKUP_DIR", "ARCHIVE_DIR", "ARCHIVES_DIR", "JOBS_DIR", "STORE_CACHE"):
+        v = (os.environ.get(k) or "").strip()
+        if v:
+            dirs.append(os.path.abspath(v))
+    v = (os.environ.get("JOBS_PATH") or "").strip()
+    if v:
+        dirs.append(os.path.dirname(os.path.abspath(v)))
+    return dirs, files
+
+
 def outbox_path():
-    """The durable log of proof notices. ANCHOR_OUTBOX overrides it; by default it sits next to the proofs."""
-    p = (os.environ.get("ANCHOR_OUTBOX") or "").strip()
-    return p or os.path.join(anchor_dir(), OUTBOX)
+    """The durable log of proof notices. ANCHOR_OUTBOX overrides it; by default it sits next to the proofs.
+
+    A path that is the store database, or that lives inside a folder a backup carries or a restore writes back, is
+    refused: a notice log there could be rolled back to a state that says "not sent"."""
+    p = (os.environ.get("ANCHOR_OUTBOX") or "").strip() or os.path.join(anchor_dir(), OUTBOX)
+    rp = os.path.realpath(p)
+    dirs, files = _protected_paths()
+    for f in files:
+        if rp == os.path.realpath(f):
+            raise OutboxError("the notice log cannot be the store database itself (%s)" % f)
+    for d in dirs:
+        rd = os.path.realpath(d)
+        if rp == rd or rp.startswith(rd + os.sep):
+            raise OutboxError("the notice log cannot live inside %s: that path is backed up and restored" % d)
+    return p
+
+
+def _tighten_mode(p):
+    """A log created wider than 0600 is narrowed on first use. The change is recorded in the index, not done silently."""
+    try:
+        mode = os.stat(p).st_mode & 0o777
+    except FileNotFoundError:
+        return None
+    if mode & 0o077:
+        os.chmod(p, 0o600)
+        return mode
+    return None
 
 
 def _outbox_add_line(entry):
     p = outbox_path()
     os.makedirs(os.path.dirname(p) or ".", mode=0o700, exist_ok=True)
-    with open(p, "a", encoding="utf-8") as f:
+    was = _tighten_mode(p)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
         f.flush()
         os.fsync(f.fileno())
+    if was is not None:
+        try:
+            _index({"state": "outbox_mode", "was": oct(was), "now": "0o600", "at": time.time()})
+        except Exception:
+            pass
+    return p
+
+
+def outbox_read():
+    """(tasks, problems). The file is read as bytes and every line is decoded and parsed on its own, so one bad line can
+    never take the rest with it. Nothing is rewritten, moved or removed: the original bytes stay where they are."""
+    p = outbox_path()
+    try:
+        with open(p, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return [], []
+    out, order, problems = {}, [], []
+    for i, line in enumerate(raw.split(b"\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            text = line.decode("utf-8")
+        except UnicodeDecodeError as ex:
+            problems.append({"line": i, "why": "not valid UTF-8 (%s)" % ex.reason,
+                             "fingerprint": hashlib.sha256(line).hexdigest()})
+            continue
+        try:
+            e = json.loads(text)
+        except Exception as ex:
+            problems.append({"line": i, "why": "not a JSON line (%s)" % str(ex)[:60],
+                             "fingerprint": hashlib.sha256(line).hexdigest()})
+            continue
+        if not isinstance(e, dict):
+            problems.append({"line": i, "why": "not a JSON object",
+                             "fingerprint": hashlib.sha256(line).hexdigest()})
+            continue
+        tid = e.get("id")
+        if not tid:
+            problems.append({"line": i, "why": "no task id",
+                             "fingerprint": hashlib.sha256(line).hexdigest()})
+            continue
+        if e.get("op") == "add":
+            if tid in out:
+                continue
+            out[tid] = dict(e, state="pending", attempts=0)
+            order.append(tid)
+        elif tid in out:
+            out[tid].update({k: v for k, v in e.items() if k != "op"})
+    return [out[t] for t in order], problems
 
 
 def outbox_tasks():
-    """Every task in the log, folded to its current state, oldest first. A line that cannot be read is skipped, not fatal."""
-    out, order = {}, []
-    try:
-        with open(outbox_path(), encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    e = json.loads(line)
-                except Exception:
-                    continue
-                tid = e.get("id")
-                if not tid:
-                    continue
-                if e.get("op") == "add":
-                    if tid in out:
-                        continue
-                    out[tid] = dict(e, state="pending", attempts=0)
-                    order.append(tid)
-                elif tid in out:
-                    out[tid].update({k: v for k, v in e.items() if k != "op"})
-    except FileNotFoundError:
+    """Every task in the log, folded to its current state, oldest first."""
+    return outbox_read()[0]
+
+
+def outbox_new_problems(problems):
+    """The problems nobody has been told about yet. The fingerprint goes into the append-only index, so a bad line is
+    reported once and not on every pass."""
+    if not problems:
         return []
-    return [out[t] for t in order]
+    try:
+        seen = {e.get("fingerprint") for e in index_entries() if e.get("state") == "outbox_corrupt"}
+    except Exception:
+        seen = set()
+    new = [p for p in problems if p["fingerprint"] not in seen]
+    for p in new:
+        try:
+            _index({"state": "outbox_corrupt", "line": p["line"], "why": p["why"],
+                    "fingerprint": p["fingerprint"], "at": time.time()})
+        except Exception:
+            pass
+    return new
 
 
 def outbox_add(kind, day, text, path=None, now=None, **extra):
-    """Put one notice in the log, once. The id is the kind and the day, so a second verification of the same day can never
-    queue a second copy of the same message."""
+    """Put one notice in the log, once, as ONE line: the words and the file belong to the same task, so a crash can never
+    leave the words recorded and the file forgotten."""
     tid = "%s:%s" % (kind, day)
     if any(t["id"] == tid for t in outbox_tasks()):
         return None
@@ -515,6 +608,17 @@ def outbox_mark(tid, state, **fields):
     _outbox_add_line(e)
 
 
+def _steps(t):
+    """What still has to be delivered for this task. A legacy 'file' task carries a caption, and its caption is not a
+    message of its own, so it has only the file step."""
+    steps = []
+    if t.get("text") and t.get("kind") != "file" and not t.get("text_sent"):
+        steps.append("text")
+    if t.get("path") and not t.get("file_sent"):
+        steps.append("file")
+    return steps
+
+
 def _backoff(attempts):
     i = max(0, min(int(attempts) - 1, len(BACKOFF) - 1))
     return BACKOFF[i]
@@ -525,9 +629,9 @@ def outbox_due(now=None):
     nowt = float(now if now is not None else time.time())
     due = []
     for t in outbox_tasks():
-        st = t.get("state")
-        if st == "sent":
+        if not _steps(t):
             continue
+        st = t.get("state")
         if st == "attempting":
             if nowt - float(t.get("at") or 0) >= ATTEMPT_STALE:
                 due.append(dict(t, duplicate_risk=True))
@@ -537,31 +641,86 @@ def outbox_due(now=None):
     return due
 
 
-def outbox_flush(notify, now=None):
-    """Try every due notice once. A notice is written as 'attempting' BEFORE the call and as 'sent' only when Telegram
-    really took it, so a crash in between leaves a task that is retried and flagged as a possible duplicate. There is no
-    exactly-once here and the log does not pretend there is."""
+def outbox_lock(timeout=0.0):
+    """A real lock between processes on the notice log. Returns an fd holding the lock, or None when another process has
+    it: only one process sends at a time, and the loser leaves the task alone for the winner."""
+    import fcntl
+    p = outbox_path() + ".lock"
+    os.makedirs(os.path.dirname(p) or ".", mode=0o700, exist_ok=True)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except Exception:
+        pass
+    end = time.time() + max(0.0, float(timeout))
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            if time.time() >= end:
+                try:
+                    os.close(fd)
+                except Exception:
+                    pass
+                return None
+            time.sleep(0.05)
+
+
+def outbox_unlock(fd):
+    import fcntl
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        os.close(fd)
+    except Exception:
+        pass
+
+
+def outbox_flush(notify, now=None, lock_timeout=0.0):
+    """Deliver every due notice, one step at a time, under an inter-process lock. A step is recorded as done only when
+    Telegram took it, so a crash between the words and the file leaves a task that finishes the file on the next pass
+    instead of losing it. At-least-once, and the log says so."""
     nowt = float(now if now is not None else time.time())
-    results = []
-    for t in outbox_due(nowt):
-        att = int(t.get("attempts") or 0) + 1
-        risky = bool(t.get("duplicate_risk"))
-        try:
+    fd = outbox_lock(lock_timeout)
+    if fd is None:
+        return {"locked": True, "sent": [], "problems": []}
+    sent, problems = [], []
+    try:
+        tasks, problems = outbox_read()
+        for t in outbox_due(nowt):
+            steps = _steps(t)
+            if not steps:
+                continue
+            att = int(t.get("attempts") or 0) + 1
+            risky = bool(t.get("duplicate_risk"))
             outbox_mark(t["id"], "attempting", attempts=att, at=nowt, duplicate_risk=risky)
-        except Exception:
-            pass
-        ok, err = False, ""
-        try:
-            ok = bool(notify(t.get("text"), t.get("path")))
-        except Exception as ex:
-            err = repr(ex)[:200]
-        if ok:
-            outbox_mark(t["id"], "sent", sent_at=nowt, attempts=att, duplicate_risk=risky)
-        else:
-            outbox_mark(t["id"], "failed", attempts=att, at=nowt, next_try=nowt + _backoff(att),
-                        error=err or "telegram did not accept it", duplicate_risk=risky)
-        results.append({"id": t["id"], "sent": ok, "attempt": att, "duplicate_risk": risky})
-    return results
+            ok = True
+            for step in steps:
+                try:
+                    if step == "text":
+                        good = bool(notify(t.get("text"), None))
+                    else:
+                        good = bool(notify(t.get("text") if t.get("kind") == "file" else None, t.get("path")))
+                except Exception:
+                    good = False
+                if not good:
+                    ok = False
+                    break
+                outbox_mark(t["id"], "attempting", attempts=att, at=nowt, duplicate_risk=risky,
+                            **{step + "_sent": True})
+            if ok:
+                done = {s + "_sent": True for s in steps}
+                outbox_mark(t["id"], "sent", sent_at=nowt, attempts=att, duplicate_risk=risky, **done)
+            else:
+                outbox_mark(t["id"], "failed", attempts=att, at=nowt, next_try=nowt + _backoff(att),
+                            error="telegram did not accept it", duplicate_risk=risky)
+            sent.append({"id": t["id"], "sent": ok, "attempt": att, "duplicate_risk": risky})
+    finally:
+        outbox_unlock(fd)
+    return {"locked": False, "sent": sent, "problems": problems}
 
 
 def _seq_head(day):
@@ -641,13 +800,12 @@ def tick(notify=None, now=None):
                         text = ("✅ إثبات بصمة %s اتأكد · بلوك %d · %s UTC"
                                 % (d, v["height"], time.strftime("%Y-%m-%d %H:%M", time.gmtime(v["block_time"]))))
                         try:
-                            outbox_add("notice", d, text, now=nowt, verified_at=nowt,
-                                       height=v["height"], block_time=v["block_time"])
-                            if os.path.exists(_ots(d)):
-                                outbox_add("file", d, "📎 إثبات بصمة %s (OpenTimestamps)" % d,
-                                           path=_ots(d), now=nowt, verified_at=nowt)
+                            # ONE task: the words and the .ots file. If the process dies after the words, the file is
+                            # still owed and the next pass sends it, because both live in the same log line.
+                            outbox_add("notice", d, text, path=_ots(d) if os.path.exists(_ots(d)) else None,
+                                       now=nowt, verified_at=nowt, height=v["height"], block_time=v["block_time"])
                         except Exception as ex:
-                            rep["outbox_error"] = repr(ex)[:200]
+                            rep["outbox"] = {"error": repr(ex)[:200]}
                     elif v.get("state") == "unverified":
                         say("⚠️ إثبات بصمة %s لسه مش متحقق: %s" % (d, v.get("reason", "")))
             finally:
@@ -660,7 +818,14 @@ def tick(notify=None, now=None):
         # every pass, not only the six hourly one: a notice that failed must be tried again, and a notice left over from
         # before a restart is picked up here
         try:
-            rep["outbox"] = outbox_flush(notify, now=now)
+            res = outbox_flush(notify, now=now)
+            rep["outbox"] = res
+            for bad in outbox_new_problems(res.get("problems") or []):
+                say("⚠️ سطر تالف في سجل إشعارات الإثباتات (سطر %d: %s). مفيش أي حاجة اتمسحت، وباقي الإشعارات شغالة، "
+                    "بس ممكن يكون فيه إشعار ضايع في السطر ده." % (bad["line"], bad["why"]))
+        except OutboxError as ex:
+            rep["outbox"] = {"error": str(ex)}
+            say("⚠️ سجل إشعارات الإثباتات متوقف: %s" % ex)
         except Exception as ex:
             rep["outbox"] = {"error": repr(ex)[:200]}
     try:
