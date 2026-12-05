@@ -277,9 +277,10 @@ def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
     The new archive carries the sha256, the size and the receipt sequence of the file it came from, and the same binding
     is signed inside the new receipt, so anyone can tell which archive this one came from and whether that archive was
     itself trusted. Nothing is written in place and no existing file is ever replaced: the new archive is written to a
-    temporary file, checked, and published under a name that was free, atomically (os.link, or O_EXCL where a filesystem
-    has no hard links), so a file that appears at that name is left alone and the operation stops. A failure removes the
-    temporary file and the archive this call created, and nothing else."""
+    temporary file, checked, and published under a name that was free, atomically (os.link), so a file that appears at
+    that name is left alone and the operation stops. A failure removes the temporary file this call created and nothing
+    else: a published archive whose receipt could not be written is left in place, unverified, with an alert, because a
+    file whose ownership cannot be proven is never deleted."""
     src = os.path.abspath(path)
     with open(src, "rb") as f:
         blob = f.read()
@@ -332,15 +333,17 @@ def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
                          "seq": v.get("seq"), "key_id": v.get("key_id"), "verified": trusted}
     raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
     tmp = os.path.join(out_dir, ".rekey-%d-%s.tmp" % (os.getpid(), secrets.token_hex(4)))
-    mine_sha = None                        # the bytes THIS call wrote: a file is removed only while it still has them
+    tmp_id = None                          # (device, inode) of the temporary file this call creates, and only it
+    published = False                      # set once the new archive is visible under its final name
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # O_EXCL: this temporary name is ours or nothing
+        st = os.fstat(fd)
+        tmp_id = (st.st_dev, st.st_ino)
         sealed = seal(raw, secret)
         with os.fdopen(fd, "wb") as f:
             f.write(sealed)
             f.flush()
             os.fsync(f.fileno())
-        mine_sha = hashlib.sha256(sealed).hexdigest()
         _verify_written(tmp, len(payload["files"]), keys=[secret])   # with the key it was sealed under, not the environment's
         with open(src, "rb") as f:                                   # the source must still be the file we read
             if hashlib.sha256(f.read()).hexdigest() != src_sha:
@@ -353,27 +356,20 @@ def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
             alert("reencrypt_name_taken", "a file appeared at the output name during re-encryption: nothing was written there",
                   {"path": p})
             raise BackupError("the output name was taken during re-encryption: nothing was replaced")
-        except OSError:
-            # a filesystem without hard links: claim the name atomically with O_EXCL and fill it from the checked copy
-            try:
-                fd2 = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except FileExistsError:
-                alert("reencrypt_name_taken", "a file appeared at the output name during re-encryption: nothing was written there",
-                      {"path": p})
-                raise BackupError("the output name was taken during re-encryption: nothing was replaced")
-            with os.fdopen(fd2, "wb") as f:
-                f.write(open(tmp, "rb").read())
-                f.flush()
-                os.fsync(f.fileno())
+        except OSError as ex:
+            alert("reencrypt_publish_failed", "this filesystem cannot publish an archive atomically: nothing was written",
+                  {"path": p, "error": str(ex)})
+            raise BackupError("cannot publish the archive atomically, so nothing was written: %s" % ex)
+        published = True
         _verify_written(p, len(payload["files"]), keys=[secret])
         os.unlink(tmp)
+        tmp_id = None                          # the temporary copy is gone; the published archive is not ours to delete
         _record_receipt(p, name, extra={"source_archive": os.path.basename(src), "source_sha256": src_sha,
                                         "source_size": src_size, "source_seq": v.get("seq"),
                                         "source_key_id": v.get("key_id"), "source_verified": trusted})
-        # The receipt is what makes an archive a backup at all. If it could not be written, the file this operation just
-        # put in place is removed again: an archive nobody vouched for must not stay on disk looking like one that was.
-        # "Could not be written" is decided by what is on the chain, not by whether an exception was raised, so a receipt
-        # that landed is kept even if publishing its head failed afterwards.
+        # The receipt is what makes an archive a backup at all. A published archive whose receipt could not be written is
+        # LEFT in place: deleting a file we cannot prove we own is worse than leaving one that is not vouched for, so the
+        # operation fails, the file stays, and the alert says exactly what is on disk and why.
         try:
             import backup_receipts as _R
             chain = _R.load_chain(_R.receipts_dir(os.path.dirname(os.path.abspath(p))))
@@ -382,32 +378,28 @@ def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
         with open(p, "rb") as f:
             written_sha = hashlib.sha256(f.read()).hexdigest()
         if not any(r.get("archive") == name and r.get("sha256") == written_sha for r in chain):
-            alert("reencrypt_receipt_failed",
-                  "the receipt for the new archive could not be written, so the new archive was removed",
-                  {"archive": name, "path": p})
-            raise BackupError("the receipt for the new archive could not be written: " + name)
+            alert("reencrypt_leftover_file",
+                  "the receipt for the new archive could not be written: the archive is left in place without a receipt, "
+                  "and it is not a verified backup", {"archive": name, "path": p, "sha256": written_sha})
+            raise BackupError("the new archive was left without a verification receipt: " + p)
         return p
     except Exception as ex:
-        # Only a file this call created is removed, and only while it is still that same file: an archive that was here
-        # before, or one another process put at that name, is never deleted, and a deletion that fails is never silent.
-        for q in (tmp, p):
-            if not q or mine_sha is None:
-                continue
+        # Only the temporary file this call created is ever removed, and only while it is still that file. The published
+        # archive is not deleted on any failure: without reliable proof of ownership, leaving it with an alert wins.
+        if tmp_id is not None:
             try:
-                with open(q, "rb") as f:
-                    if hashlib.sha256(f.read()).hexdigest() != mine_sha:
-                        continue           # not the file this call wrote: leave it alone
+                st = os.stat(tmp)
+                if (st.st_dev, st.st_ino) == tmp_id:
+                    os.unlink(tmp)         # never leave a temporary file behind that could be mistaken for an archive
             except FileNotFoundError:
-                continue
+                pass
             except Exception as ex2:
-                alert("reencrypt_cleanup_failed", "a file this re-encryption created could not be checked: %s" % ex2,
-                      {"path": q})
-                continue
-            try:
-                os.unlink(q)               # never leave a file that could be mistaken for a good archive
-            except Exception as ex2:
-                alert("reencrypt_cleanup_failed", "a file this re-encryption created could not be removed: %s" % ex2,
-                      {"path": q})
+                alert("reencrypt_cleanup_failed",
+                      "the temporary file of this re-encryption could not be removed: %s" % ex2, {"path": tmp})
+        if published and not isinstance(ex, BackupError):
+            alert("reencrypt_leftover_file",
+                  "the new archive was published and then the re-encryption failed: it is left in place without a receipt: %s" % ex,
+                  {"path": p})
         if not isinstance(ex, BackupError):
             alert("reencrypt_failed", "re-encryption failed: %s" % ex, {"path": src})
         raise
