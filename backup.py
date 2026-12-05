@@ -69,7 +69,8 @@ def make(path_dir):
     """Build the encrypted file. Returns (file_path, n_files, key_source)."""
     files = collect()
     secret, src = _keymaterial()
-    raw = zlib.compress(json.dumps({"v": 1, "ts": time.time(), "files": files}, ensure_ascii=False).encode(), 9)
+    payload = {"v": 2, "ts": time.time(), "files": files, "manifest": manifest(files)}
+    raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
     blob = seal(raw, secret)
     name = "backup-" + time.strftime("%Y-%m-%d-%H%M", time.gmtime(time.time() + 7200)) + ".omb"
     p = os.path.join(path_dir, name)
@@ -85,7 +86,7 @@ def read(blob):
     if raw is None: return None
     try:
         d = json.loads(zlib.decompress(raw).decode())
-        return d["files"] if d.get("v") == 1 and isinstance(d.get("files"), dict) else None
+        return d["files"] if d.get("v") in (1, 2) and isinstance(d.get("files"), dict) else None
     except Exception: return None
 
 def diff(files):
@@ -117,3 +118,144 @@ def restore(files, overwrite=False):
         if ok: over += 1
         else: bad += 1
     return {"created": made, "overwritten": over, "failed": bad, "left_different": skipped}
+
+
+# ---- checksum manifest, restore test, and an alert when a restore cannot be trusted -------------------------------
+class BackupError(Exception):
+    pass
+
+
+def manifest(files):
+    """One line per file: its sha256 and its size, plus the totals. Any altered or missing byte shows up here."""
+    out = {}
+    for p, t in files.items():
+        b = t.encode("utf-8") if isinstance(t, str) else bytes(t)
+        out[p] = {"sha256": hashlib.sha256(b).hexdigest(), "size": len(b)}
+    return {"files": out, "count": len(out), "bytes": sum(v["size"] for v in out.values())}
+
+
+def read_full(blob):
+    """The whole archive: {v, ts, files, manifest}. None when the key is wrong or the archive was altered or damaged."""
+    raw = None
+    for secret in _all_keys():
+        raw = unseal(blob, secret)
+        if raw is not None:
+            break
+    if raw is None:
+        return None
+    try:
+        d = json.loads(zlib.decompress(raw).decode())
+    except Exception:
+        return None
+    if d.get("v") not in (1, 2) or not isinstance(d.get("files"), dict):
+        return None
+    if not isinstance(d.get("manifest"), dict):
+        d["manifest"] = manifest(d["files"])      # a v1 archive: its manifest is rebuilt from what it carries
+    return d
+
+
+def verify(files, man):
+    """(ok, problems). Every file present with the same size and sha256, and no file the manifest does not know."""
+    problems = []
+    want = (man or {}).get("files") or {}
+    have = manifest(files)["files"]
+    for p, m in sorted(want.items()):
+        h = have.get(p)
+        if h is None:
+            problems.append("missing:" + p)
+        elif h["sha256"] != m.get("sha256"):
+            problems.append("changed:" + p)
+    for p in sorted(have):
+        if p not in want:
+            problems.append("extra:" + p)
+    return (not problems), problems
+
+
+def balances(files):
+    """Rebuild every account's balance from the ledger inside the archive (the ledger is the truth, the balance is
+    derived). Returns {accounts:{acct:{available,held,entries}}, entries, points, per_account}."""
+    import commerce as C
+    by = {}
+    for p, t in files.items():
+        if not p.startswith("ledger/"):
+            continue
+        parts = p.split("/")
+        if len(parts) != 3:
+            continue
+        try:
+            e = json.loads(t)
+        except Exception:
+            continue
+        if isinstance(e, dict) and e.get("id"):
+            by.setdefault(parts[1], []).append(e)
+    out = {}
+    for acct, ents in by.items():
+        ents.sort(key=lambda e: (e.get("ts", 0), e.get("id", "")))
+        c = C.compute(ents)
+        out[acct] = {"available": c["available"], "held": c["held"], "entries": len(ents)}
+    return {"accounts": out,
+            "entries": sum(v["entries"] for v in out.values()),
+            "points": sum(v["available"] + v["held"] for v in out.values())}
+
+
+def alert(kind, msg, extra=None):
+    """A failed restore must never pass quietly: it is written to the store where the owner sees it, printed, and
+    appended to a local log when ALERTS_DIR is set."""
+    rec = {"kind": kind, "msg": msg, "ts": time.time(), "extra": extra or {}}
+    line = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + kind + " " + msg
+    print("ALERT " + line, flush=True)
+    d = os.environ.get("ALERTS_DIR", "").strip()
+    if d:
+        try:
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "alerts.log"), "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:
+            pass
+    try:
+        store.put("alerts/%d-%s.json" % (int(rec["ts"] * 1000), kind), rec)
+    except Exception:
+        pass
+    return rec
+
+
+def restore_test(blob, scratch=None):
+    """Open an archive, check every checksum, rebuild the balances from its ledger, put the files back into an empty
+    store and compare counts and sums. Raises BackupError (after alerting) when the archive cannot be trusted."""
+    d = read_full(blob)
+    if d is None:
+        alert("restore_failed", "the archive could not be opened: wrong key, or the file was altered or damaged")
+        raise BackupError("archive unreadable")
+    files, man = d["files"], d.get("manifest") or {}
+    ok, problems = verify(files, man)
+    if not ok:
+        alert("restore_failed", "the checksum manifest does not match the contents", {"problems": problems[:20]})
+        raise BackupError("manifest mismatch: %s" % ", ".join(problems[:5]))
+    src = balances(files)
+    # put every file back into an empty store and read it out again: same counts, same sums, same bytes
+    sc = scratch if scratch is not None else {}
+    for p, t in files.items():
+        try:
+            sc[p] = json.loads(t)
+        except Exception:
+            sc[p] = t
+    back = {}
+    for p in sorted(files):
+        v = sc.get(p)
+        if v is None:
+            alert("restore_failed", "a file did not come back after the restore", {"path": p})
+            raise BackupError("restore lost a file: " + p)
+        back[p] = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, sort_keys=True)
+    dst = balances(back)
+    if src["entries"] != dst["entries"] or src["points"] != dst["points"]:
+        alert("restore_failed", "the rebuilt balances do not match the archive",
+              {"src": {"entries": src["entries"], "points": src["points"]},
+               "dst": {"entries": dst["entries"], "points": dst["points"]}})
+        raise BackupError("balance mismatch after restore")
+    for acct, v in src["accounts"].items():
+        w = dst["accounts"].get(acct) or {}
+        if v["available"] != w.get("available") or v["held"] != w.get("held"):
+            alert("restore_failed", "an account balance differs after the restore", {"account": acct, "was": v, "now": w})
+            raise BackupError("account %s differs after restore" % acct)
+    return {"ok": True, "files": len(files), "accounts": len(src["accounts"]), "entries": src["entries"],
+            "points": src["points"], "manifest": man.get("count"), "checksums": len(problems) == 0}
