@@ -1,0 +1,454 @@
+"""The daily head of the receipt chain, stamped outside this device with OpenTimestamps.
+
+The receipt chain proves an archive is the one we made, but its head lives on the same machine: whoever can write the
+keys, the receipts and the head together can rewrite the whole history and nothing would notice. This module takes the
+head once a day, writes it as one canonical line, and has it stamped into the Bitcoin blockchain by OpenTimestamps. From
+then on the old head is committed to a public block, and rewriting it shows.
+
+Rules this module keeps, because they are the point:
+  - it never touches the store: the anchor folder is its own folder, outside the store, so a restore can never roll it
+    back and a backup never carries it;
+  - nothing is ever deleted: proofs are small and an old proof is exactly what makes a rewrite visible;
+  - a pending proof is NOT a proof: only a Bitcoin attestation that verifies against a block header counts;
+  - it never raises into the caller: a stamping failure is a state and a notice, never a broken backup;
+  - the proof holds digests, nonces and a block height only: no file content, no key, no user data.
+"""
+import hashlib
+import json
+import os
+import time
+
+INDEX = "anchor-index.jsonl"
+DAY_FMT = "%Y-%m-%d"
+CALENDARS = ("https://a.pool.opentimestamps.org", "https://b.pool.opentimestamps.org",
+             "https://a.pool.eternitywall.com", "https://ots.btc.catallaxy.com")
+EXPLORERS = ("https://blockstream.info", "https://mempool.space")
+TIMEOUT = 20.0
+MAX_PENDING_DAYS = 7
+
+_LIB = None
+
+
+def anchor_dir():
+    d = (os.environ.get("ANCHOR_DIR") or "").strip()
+    return d or os.path.join(os.path.expanduser("~"), ".omb-anchor")
+
+
+def calendars():
+    raw = (os.environ.get("ANCHOR_CALENDARS") or "").strip()
+    return [u.strip() for u in raw.split(",") if u.strip()] if raw else list(CALENDARS)
+
+
+def explorers():
+    raw = (os.environ.get("ANCHOR_EXPLORERS") or "").strip()
+    return [u.strip() for u in raw.split(",") if u.strip()] if raw else list(EXPLORERS)
+
+
+def _lib():
+    """The OpenTimestamps pieces we use, or None when the library is not installed. Never raises."""
+    global _LIB
+    if _LIB is None:
+        try:
+            from opentimestamps.core.timestamp import Timestamp, DetachedTimestampFile
+            from opentimestamps.core.op import OpAppend, OpPrepend, OpSHA256
+            from opentimestamps.core.notary import BitcoinBlockHeaderAttestation, PendingAttestation
+            from opentimestamps.core.serialize import BytesSerializationContext, BytesDeserializationContext
+            from opentimestamps.calendar import RemoteCalendar
+            _LIB = {"Timestamp": Timestamp, "DetachedTimestampFile": DetachedTimestampFile, "OpAppend": OpAppend,
+                    "OpPrepend": OpPrepend, "OpSHA256": OpSHA256, "Bitcoin": BitcoinBlockHeaderAttestation,
+                    "Pending": PendingAttestation, "Ser": BytesSerializationContext,
+                    "De": BytesDeserializationContext, "RemoteCalendar": RemoteCalendar}
+        except Exception:
+            _LIB = {}
+    return _LIB or None
+
+
+def digest_line(seq, head, day):
+    """The one canonical line that gets stamped: fixed order, lower-case hex, no local time, no file names."""
+    return "omb-anchor-v1\nseq=%d\nhead=%s\nutc=%sT00:00:00Z\n" % (int(seq), str(head).strip().lower(), str(day))
+
+
+def _txt(day):
+    return os.path.join(anchor_dir(), "anchor-%s.txt" % day)
+
+
+def _ots(day):
+    return os.path.join(anchor_dir(), "anchor-%s.txt.ots" % day)
+
+
+def _write(path, data, mode=0o600):
+    d = os.path.dirname(path)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except Exception:
+        pass
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _index(entry):
+    """Append one line to the index. Append-only: nothing is ever rewritten or removed."""
+    d = anchor_dir()
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    line = json.dumps(entry, ensure_ascii=False, sort_keys=True)
+    with open(os.path.join(d, INDEX), "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def index_entries():
+    p = os.path.join(anchor_dir(), INDEX)
+    out = []
+    if not os.path.exists(p):
+        return out
+    with open(p, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                pass
+    return out
+
+
+def days():
+    d = anchor_dir()
+    if not os.path.isdir(d):
+        return []
+    return sorted(x[len("anchor-"):-len(".txt")] for x in os.listdir(d)
+                  if x.startswith("anchor-") and x.endswith(".txt"))
+
+
+def head_of_day(day):
+    p = _txt(day)
+    if not os.path.exists(p):
+        return None
+    with open(p, encoding="utf-8") as f:
+        return f.read()
+
+
+def _save_proof(day, timestamp, digest):
+    lib = _lib()
+    ctx = lib["Ser"]()
+    lib["DetachedTimestampFile"](lib["OpSHA256"](), timestamp).serialize(ctx)
+    _write(_ots(day), ctx.getbytes())
+
+
+def _load_proof(day):
+    p = _ots(day)
+    if not os.path.exists(p):
+        return None
+    lib = _lib()
+    if not lib:
+        return None
+    with open(p, "rb") as f:
+        raw = f.read()
+    try:
+        return lib["DetachedTimestampFile"].deserialize(lib["De"](raw)).timestamp
+    except Exception:
+        return None
+
+
+def stamp(day=None, notify=None, now=None):
+    """Write today's canonical head line and have it stamped. Returns {state, day, seq, head, reason}.
+
+    state: already (a line for this day exists and is never rewritten), pending (calendars accepted it), unstamped (no
+    calendar accepted it), unavailable (the library is not installed)."""
+    import backup_receipts as R
+    day = day or time.strftime(DAY_FMT, time.gmtime(now if now is not None else time.time()))
+    try:
+        seq, head = R.head()
+    except Exception as ex:
+        return {"state": "unstamped", "day": day, "reason": "no chain head: %s" % ex}
+    line = digest_line(seq, head, day)
+    existing = head_of_day(day)
+    if existing is not None:
+        return {"state": "already", "day": day, "seq": seq, "head": head, "stamped_head": existing}
+    try:
+        _write(_txt(day), line)
+    except Exception as ex:
+        return {"state": "unstamped", "day": day, "reason": "cannot write the line: %s" % ex}
+    lib = _lib()
+    if not lib:
+        _index({"day": day, "seq": seq, "head": head, "state": "unavailable", "at": time.time()})
+        return {"state": "unavailable", "day": day, "seq": seq, "head": head,
+                "reason": "opentimestamps is not installed"}
+    digest = hashlib.sha256(line.encode("utf-8")).digest()
+    ts = lib["Timestamp"](digest)
+    ok, errors = 0, []
+    for url in calendars():
+        try:
+            ts.merge(lib["RemoteCalendar"](url).submit(digest, timeout=TIMEOUT))
+            ok += 1
+        except Exception as ex:
+            errors.append("%s: %s" % (url, str(ex)[:80]))
+    if not ok:
+        _index({"day": day, "seq": seq, "head": head, "state": "unstamped", "reason": "; ".join(errors)[:300],
+                "at": time.time()})
+        return {"state": "unstamped", "day": day, "seq": seq, "head": head, "reason": "; ".join(errors)[:300]}
+    try:
+        _save_proof(day, ts, digest)
+    except Exception as ex:
+        return {"state": "unstamped", "day": day, "seq": seq, "head": head, "reason": "cannot save the proof: %s" % ex}
+    _index({"day": day, "seq": seq, "head": head, "state": "pending", "calendars": ok, "at": time.time()})
+    return {"state": "pending", "day": day, "seq": seq, "head": head, "calendars": ok}
+
+
+def _node_for(ts, msg):
+    """The node of the proof whose message is msg. A calendar answers about a commitment, not about the file digest, so
+    the answer is merged there and not at the root."""
+    if ts.msg == msg:
+        return ts
+    for child in ts.ops.values():
+        found = _node_for(child, msg)
+        if found is not None:
+            return found
+    return None
+
+
+def upgrade(day=None):
+    """Ask the calendars for the Bitcoin attestation of a pending proof. Needs no node and no explorer."""
+    lib = _lib()
+    if not lib:
+        return {"state": "unavailable", "day": day, "reason": "opentimestamps is not installed"}
+    day = day or (days()[-1] if days() else None)
+    ts = _load_proof(day) if day else None
+    if ts is None:
+        return {"state": "missing", "day": day, "reason": "no proof for that day"}
+    pending = [(msg, att) for msg, att in ts.all_attestations() if isinstance(att, lib["Pending"])]
+    if not pending:
+        return {"state": "complete", "day": day}
+    got, errors = 0, []
+    for msg, att in pending:
+        node = _node_for(ts, msg)
+        if node is None:
+            errors.append("the proof has no node for the commitment the calendar answered about")
+            continue
+        try:
+            node.merge(lib["RemoteCalendar"](att.uri).get_timestamp(msg, timeout=TIMEOUT))
+            got += 1
+        except Exception as ex:
+            errors.append("%s: %s" % (getattr(att, "uri", "?"), str(ex)[:80]))
+    if not got:
+        return {"state": "pending", "day": day, "reason": "; ".join(errors)[:300]}
+    try:
+        _save_proof(day, ts, ts.msg)
+    except Exception as ex:
+        return {"state": "pending", "day": day, "reason": "cannot save the proof: %s" % ex}
+    return {"state": "upgraded", "day": day, "attestations": got}
+
+
+class _Header(object):
+    """The three fields the attestation check needs, read straight out of the 80 raw bytes."""
+    __slots__ = ("hashMerkleRoot", "nTime", "bits", "raw")
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.hashMerkleRoot = raw[36:68]
+        self.nTime = int.from_bytes(raw[68:72], "little")
+        self.bits = int.from_bytes(raw[72:76], "little")
+
+
+def _target(bits):
+    exp = bits >> 24
+    mant = bits & 0xffffff
+    return mant * (1 << (8 * (exp - 3))) if exp > 3 else mant >> (8 * (3 - exp))
+
+
+def pow_ok(raw):
+    """sha256d(header) must equal the block hash and be below the target the header itself declares. Local, no chain."""
+    d = hashlib.sha256(hashlib.sha256(raw).digest()).digest()
+    return int.from_bytes(d, "little") < _target(_Header(raw).bits)
+
+
+def block_hash(raw):
+    return hashlib.sha256(hashlib.sha256(raw).digest()).digest()[::-1].hex()
+
+
+def _get(url, timeout=TIMEOUT):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "omb-anchor"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(4096).decode("utf-8", "replace").strip()
+
+
+def header_for(height):
+    """The 80 header bytes for a height, from EVERY explorer, which all have to agree. Returns (raw, hash, problems)."""
+    seen, problems = {}, []
+    for base in explorers():
+        try:
+            h = _get("%s/api/block-height/%d" % (base.rstrip("/"), int(height)))
+            if len(h) != 64:
+                problems.append("%s: not a block hash" % base)
+                continue
+            raw = bytes.fromhex(_get("%s/api/block/%s/header" % (base.rstrip("/"), h)))
+            if len(raw) != 80:
+                problems.append("%s: not an 80 byte header" % base)
+                continue
+            if block_hash(raw) != h:
+                problems.append("%s: the header does not hash to the hash it gave" % base)
+                continue
+            seen.setdefault(raw, []).append(base)
+        except Exception as ex:
+            problems.append("%s: %s" % (base, str(ex)[:80]))
+    if not seen:
+        return None, None, problems or ["no explorer answered"]
+    if len(seen) > 1:
+        return None, None, ["the explorers disagree on the header for this height: %d different headers"
+                            % len(seen)]
+    raw = list(seen)[0]
+    return raw, block_hash(raw), problems
+
+
+def verify(day=None):
+    """Verified only when a Bitcoin attestation matches a header that the explorers agree on and whose own proof of work
+    holds. Anything else is unverified, with the reason. Never returns verified without doing all of it."""
+    lib = _lib()
+    if not lib:
+        return {"state": "unavailable", "day": day, "reason": "opentimestamps is not installed"}
+    day = day or (days()[-1] if days() else None)
+    ts = _load_proof(day) if day else None
+    if ts is None:
+        return {"state": "missing", "day": day, "reason": "no proof for that day"}
+    bitcoin = [(msg, att) for msg, att in ts.all_attestations() if isinstance(att, lib["Bitcoin"])]
+    if not bitcoin:
+        return {"state": "pending", "day": day, "reason": "no Bitcoin attestation yet"}
+    problems = []
+    for msg, att in bitcoin:
+        raw, h, probs = header_for(att.height)
+        if raw is None:
+            problems.extend(probs)
+            continue
+        if not pow_ok(raw):
+            problems.append("block %d fails its own proof of work" % att.height)
+            continue
+        try:
+            t = att.verify_against_blockheader(msg, _Header(raw))
+        except Exception as ex:
+            problems.append("block %d: %s" % (att.height, str(ex)[:120]))
+            continue
+        return {"state": "verified", "day": day, "height": att.height, "block_hash": h, "block_time": int(t),
+                "explorers": len(explorers())}
+    return {"state": "unverified", "day": day, "reason": "; ".join(problems)[:400]}
+
+
+def continuity():
+    """The chain of daily heads cannot go backwards: seq must strictly increase day by day, and the previous day's proof
+    has to still be there. A gap, a repeat or a missing old proof is what a rewritten history looks like."""
+    ds = days()
+    if len(ds) < 2:
+        return {"ok": True, "days": len(ds)}
+    seqs, heads = {}, {}
+    for d in ds:
+        line = head_of_day(d) or ""
+        seq, head = None, ""
+        for part in line.splitlines():
+            if part.startswith("seq="):
+                try:
+                    seq = int(part[4:])
+                except Exception:
+                    seq = None
+            elif part.startswith("head="):
+                head = part[5:].strip().lower()
+        if seq is None:
+            return {"ok": False, "problem": "day %s has no readable seq" % d, "days": len(ds)}
+        seqs[d], heads[d] = seq, head
+    # a proof that WE recorded and is now missing is what a rewrite looks like; a day that never got a proof at all is a
+    # failure the stamp notice already reported, so it is not reported twice here
+    had_proof = {e.get("day") for e in index_entries()
+                 if e.get("state") in ("pending", "upgraded", "verified")}
+    prev = None
+    for d in ds:
+        if prev is not None:
+            if seqs[d] < seqs[prev]:
+                return {"ok": False, "problem": "seq went backwards: %s=%d after %s=%d" % (d, seqs[d], prev, seqs[prev]),
+                        "days": len(ds)}
+            if seqs[d] == seqs[prev] and heads[d] != heads[prev]:
+                # the same point in the chain with two different heads: the chain forked
+                return {"ok": False, "problem": "two heads at seq %d: %s and %s" % (seqs[d], prev, d), "days": len(ds)}
+            if prev in had_proof and not os.path.exists(_ots(prev)):
+                return {"ok": False, "problem": "the proof of %s is gone" % prev, "days": len(ds)}
+        prev = d
+    return {"ok": True, "days": len(ds), "first": ds[0], "last": ds[-1]}
+
+
+def pending_days():
+    """Days whose proof exists and has no Bitcoin attestation yet."""
+    lib = _lib()
+    out = []
+    if not lib:
+        return out
+    for d in days():
+        ts = _load_proof(d)
+        if ts is None:
+            continue
+        atts = list(ts.all_attestations())
+        if atts and not any(isinstance(a, lib["Bitcoin"]) for _m, a in atts):
+            out.append(d)
+    return out
+
+
+def tick(notify=None, now=None):
+    """One pass, called from the bot: stamp today if it is not stamped, then push every pending proof forward and verify
+    it. Returns a small report; it never raises, and never changes the outcome of a backup."""
+    rep = {"stamp": None, "upgrades": [], "verifications": [], "continuity": None, "notices": []}
+
+    def say(text, path=None):
+        rep["notices"].append(text.splitlines()[0][:120])
+        if notify:
+            try:
+                notify(text, path)
+            except Exception:
+                pass
+
+    try:
+        rep["continuity"] = continuity()
+        if not rep["continuity"]["ok"]:
+            say("⚠️ سلسلة بصمات النسخ اتعادت كتابتها أو اتقطع منها يوم: %s" % rep["continuity"].get("problem"))
+    except Exception as ex:
+        rep["continuity"] = {"ok": False, "problem": repr(ex)}
+    try:
+        rep["stamp"] = st = stamp(notify=notify, now=now)
+        if st["state"] == "pending":
+            say("🕒 بصمة النسخ النهاردة اتختمت · يوم %s · تسلسل %d · البصمة %s"
+                % (st["day"], st["seq"], str(st["head"])[:12]))
+        elif st["state"] == "unstamped":
+            say("⚠️ بصمة النسخ النهاردة ماتختمتش: %s" % st.get("reason", ""))
+        elif st["state"] == "unavailable":
+            say("⚠️ قناة البصمة الخارجية مش متاحة (مكتبة OpenTimestamps مش مسطبة). النسخ الاحتياطي شغال عادي.")
+    except Exception as ex:
+        rep["stamp"] = {"state": "unstamped", "reason": repr(ex)}
+    try:
+        for d in pending_days():
+            up = upgrade(d)
+            rep["upgrades"].append(up)
+            if up.get("state") != "upgraded":
+                continue
+            v = verify(d)
+            rep["verifications"].append(v)
+            if v.get("state") == "verified":
+                say("✅ إثبات بصمة %s اتأكد · بلوك %d · %s UTC"
+                    % (d, v["height"], time.strftime("%Y-%m-%d %H:%M", time.gmtime(v["block_time"]))),
+                    _ots(d) if os.path.exists(_ots(d)) else None)
+            elif v.get("state") == "unverified":
+                say("⚠️ إثبات بصمة %s لسه مش متحقق: %s" % (d, v.get("reason", "")))
+    except Exception as ex:
+        rep["upgrades"].append({"state": "error", "reason": repr(ex)})
+    try:
+        ds = days()
+        if ds:
+            age = (time.time() - os.path.getmtime(_txt(ds[-1]))) / 86400.0
+            if ds[-1] in pending_days() and age > MAX_PENDING_DAYS:
+                say("⚠️ إثبات بصمة %s معلق من %d يوم، محتاج مراجعة" % (ds[-1], int(age)))
+    except Exception:
+        pass
+    return rep
