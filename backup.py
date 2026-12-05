@@ -1056,16 +1056,20 @@ def restore_into(archive_path, target_dir=None, overwrite=False, keep=False):
 def restore_test(blob, scratch=None):
     """The real thing now: write the archive to a temporary file and restore it into a second database, then compare.
     Kept as a function so every existing caller keeps working; `scratch` is accepted and ignored (there is no in-memory
-    stand-in any more)."""
+    stand-in any more).
+    The file is written under the archive's OWN name, but only after that name is reduced to a bare .omb file name by
+    safe_archive_name: the name comes from inside the archive, so a hostile one ('../x.omb', '/tmp/x.omb', 300 bytes of
+    it) must never decide where the file lands. The folder is private (0700), the file is created with O_EXCL and 0600
+    so an existing file is never reused, and the folder is removed whatever happens."""
     import tempfile, shutil
     d = tempfile.mkdtemp(prefix="omb-blob-")
     try:
         os.chmod(d, 0o700)
-        d0 = read_full(blob) or {}
-        p = os.path.join(d, d0.get("name") or "archive.omb")   # its own name, so its receipt can vouch for it
-        with open(p, "wb") as f:
+        nm = safe_archive_name((read_full(blob) or {}).get("name"))
+        p = os.path.join(d, nm)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
             f.write(blob)
-        os.chmod(p, 0o600)
         return restore_into(p, keep=True)
     finally:
         shutil.rmtree(d, ignore_errors=True)
