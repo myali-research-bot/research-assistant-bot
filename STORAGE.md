@@ -149,8 +149,20 @@ with a real library and keeps the old format readable for ever.
   one into the store. `OLD_BACKUP_KEY` is how the owner offers the previous key while archives made with it still exist.
 - The key registry (`BACKUP_KEYS_DIR`, else `<receipts>/enc-keys`) holds key ids, algorithms and public halves only,
   folder `0700`, files `0600`. `retire()` refuses while an archive in the folder still needs that key.
-- `reencrypt(path)` seals an existing archive again under a new key as a **new** file with its own receipt; the old file
-  is left untouched. That is how a key that has to be replaced stops being needed without rewriting history.
+- `reencrypt(path)` seals a **verified** archive again under a new key as a new file with its own receipt; the old file is
+  left untouched. That is how a key that has to be replaced stops being needed without rewriting history.
+  - **The gate.** An archive that is not the trusted latest is refused: sealing it again would turn content nobody
+    vouched for into a receipt that says it is ours. `ALLOW_UNTRUSTED_REKEY=1` (or `allow_untrusted=True`) opens the gate
+    only when the owner says so, and even then the new receipt carries `source_verified: false`, so the archive it
+    produces stays **unverified** for ever. Re-encryption never upgrades a source.
+  - **The binding.** The new payload carries `source: {archive, sha256, size, seq, key_id, verified}`, and the new receipt
+    carries `source_archive`, `source_sha256`, `source_size`, `source_seq`, `source_key_id` and `source_verified`, signed
+    with the rest of the receipt, so anyone can tell which file this archive came from and whether that file was trusted.
+  - **Before writing anything** the source's own checksums and integrity rules are checked, and the source's sha256 is
+    checked again before the receipt is signed: a source that changes mid-operation is refused.
+  - **Nothing is left behind.** The new archive is written to a temporary file, verified with the key it was sealed under
+    (not with whatever the environment holds), then renamed into place. Any failure removes it, so a failed re-encryption
+    cannot leave a file that looks like an archive.
 - The old format (`OMB1`) is opened only by `_legacy_unseal`, a read-only path that stays for ever. The new path refuses
   it outright, so the two can never be confused. `testdata/v1-archive.omb` and `testdata/v2-archive.omb` are fixtures
   that must keep opening.

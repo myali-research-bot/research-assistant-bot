@@ -30,6 +30,16 @@ os.environ.update({"STORE_BACKEND": "sqlite", "STORE_SQLITE": os.path.join(BASE,
                    "ALERTS_DIR": ALERTS, "TELEGRAM_TOKEN": "1:x", "OWNER_ID": "1", "NO_SELF_UPDATE": "1",
                    "OMB_CRYPTO": "aes"})
 
+# a throwaway signing key, so archives made here carry receipts like a real one (re-encryption only accepts those)
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+_SK = os.path.join(BASE, "sign.pem")
+with open(_SK, "wb") as _f:
+    _f.write(Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.PEM,
+                                                         serialization.PrivateFormat.PKCS8,
+                                                         serialization.NoEncryption()))
+os.environ.update({"SIGN_KEY_PATH": _SK, "ANCHOR_OUTBOX": os.path.join(BASE, "anchor.json")})
+
 import store, backup as B, backup_crypto as BC, commerce as C
 
 N = [0]; FAILS = []
@@ -143,20 +153,26 @@ chk("retiring the old key is refused while an archive still needs it", refused_r
 chk("the registry knows both keys", {e["key_id"] for e in BC.entries()} >= {h1["key_id"], h2["key_id"]}, BC.entries())
 
 # ---- 8. re-encryption: a new file, the old one untouched ----
-before = hashlib.sha256(open(first, "rb").read()).hexdigest()
+# only the trusted latest archive can be re-encrypted, so this one is made with the old key, after the rotation
+os.environ["BACKUP_KEY"] = KEY_A
+third, n3, src3 = B.make(ARCH)
+os.environ["BACKUP_KEY"] = KEY_B
 os.environ["OLD_BACKUP_KEY"] = KEY_A
-bal_before = B.balances(B.read_full(open(first, "rb").read())["files"])["points"]           # the owner still has the old key when re-encrypting
-newp = B.reencrypt(first, new_secret=KEY_B, out_dir=ARCH)
+chk("the archive to re-encrypt is the trusted latest",
+    B.verify_archive(third)["status"] == "verified_latest", B.verify_archive(third))
+before = hashlib.sha256(open(third, "rb").read()).hexdigest()
+bal_before = B.balances(B.read_full(open(third, "rb").read())["files"])["points"]
+newp = B.reencrypt(third, new_secret=KEY_B, out_dir=ARCH)
 os.environ.pop("OLD_BACKUP_KEY")
-after = hashlib.sha256(open(first, "rb").read()).hexdigest()
-chk("re-encryption writes a new archive", os.path.exists(newp) and newp != first, newp)
+after = hashlib.sha256(open(third, "rb").read()).hexdigest()
+chk("re-encryption writes a new archive", os.path.exists(newp) and newp != third, newp)
 chk("and leaves the old file exactly as it was", before == after)
 chk("the new archive opens with the new key only",
     BC.open_any(open(newp, "rb").read(), [KEY_B])[0] is not None
     and BC.open_any(open(newp, "rb").read(), [KEY_A])[0] is None)
 chk("it carries the same files and the same balances",
     B.balances(B.read_full(open(newp, "rb").read())["files"])["points"] == bal_before, bal_before)
-os.remove(first)
+os.remove(first); os.remove(third)
 retired = BC.retire(h1["key_id"], ARCH)
 chk("once no archive needs the old key any more it can be retired", retired["retired"] is True, retired)
 

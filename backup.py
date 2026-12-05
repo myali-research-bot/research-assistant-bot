@@ -170,11 +170,13 @@ def _write_atomic(path, blob):
         raise
 
 
-def _verify_written(path, n_files):
-    """Read the archive back from disk and prove it opens, carries every file and passes its own checksums."""
+def _verify_written(path, n_files, keys=None):
+    """Read the archive back from disk and prove it opens, carries every file and passes its own checksums. `keys` is the
+    exact key list to open with: a caller that sealed under a key it did not put in the environment passes it here, so the
+    file it just wrote is checked with the key it was sealed with, not with whatever the environment happens to hold."""
     with open(path, "rb") as f:
         blob = f.read()
-    d = read_full(blob)
+    d = _read_full_keys(blob, keys) if keys is not None else read_full(blob)
     if d is None:
         raise BackupError("the archive that was just written cannot be opened")
     if len(d["files"]) != n_files:
@@ -218,13 +220,13 @@ def make(path_dir):
         alert("backup_failed", "the backup was not created: %s" % ex, {"dir": path_dir})
         raise
 
-def _record_receipt(path, name):
+def _record_receipt(path, name, extra=None):
     """Sign a receipt for the archive just written and publish the new chain head. A receipt that cannot be written, or a
     head that cannot be published, never fails the backup: it makes the archive UNVERIFIED, loudly. Silence is the only
     thing that is not allowed here."""
     try:
         import backup_receipts as R
-        rec = R.record(path)
+        rec = R.record(path, extra=extra) if extra else R.record(path)
         if rec is None:
             alert("backup_unverified", "no signing key was supplied: this archive is not vouched for by a receipt",
                   {"archive": name})
@@ -263,31 +265,89 @@ def restore_checked(path, scratch=None):
     return rep
 
 
-def reencrypt(path, new_secret=None, out_dir=None):
-    """Seal an existing archive again under a new key, as a NEW archive with its own receipt, leaving the old file exactly
-    as it is. This is how an archive made with a key that has to be replaced stays readable: nothing is rewritten in
-    place, so a failure here cannot cost the archive we already have."""
-    with open(path, "rb") as f:
+def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
+    """Seal a VERIFIED archive again under a new key, as a NEW archive with its own receipt, leaving the old file exactly
+    as it is. This is how a key that has to be replaced stops being needed without rewriting history.
+
+    The gate is the point of the whole function: an archive that is not the trusted latest is refused, because sealing it
+    again would turn content nobody vouched for into a receipt that says it is ours. allow_untrusted (or
+    ALLOW_UNTRUSTED_REKEY=1) opens that gate only when the owner says so explicitly, and even then the new receipt carries
+    source_verified=False, so the archive it produces stays unverified for ever: re-encryption never upgrades a source.
+
+    The new archive carries the sha256, the size and the receipt sequence of the file it came from, and the same binding
+    is signed inside the new receipt, so anyone can tell which archive this one came from and whether that archive was
+    itself trusted. Nothing is written in place: a temporary file is checked first, and a failure removes it, so a failed
+    re-encryption leaves no file behind that could be mistaken for an archive."""
+    src = os.path.abspath(path)
+    with open(src, "rb") as f:
         blob = f.read()
-    d = read_full(blob)
+    src_sha, src_size = hashlib.sha256(blob).hexdigest(), len(blob)
+    allow = (allow_untrusted if allow_untrusted is not None
+             else os.environ.get("ALLOW_UNTRUSTED_REKEY", "").strip() == "1")
+    v = verify_archive(src)
+    trusted = v["status"] == "verified_latest"
+    if not trusted:
+        if not allow:
+            alert("reencrypt_refused",
+                  "refusing to re-encrypt an archive that is not the trusted latest: %s" % v["reason"],
+                  {"path": src, "status": v["status"], "seq": v.get("seq")})
+            raise BackupError("archive not trusted: " + v["reason"])
+        alert("reencrypt_untrusted_allowed",
+              "re-encrypting an archive that is not the trusted latest, and the result stays unverified: %s" % v["reason"],
+              {"path": src, "status": v["status"], "seq": v.get("seq")})
+    d = read_full(blob)                        # open it before writing anything
     if d is None:
-        alert("reencrypt_failed", "the archive could not be opened, so it was not re-encrypted", {"path": path})
-        raise BackupError("archive unreadable: " + os.path.basename(path))
+        alert("reencrypt_failed", "the archive could not be opened, so it was not re-encrypted", {"path": src})
+        raise BackupError("archive unreadable: " + os.path.basename(src))
+    ok, problems = verify(d["files"], d.get("manifest") or {})
+    if not ok:
+        alert("reencrypt_source_invalid", "the source archive fails its own checksums",
+              {"path": src, "problems": problems[:20]})
+        raise BackupError("source archive fails its own checksums: %s" % ", ".join(problems[:5]))
+    integ = integrity(d["files"])
+    if not integ["ok"]:
+        alert("reencrypt_source_invalid", "the source archive fails its own integrity rules",
+              {"path": src, "problems": integ["problems"][:20]})
+        raise BackupError("source archive fails its integrity rules: %s" % "; ".join(integ["problems"][:3]))
     secret = (new_secret or os.environ.get("BACKUP_KEY", "")).strip()
     if not secret:
         raise BackupError("no new key: BACKUP_KEY is not set")
+    name = os.path.basename(src).replace(".omb", "") + "-rekey-" + secrets.token_hex(3) + ".omb"
     payload = {k: d[k] for k in ("v", "ts", "files", "manifest", "snapshot") if k in d}
-    name = os.path.basename(path).replace(".omb", "") + "-rekey-" + secrets.token_hex(3) + ".omb"
     payload["name"] = name
     payload["key_id"] = backup_crypto.key_id(secret)
-    payload["reencrypted_from"] = os.path.basename(path)
+    payload["reencrypted_from"] = os.path.basename(src)
+    payload["source"] = {"archive": os.path.basename(src), "sha256": src_sha, "size": src_size,
+                         "seq": v.get("seq"), "key_id": v.get("key_id"), "verified": trusted}
     raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
-    out_dir = out_dir or os.path.dirname(os.path.abspath(path))
+    out_dir = out_dir or os.path.dirname(src)
     p = os.path.join(out_dir, name)
-    _write_atomic(p, seal(raw, secret))
-    _verify_written(p, len(payload["files"]))
-    _record_receipt(p, name)
-    return p
+    p_existed = os.path.exists(p)
+    tmp = os.path.join(out_dir, ".rekey-%d-%s.tmp" % (os.getpid(), secrets.token_hex(4)))
+    try:
+        with open(tmp, "wb") as f:
+            f.write(seal(raw, secret))
+            f.flush()
+            os.fsync(f.fileno())
+        _verify_written(tmp, len(payload["files"]), keys=[secret])   # with the key it was sealed under, not the environment's
+        with open(src, "rb") as f:                                   # the source must still be the file we read
+            if hashlib.sha256(f.read()).hexdigest() != src_sha:
+                alert("reencrypt_source_changed", "the source archive changed while it was being re-encrypted",
+                      {"path": src})
+                raise BackupError("the source archive changed during re-encryption")
+        os.replace(tmp, p)
+        _record_receipt(p, name, extra={"source_archive": os.path.basename(src), "source_sha256": src_sha,
+                                        "source_size": src_size, "source_seq": v.get("seq"),
+                                        "source_key_id": v.get("key_id"), "source_verified": trusted})
+        return p
+    except Exception as ex:
+        for q in (tmp, p):
+            if q and os.path.exists(q) and not (q == p and p_existed):
+                try: os.unlink(q)          # never leave a file that could be mistaken for a good archive
+                except Exception: pass
+        if not isinstance(ex, BackupError):
+            alert("reencrypt_failed", "re-encryption failed: %s" % ex, {"path": src})
+        raise
 
 
 def read(blob):
@@ -393,9 +453,19 @@ def manifest(files):
     return {"files": out, "count": len(out), "bytes": sum(v["size"] for v in out.values())}
 
 
-def read_full(blob):
-    """The whole archive: {v, ts, files, manifest}. None when the key is wrong or the archive was altered or damaged."""
-    raw, hdr = _open(blob)
+def _read_full_keys(blob, keys):
+    """The whole archive opened with exactly these keys, the new format first and then the old one. None when none of
+    them opens it, or the payload is damaged. read_full() is this with the keys the environment offers."""
+    raw = None
+    try:
+        raw, _h = backup_crypto.open_any(blob, keys)
+    except Exception:
+        raw = None
+    if raw is None and isinstance(blob, (bytes, bytearray)) and bytes(blob[:4]) == MAGIC:
+        for s in keys or []:
+            raw = _legacy_unseal(blob, s)
+            if raw is not None:
+                break
     if raw is None:
         return None
     try:
@@ -407,6 +477,11 @@ def read_full(blob):
     if not isinstance(d.get("manifest"), dict):
         d["manifest"] = manifest(d["files"])      # a v1 archive: its manifest is rebuilt from what it carries
     return d
+
+
+def read_full(blob):
+    """The whole archive: {v, ts, files, manifest}. None when the key is wrong or the archive was altered or damaged."""
+    return _read_full_keys(blob, _all_keys())
 
 
 def verify(files, man):

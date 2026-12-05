@@ -187,9 +187,12 @@ def active_key_id(chain):
     return last.get("new_key_id") if last.get("kind") == "rotate" else last.get("key_id")
 
 
-def record(archive_path, chain_dir=None, publish=True):
+def record(archive_path, chain_dir=None, publish=True, extra=None):
     """Append a signed receipt for this archive and publish the new head.
-    Returns the receipt, or None when there is no signing key (the archive is then unverified, and the caller says so)."""
+    Returns the receipt, or None when there is no signing key (the archive is then unverified, and the caller says so).
+    `extra` adds fields that are signed with the rest of the receipt, such as the binding of a re-encrypted archive to
+    the file it came from. A field that would overwrite one the receipt owns is refused, so a caller cannot rewrite what
+    the receipt says about the archive itself."""
     k, kid = _read_private()
     if k is None:
         return None
@@ -208,6 +211,10 @@ def record(archive_path, chain_dir=None, publish=True):
     rec = {"v": 1, "kind": "receipt", "seq": seq + 1, "archive": os.path.basename(archive_path),
            "sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob), "ts": time.time(),
            "prev": prev, "key_id": kid}
+    for f, val in (extra or {}).items():
+        if f in rec or f == "sig":
+            raise ReceiptError("a receipt field cannot be overwritten: %s" % f)
+        rec[f] = val
     rec["sig"] = k.sign(_canon(rec)).hex()
     p = chain_path(d)
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -379,6 +386,7 @@ def verify_archive(archive_path, chain_dir=None, published=None):
         return res
     rec = match[-1]
     res["seq"] = rec["seq"]
+    res["key_id"] = rec.get("key_id")
     pub = published if published is not None else published_head()
     if pub is None:
         res["reason"] = "nothing was ever published by the outside channel"
@@ -390,6 +398,10 @@ def verify_archive(archive_path, chain_dir=None, published=None):
     if pub.get("key_id") and pub.get("key_id") != active_key_id(c):
         res["reason"] = ("the published head names key %s, the chain is on key %s"
                          % (pub.get("key_id"), active_key_id(c)))
+        return res
+    if rec.get("source_verified") is False:
+        res["reason"] = ("re-encrypted from a source that was not verified: this archive carries its source's doubt, "
+                         "not a proof of it")
         return res
     if rec["seq"] != c[-1]["seq"]:
         res["status"] = "verified_older"
