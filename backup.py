@@ -1,7 +1,7 @@
 """Daily encrypted backup of the money data (ledger, accounts, names, payments, roles, history, config) sent to the owner on Telegram,
 and an owner-only restore. Standard library only: scrypt key, encrypt-then-MAC (HMAC-SHA256 counter keystream), zlib.
 Restore never overwrites silently: it first reports what is missing / different, and by default only recreates missing files."""
-import os, io, json, sys, time, zlib, hmac, hashlib, secrets, traceback
+import os, io, json, re, sys, time, zlib, hmac, hashlib, secrets, traceback
 import store
 
 MAGIC = b"OMB1"                 # the old format: read for ever, never written again
@@ -426,7 +426,10 @@ def diff(files):
             (same if eq else diffr).append(p)
     return missing, diffr, same
 
-def restore(files, overwrite=False):
+def _restore_files(files, overwrite=False):
+    """The per-file writer, internal: it is what fills a SECOND database during a restore test, and what the old
+    verifiers exercise. It is never the way into the live store any more: that is restore_verified(), which checks the
+    archive first and then applies every file in one transaction."""
     """Recreate the archive's files in the target store: missing ones created, differing ones replaced only with
     overwrite (and never ledger/names/codes_used, which are immutable). Every write is read back and compared, and any
     unreadable existing file, failed write or bad body raises after an alert. Counters are kept apart so a file that
@@ -492,6 +495,151 @@ def restore(files, overwrite=False):
         alert("restore_failed", "the restore did not complete", counts)
         raise BackupError("restore incomplete: %r" % (counts,))
     return counts
+
+
+# ---- the only way into the live store: check the archive completely, then write it in one transaction --------------
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.omb$")
+
+
+def safe_archive_name(name):
+    """The archive's own file name, cut down to something that cannot leave the folder it is written in: no directory
+    part, no '..', no separator, no leading dot, and the .omb extension. Anything else becomes archive.omb."""
+    base = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    if _NAME_RE.match(base) and ".." not in base:
+        return base
+    return "archive.omb"
+
+
+def _safe_store_path(p):
+    """A path an archive is allowed to write into the store: relative, no '..' or '.', no empty part, no backslash,
+    no absolute path, no control characters, and short. A restore writes exactly the paths an archive names, so this is
+    the last place that can refuse one that would land outside the store."""
+    if not isinstance(p, str) or not p or len(p) > 200:
+        return False
+    if p.startswith("/") or "\\" in p or "\x00" in p or p.startswith("."):
+        return False
+    parts = p.split("/")
+    if any(x in ("", ".", "..") for x in parts):
+        return False
+    return all(ord(ch) >= 32 for ch in p)
+
+
+def precheck(blob, name=None, allow_older=False):
+    """Everything an archive must pass before one byte reaches the live store, in this order: it opens with the keys we
+    hold, every path in it is a path a store may hold and every body is readable JSON (structure first, so a hostile
+    archive is refused for what it is), its receipt vouches for it by name AND checksum, its manifest matches its
+    contents, and its own integrity rules hold. Returns {"files","manifest","verification","integrity","name"};
+    raises BackupError with a plain reason otherwise. Writes nothing to the store and leaves nothing behind."""
+    import tempfile, shutil
+    if not isinstance(blob, (bytes, bytearray)) or not blob:
+        raise BackupError("empty archive")
+    nm = safe_archive_name(name)
+    d = tempfile.mkdtemp(prefix="omb-precheck-")
+    try:
+        os.chmod(d, 0o700)
+    except Exception:
+        pass
+    try:
+        d0 = read_full(blob)
+        if d0 is None:
+            raise BackupError("the archive could not be opened: wrong key, or the file was altered or damaged")
+        files, man = d0.get("files") or {}, d0.get("manifest") or {}
+        for q in sorted(files):
+            if not _safe_store_path(q):
+                raise BackupError("the archive holds a path a store may not have: %r" % (q,))
+            try:
+                json.loads(files[q])
+            except Exception:
+                raise BackupError("unreadable body in the archive: " + q)
+        p = os.path.join(d, nm)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(blob)
+        v = verify_archive(p)          # by name and checksum: the receipt has to vouch for this exact file
+        ok = ("verified_latest", "verified_older") if allow_older else ("verified_latest",)
+        if v.get("status") not in ok:
+            raise BackupError("archive not trusted: %s" % v.get("reason"))
+        good, problems = verify(files, man)
+        if not good:
+            raise BackupError("manifest mismatch: %s" % ", ".join(problems[:5]))
+        integ = integrity(files)
+        if not integ.get("ok"):
+            raise BackupError("integrity: %s" % "; ".join((integ.get("problems") or [])[:3]))
+        return {"files": files, "manifest": man, "verification": v, "integrity": integ, "name": nm}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _plan_restore(files, overwrite, reader):
+    """Decide every file inside the transaction. reader(path) gives the body that is in the store right now, read on the
+    same connection the writes will use, so nothing can change between the decision and the write."""
+    counts = {"created": 0, "present_same": 0, "present_different": 0, "overwritten": 0,
+              "skipped_immutable": 0, "left_different": 0, "failed": 0, "unreadable": 0}
+    ops, left = [], []
+    for p in sorted(files):
+        cur = reader(p)
+        if cur is not None:
+            if _canon_text(cur) == _canon_text(files[p]):
+                counts["present_same"] += 1
+                continue
+            counts["present_different"] += 1
+            if not overwrite or p.startswith(IMMUTABLE):
+                counts["skipped_immutable"] += 1
+                counts["left_different"] += 1
+                left.append(p)
+                continue
+            ops.append(("put", p, json.loads(files[p])))
+            counts["overwritten"] += 1
+        else:
+            ops.append(("create", p, json.loads(files[p])))
+            counts["created"] += 1
+    return ops, counts, left
+
+
+def restore_verified(blob, name=None, overwrite=False, allow_older=False):
+    """The only public way to restore into the live store, and the order is the point:
+      1. the archive opens (a cheap read with no side effects: a file that cannot even be opened must not stop jobs);
+      2. every live job cache is stopped, so none of them can put an old copy back over what we restore;
+      3. the full precheck: receipt by name and checksum, manifest, readable bodies, integrity;
+      4. every file is applied in ONE transaction, and the plan is decided inside it;
+      5. every written file is read back and compared with the archive.
+    Anything that fails raises after an alert, and steps 2..4 either all landed or none did. Returns the counters, the
+    files deliberately left different, the verification, and the jobs that were stopped."""
+    ap = getattr(store, "apply_atomic", None)
+    if ap is None:
+        raise BackupError("restore is not available on this backend: there is no atomic write path")
+    if read_full(blob) is None:
+        raise BackupError("the archive could not be opened: wrong key, or the file was altered or damaged")
+    stopped = []
+    stopfn = getattr(store, "stop_caches_for_restore", None)
+    if stopfn:
+        stopped = stopfn() or []
+    pre = precheck(blob, name=name, allow_older=allow_older)
+    files = pre["files"]
+    got = {}
+
+    def plan(reader):
+        ops, counts, left = _plan_restore(files, overwrite, reader)
+        got["counts"], got["left"], got["ops"] = counts, left, ops
+        return ops
+
+    try:
+        ap(plan=plan)
+    except Exception as ex:
+        alert("restore_failed", "the restore transaction failed: nothing was written", {"error": repr(ex)})
+        raise BackupError("restore transaction failed, nothing was written: %s" % ex)
+    counts = got.get("counts") or {}
+    bad = []
+    for op, p, _b in got.get("ops") or []:
+        back = store.get_text(p)
+        if back is None or _canon_text(back) != _canon_text(files[p]):
+            bad.append(p)
+    if bad:
+        alert("restore_failed", "a restored file did not come back as the archive has it", {"paths": bad[:10]})
+        raise BackupError("read-back mismatch after restore: %s" % ", ".join(bad[:5]))
+    return {"ok": True, "counters": counts, "left_different_paths": got.get("left") or [],
+            "written": len(got.get("ops") or []), "files": len(files), "verification": pre["verification"],
+            "integrity": pre["integrity"], "stopped_jobs": stopped, "name": pre["name"]}
 
 
 # ---- checksum manifest, restore test, and an alert when a restore cannot be trusted -------------------------------
@@ -778,7 +926,7 @@ blob = open(os.environ["OMB_ARCHIVE"], "rb").read()
 files = B.read(blob)
 if files is None:
     print(json.dumps({"error": "archive unreadable"})); sys.exit(3)
-rep = B.restore(files, overwrite=os.environ.get("OMB_OVERWRITE") == "1")
+rep = B._restore_files(files, overwrite=os.environ.get("OMB_OVERWRITE") == "1")
 print(json.dumps(rep))
 """
 

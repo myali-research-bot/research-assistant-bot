@@ -108,7 +108,7 @@ real_store = B.store
 fake = Fake()
 B.store = fake
 try:
-    counts = B.restore(full["files"])
+    counts = B._restore_files(full["files"])
     after = {p: fake.get_text(p) for p in fake.walk()}
     after_bal = B.balances(after)
 finally:

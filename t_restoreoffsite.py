@@ -81,7 +81,7 @@ out["verify"] = R.verify_archive(os.environ["ARCHIVE"])
 if os.environ.get("MODE") == "unsigned":
     blob = open(os.environ["ARCHIVE"], "rb").read()
     files = B.read(blob)
-    out["rebuilt"] = B.restore(files)          # rebuild this device's own store from the last verified archive
+    out["rebuilt"] = B._restore_files(files)          # rebuild this device's own store from the last verified archive
     p, n, src = B.make(os.environ["ARCHIVE_DIR"])
     out["make"] = {"name": os.path.basename(p), "files": n, "src": src}
     out["verify_new"] = R.verify_archive(p)

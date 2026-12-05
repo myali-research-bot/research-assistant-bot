@@ -167,7 +167,7 @@ try:
     fake = Fake(unreadable=set([unreadable_path]))
     B.store = fake
     try:
-        B.restore(good); raised = False
+        B._restore_files(good); raised = False
     except B.BackupError: raised = True
     B.store = real
     chk("a file that cannot be read stops the restore and is never counted as created",
@@ -176,7 +176,7 @@ try:
     fake2 = Fake(fail=sorted(good)[2])
     B.store = fake2
     try:
-        B.restore(good); raised2 = False
+        B._restore_files(good); raised2 = False
     except B.BackupError: raised2 = True
     B.store = real
     chk("one failed write alerts and raises", raised2 and "could not be written during the restore" in alerts(), alerts()[-200:])
@@ -190,7 +190,7 @@ fake3.f[led_path] = json.dumps({"id": "x", "type": "adjust", "amt": 1})
 fake3.f["config/x.json"] = json.dumps({"owner_test_mode": False})
 B.store = fake3
 try:
-    counts = B.restore(good, overwrite=True)
+    counts = B._restore_files(good, overwrite=True)
 finally:
     B.store = real
 chk("an immutable ledger entry is left alone even with overwrite", json.loads(fake3.f[led_path])["id"] == "x", fake3.f[led_path])

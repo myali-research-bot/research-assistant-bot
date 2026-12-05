@@ -2819,7 +2819,7 @@ def backup_cb(cid, v):
     ent = _BK_PEND.pop(rid, None)
     if act == "x": return send(cid, "اتلغى. مفيش حاجة اتغيرت.")
     if not ent or time.time() - ent[1] > 900: return send(cid, "المعاينة انتهت، ابعت الملف تاني مع /restore.")
-    r = backup.restore(ent[0], overwrite=(act == "a"))
+    r = backup._restore_files(ent[0], overwrite=(act == "a"))
     try: C_ = CU.C; C_.ENT.clear(); CU.SESS.clear(); CU._ROLES.clear(); _SEEN_USERS.clear(); _HAS_STATE.clear()
     except Exception: pass
     send(cid, f"✅ تم الاسترجاع\nاتعمل: {_ar(r['created'])} · اتبدّل: {_ar(r['overwritten'])} · فشل: {_ar(r['failed'])} · سايبه مختلف: {_ar(r['left_different'])}" + ("\n⚠️ في ملفات فشلت، شغّل الاسترجاع تاني." if r["failed"] else ""))

@@ -79,7 +79,7 @@ full = B.read_full(blob)
 chk("the archive opens", isinstance(full, dict) and isinstance(full.get("files"), dict))
 ok, probs = B.verify(full["files"], full["manifest"])
 chk("every checksum matches before restoring", ok, probs[:3])
-rep = B.restore(full["files"], overwrite=True)
+rep = B._restore_files(full["files"], overwrite=True)
 print("restore report:", rep)
 res_files = storefiles(BDB)
 chk("the restore ran in the separate database, not the original", len(res_files) > 0 and os.path.abspath(BDB) != os.path.abspath(A), len(res_files))
@@ -110,7 +110,7 @@ chk("an altered ledger entry is caught by the checksum manifest", (not ok2) and 
 # a ledger entry that differs in the target: overwrite=True still must not rewrite an immutable file
 import sqlite3
 c = sqlite3.connect(BDB); c.execute("UPDATE files SET body=? WHERE path=?", (json.dumps({"points": 1}, ensure_ascii=False), led)); c.commit(); c.close()
-rep2 = B.restore(full["files"], overwrite=True)
+rep2 = B._restore_files(full["files"], overwrite=True)
 after = storefiles(BDB)
 chk("an immutable ledger entry is never overwritten by a restore", json.loads(after[led]) == {"points": 1} and rep2["skipped_immutable"] >= 1, (after[led], rep2))
 
