@@ -26,6 +26,9 @@ EXPLORERS = ("https://blockstream.info", "https://mempool.space")
 TIMEOUT = 20.0
 MAX_PENDING_DAYS = 7
 UPGRADE_EVERY = 6 * 3600          # the owner's rule: push pending proofs forward every 6 hours, not on every pass
+OUTBOX = "anchor-outbox.jsonl"    # every proof notice that still has to reach the owner, append only
+BACKOFF = (300, 900, 1800, 3600, 7200, 21600)   # 5m, 15m, 30m, 1h, 2h, 6h: a retry never hammers Telegram
+ATTEMPT_STALE = 900               # an attempt with no result for 15 minutes was cut off, so its outcome is unknown
 
 _LIB = None
 
@@ -449,6 +452,133 @@ def _set_last_upgrade(t):
         pass
 
 
+# ------------------------------------------------------------------ the outbox: a proof notice is not "sent" until Telegram took it
+def outbox_path():
+    """The durable log of proof notices. ANCHOR_OUTBOX overrides it; by default it sits next to the proofs."""
+    p = (os.environ.get("ANCHOR_OUTBOX") or "").strip()
+    return p or os.path.join(anchor_dir(), OUTBOX)
+
+
+def _outbox_add_line(entry):
+    p = outbox_path()
+    os.makedirs(os.path.dirname(p) or ".", mode=0o700, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def outbox_tasks():
+    """Every task in the log, folded to its current state, oldest first. A line that cannot be read is skipped, not fatal."""
+    out, order = {}, []
+    try:
+        with open(outbox_path(), encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except Exception:
+                    continue
+                tid = e.get("id")
+                if not tid:
+                    continue
+                if e.get("op") == "add":
+                    if tid in out:
+                        continue
+                    out[tid] = dict(e, state="pending", attempts=0)
+                    order.append(tid)
+                elif tid in out:
+                    out[tid].update({k: v for k, v in e.items() if k != "op"})
+    except FileNotFoundError:
+        return []
+    return [out[t] for t in order]
+
+
+def outbox_add(kind, day, text, path=None, now=None, **extra):
+    """Put one notice in the log, once. The id is the kind and the day, so a second verification of the same day can never
+    queue a second copy of the same message."""
+    tid = "%s:%s" % (kind, day)
+    if any(t["id"] == tid for t in outbox_tasks()):
+        return None
+    e = {"op": "add", "id": tid, "kind": kind, "day": day, "text": text, "path": path,
+         "created": float(now if now is not None else time.time())}
+    e.update(extra)
+    _outbox_add_line(e)
+    return e
+
+
+def outbox_mark(tid, state, **fields):
+    e = {"op": "state", "id": tid, "state": state}
+    e.update(fields)
+    _outbox_add_line(e)
+
+
+def _backoff(attempts):
+    i = max(0, min(int(attempts) - 1, len(BACKOFF) - 1))
+    return BACKOFF[i]
+
+
+def outbox_due(now=None):
+    """The tasks a pass should try now: never attempted, failed and past their backoff, or an attempt that was cut off."""
+    nowt = float(now if now is not None else time.time())
+    due = []
+    for t in outbox_tasks():
+        st = t.get("state")
+        if st == "sent":
+            continue
+        if st == "attempting":
+            if nowt - float(t.get("at") or 0) >= ATTEMPT_STALE:
+                due.append(dict(t, duplicate_risk=True))
+            continue
+        if nowt >= float(t.get("next_try") or 0):
+            due.append(t)
+    return due
+
+
+def outbox_flush(notify, now=None):
+    """Try every due notice once. A notice is written as 'attempting' BEFORE the call and as 'sent' only when Telegram
+    really took it, so a crash in between leaves a task that is retried and flagged as a possible duplicate. There is no
+    exactly-once here and the log does not pretend there is."""
+    nowt = float(now if now is not None else time.time())
+    results = []
+    for t in outbox_due(nowt):
+        att = int(t.get("attempts") or 0) + 1
+        risky = bool(t.get("duplicate_risk"))
+        try:
+            outbox_mark(t["id"], "attempting", attempts=att, at=nowt, duplicate_risk=risky)
+        except Exception:
+            pass
+        ok, err = False, ""
+        try:
+            ok = bool(notify(t.get("text"), t.get("path")))
+        except Exception as ex:
+            err = repr(ex)[:200]
+        if ok:
+            outbox_mark(t["id"], "sent", sent_at=nowt, attempts=att, duplicate_risk=risky)
+        else:
+            outbox_mark(t["id"], "failed", attempts=att, at=nowt, next_try=nowt + _backoff(att),
+                        error=err or "telegram did not accept it", duplicate_risk=risky)
+        results.append({"id": t["id"], "sent": ok, "attempt": att, "duplicate_risk": risky})
+    return results
+
+
+def _seq_head(day):
+    """(seq, head) exactly as written in that day's line, or (None, "") when there is no readable line."""
+    line = head_of_day(day) or ""
+    seq, head = None, ""
+    for part in line.splitlines():
+        if part.startswith("seq="):
+            try:
+                seq = int(part[4:])
+            except Exception:
+                seq = None
+        elif part.startswith("head="):
+            head = part[5:].strip().lower()
+    return seq, head
+
+
 def head_day():
     """The UTC day of the newest receipt, or None when there is no chain. This is what a stamp is allowed to commit to."""
     import backup_receipts as R
@@ -501,9 +631,23 @@ def tick(notify=None, now=None):
                     v = verify(d)
                     rep["verifications"].append(v)
                     if v.get("state") == "verified":
-                        say("✅ إثبات بصمة %s اتأكد · بلوك %d · %s UTC"
-                            % (d, v["height"], time.strftime("%Y-%m-%d %H:%M", time.gmtime(v["block_time"]))),
-                            _ots(d) if os.path.exists(_ots(d)) else None)
+                        # the local record of WHEN it verified, and then one durable notice: the words, and the file
+                        try:
+                            _sq, _hd = _seq_head(d)
+                            _index({"day": d, "seq": _sq, "head": _hd, "state": "verified",
+                                    "height": v["height"], "block_time": v["block_time"], "at": nowt})
+                        except Exception:
+                            pass
+                        text = ("✅ إثبات بصمة %s اتأكد · بلوك %d · %s UTC"
+                                % (d, v["height"], time.strftime("%Y-%m-%d %H:%M", time.gmtime(v["block_time"]))))
+                        try:
+                            outbox_add("notice", d, text, now=nowt, verified_at=nowt,
+                                       height=v["height"], block_time=v["block_time"])
+                            if os.path.exists(_ots(d)):
+                                outbox_add("file", d, "📎 إثبات بصمة %s (OpenTimestamps)" % d,
+                                           path=_ots(d), now=nowt, verified_at=nowt)
+                        except Exception as ex:
+                            rep["outbox_error"] = repr(ex)[:200]
                     elif v.get("state") == "unverified":
                         say("⚠️ إثبات بصمة %s لسه مش متحقق: %s" % (d, v.get("reason", "")))
             finally:
@@ -512,6 +656,13 @@ def tick(notify=None, now=None):
             rep["next_upgrade_in"] = int(UPGRADE_EVERY - (nowt - last))
     except Exception as ex:
         rep["upgrades"].append({"state": "error", "reason": repr(ex)})
+    if notify:
+        # every pass, not only the six hourly one: a notice that failed must be tried again, and a notice left over from
+        # before a restart is picked up here
+        try:
+            rep["outbox"] = outbox_flush(notify, now=now)
+        except Exception as ex:
+            rep["outbox"] = {"error": repr(ex)[:200]}
     try:
         ds = days()
         if ds:

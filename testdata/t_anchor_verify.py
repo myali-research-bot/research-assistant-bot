@@ -87,6 +87,7 @@ notes = []
 
 def notify(text, path=None):
     notes.append((text, path))
+    return True                      # Telegram accepted it
 
 
 use = os.path.join(BASE, "anchor2")
@@ -106,9 +107,14 @@ anchor._set_last_upgrade(0)      # the six hour rhythm has its own test; here we
 rep3 = anchor.tick(notify=notify)
 chk("the next tick upgrades and verifies it", [x.get("state") for x in rep3["verifications"]] == ["verified"],
     rep3["verifications"])
-done = [(t, p) for t, p in notes if "اتأكد" in t]
-chk("the owner gets the confirmation notice with the .ots attached",
-    bool(done) and done[0][1] and done[0][1].endswith(".ots") and os.path.exists(done[0][1]), notes)
+words = [(t, p) for t, p in notes if t and "اتأكد" in t and not p]
+files = [(t, p) for t, p in notes if p]
+chk("the owner gets the confirmation in words", bool(words), notes)
+chk("...and the .ots proof file after it",
+    bool(files) and files[0][1].endswith(".ots") and os.path.exists(files[0][1]), notes)
+chk("...and the outbox recorded both as sent, not just attempted",
+    sorted(t["state"] for t in anchor.outbox_tasks()) == ["sent", "sent"]
+    and all(t.get("sent_at") for t in anchor.outbox_tasks()), anchor.outbox_tasks())
 chk("the notice carries no key, no token and no store path",
     all("t-anchor-verify-fake-key" not in t and "1:x" not in t and "/tmp" not in t and "users.json" not in t
         for t, _p in notes), notes)

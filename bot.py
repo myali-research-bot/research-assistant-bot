@@ -2761,17 +2761,17 @@ _ANC_LAST = [0.0]
 
 
 def _anchor_notify(text, path=None):
-    """An anchor notice for the owner. The words come from anchor.py: a day, a seq, a short hash, a block height, and the
-    .ots proof file. Never a key, a token, a path inside the store, or any store content."""
+    """An anchor notice for the owner, and a real answer: True only when Telegram accepted it. The words come from
+    anchor.py: a day, a seq, a short hash, a block height, and the .ots proof file. Never a key, a token, a path inside
+    the store, or any store content. The outbox keeps the task until this returns True."""
     try:
-        send(OWNER, text)
+        if path:
+            return bool(sendfile(OWNER, path, (text or "")[:1000]))
+        r = tg("sendMessage", chat_id=OWNER, text=(text or "")[:4000])
+        return bool(isinstance(r, dict) and r.get("ok"))
     except Exception:
         _elog()
-    if path:
-        try:
-            sendfile(OWNER, path, "")
-        except Exception:
-            _elog()
+        return False
 
 
 def anchor_tick():
