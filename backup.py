@@ -93,7 +93,7 @@ def crypto_status():
 # The policy is an explicit allow-list. Anything else in the store is either a declared exclusion or an unknown path,
 # and an unknown path stops the backup instead of being copied silently or dropped silently.
 POLICY_FOLDERS = ("accounts", "accounts_revoked", "ledger", "names", "config", "pay", "roles", "usage", "hist",
-                  "pending", "reg", "refs", "codes_used", "jobs",
+                  "pending", "reg", "refs", "codes_used",
                   "kb")                    # the persistent-keyboard version per chat: an integer, harmless to restore
 POLICY_SINGLES = ("users.json", "reports.json", "ratings.json", "stats.json", "jobs.json",
                   "prefs.json")            # the only root file that is the user's own data: their preferences
@@ -111,6 +111,8 @@ EXCLUDED = ("backup_key.json",             # the key never travels inside the ar
             "stats_seed_v2.txt",           # the one-time stats seed marker: restoring it re-runs the seed and doubles counts
             "users_fix2.txt")              # the one-time users repair marker: same reason
 EXCLUDED_PREFIXES = ("alerts/",           # the alert channel keeps its own files
+                     "jobs/",             # a running job's own cache: the job is gone after a restore, and its cache
+                                          # writing back is exactly what can undo a restore (store.Cache guard)
                      "state/",            # conversations in flight: resuming a stale step would resume work that is gone
                      "queue/",            # the waiting queue: stale items would re-run work
                      "ask/",              # pending button prompts: a stale question must not come back

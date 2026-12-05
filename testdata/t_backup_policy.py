@@ -46,12 +46,12 @@ EXPECTED = {
     # included: the data the bot needs after a disaster
     "accounts/1.json": "in", "ledger/1/e-topup-A.json": "in", "names/x.json": "in", "config/limits.json": "in",
     "pay/1.json": "in", "roles/9.json": "in", "hist/1.json": "in", "pending/1.json": "in", "reg/1.json": "in",
-    "jobs/1.json": "in", "jobs.json": "in", "users.json": "in", "reports.json": "in", "ratings.json": "in",
+    "jobs.json": "in", "users.json": "in", "reports.json": "in", "ratings.json": "in",
     "stats.json": "in",
     # the two the owner added on purpose
     "kb/1.json": "in", "prefs.json": "in",
     # excluded on purpose, each for a stated reason
-    "state/1.json": "out", "queue/1.json": "out", "ask/1.json": "out", "tr/1.json": "out", "bcast/1.json": "out",
+    "jobs/1.json": "out", "state/1.json": "out", "queue/1.json": "out", "ask/1.json": "out", "tr/1.json": "out", "bcast/1.json": "out",
     "bcast/active.json": "out", "bcast_bak/1.json": "out", "alerts/1-x.json": "out", "backup_key.json": "out",
     "backup_state.json": "out", "report_state.json": "out", "menu_mids.json": "out", "handover_cids.json": "out",
     "unmet.json": "out", "build.json": "out", "boot.txt": "out", "handover.txt": "out",
