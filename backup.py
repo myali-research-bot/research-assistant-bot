@@ -458,7 +458,7 @@ def _restore_files(files, overwrite=False):
     unreadable existing file, failed write or bad body raises after an alert. Counters are kept apart so a file that
     could not be read is never counted as created."""
     counts = {"created": 0, "present_same": 0, "present_different": 0, "overwritten": 0,
-              "skipped_immutable": 0, "failed": 0, "unreadable": 0}
+              "skipped_immutable": 0, "left_different": 0, "failed": 0, "unreadable": 0}
     checked = getattr(store, "get_checked", None)
     for p in sorted(files):
         try:
@@ -483,6 +483,7 @@ def _restore_files(files, overwrite=False):
             counts["present_different"] += 1
             if not overwrite or p.startswith(IMMUTABLE):
                 counts["skipped_immutable"] += 1
+                counts["left_different"] += 1     # present, different, and deliberately left as it is
                 continue
             try:
                 ok = store.put(p, want)

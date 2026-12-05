@@ -196,7 +196,7 @@ class Cache(dict):
     def __init__(self, jid, record, init=None):
         super().__init__(init or {})
         self.jid = jid; self.record = record; self._t = None; self.closed = False; self._cl = threading.Lock()
-        self._epoch = EPOCH; self._written = dict(init or {})
+        self._epoch = EPOCH; self._written = dict(init or {}); self.stopped_by_restore = False
         CACHES.add(self)
     def _live(self):
         return (not self.closed) and self._epoch == EPOCH
@@ -237,7 +237,7 @@ def stop_caches_for_restore():
         new_epoch()
         out = []
         for c in list(CACHES):
-            c.closed = True
+            c.closed = True; c.stopped_by_restore = True
             n = c.unsaved()
             if n:
                 out.append({"jid": c.jid, "cid": (c.record or {}).get("cid"), "unsaved": n})

@@ -1205,6 +1205,17 @@ def status_text(a, t0, est):
     elif a.get("generic"): eta = "المتبقي: بيتحسب أول ما أخلّص أول جزء" if not parts else "المتبقي: لحظات"
     else: eta = "المتبقي: هتتحسب بدقة بعد أول أجزاء البحث"
     return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | {eta}"
+def _drop_job_record(jid, cache):
+    """A finished job's own record is deleted, unless a restore stopped it: mark_stopped() wrote status=stopped_by_restore
+    and the count of keys that never reached the store, and deleting the record here would erase the only trace that the
+    user was told, and why."""
+    if not jid:
+        return
+    if getattr(cache, "stopped_by_restore", False):
+        return
+    store.delete(f"jobs/{jid}.json")
+
+
 def run_job(cid, job, jid=None, cache0=None, resumed=0):
     hist_begin(cid)
     jid = jid or f"{int(time.time())}-{cid}"; cache = None
@@ -1258,6 +1269,12 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
                 _elog(); other += 1
                 if other >= 3: raise
                 a["last"] = "حصلت مشكلة داخلية، هرجع أحاول من آخر نقطة محفوظة"; time.sleep(5)
+        if getattr(cache, "stopped_by_restore", False):
+            # a restore happened while this job was running: its work is from before the restore, the store no
+            # longer is. Nothing is delivered or charged, the record stays as stopped_by_restore, and the count of
+            # keys that never reached the store goes to the log (the restore path already told the user).
+            print("job stopped by a restore: %d keys never written" % (cache.unsaved() if hasattr(cache, "unsaved") else -1), flush=True)
+            _elog(); return
         a["stop"] = True; a["pct"] = 100; a["last"] = "تم الانتهاء ✅"
         el = int(time.time() - t0)
         try:
@@ -1287,7 +1304,9 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         try:
             if cache is not None: cache.close()
         except Exception: _elog()
-        if jid: store.delete(f"jobs/{jid}.json")
+        # a job a restore stopped keeps its record (mark_stopped wrote status=stopped_by_restore and the count):
+        # deleting it here would erase the only trace that the user was told about, and why
+        _drop_job_record(jid, cache)
         CU.finish(cid, job.get("_paid"), CU.OUTCOME.pop(cid, False))
         _pump_queue(cid)
 
