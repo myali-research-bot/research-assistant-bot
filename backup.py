@@ -1,13 +1,14 @@
 """Daily encrypted backup of the money data (ledger, accounts, names, payments, roles, history, config) sent to the owner on Telegram,
 and an owner-only restore. Standard library only: scrypt key, encrypt-then-MAC (HMAC-SHA256 counter keystream), zlib.
 Restore never overwrites silently: it first reports what is missing / different, and by default only recreates missing files."""
-import os, io, json, re, sys, time, zlib, hmac, hashlib, secrets, traceback
+import os, io, json, re, sys, threading, time, zlib, hmac, hashlib, secrets, traceback
 import store
 
 MAGIC = b"OMB1"                 # the old format: read for ever, never written again
 PREFIXES = ("ledger/", "accounts/", "accounts_revoked/", "names/", "pay/", "roles/", "hist/", "config/", "codes_used/", "refs/")
 SINGLES = ("users.json", "reports.json", "ratings.json", "stats.json", "jobs.json")
-IMMUTABLE = ("ledger/", "names/", "codes_used/")          # created once, never rewritten (same rule as the live code)
+IMMUTABLE = ("ledger/", "names/", "codes_used/")
+_RESTORE_LOCK = threading.Lock()   # one restore at a time: a second one is refused, never run beside the first          # created once, never rewritten (same rule as the live code)
 
 import backup_crypto
 
@@ -568,6 +569,8 @@ def precheck(blob, name=None, allow_older=False):
         if d0 is None:
             raise BackupError("the archive could not be opened: wrong key, or the file was altered or damaged")
         files, man = d0.get("files") or {}, d0.get("manifest") or {}
+        excluded = []
+        unknown = []
         for q in sorted(files):
             if not _safe_store_path(q):
                 raise BackupError("the archive holds a path a store may not have: %r" % (q,))
@@ -575,6 +578,14 @@ def precheck(blob, name=None, allow_older=False):
                 json.loads(files[q])
             except Exception:
                 raise BackupError("unreadable body in the archive: " + q)
+            k = policy(q)
+            if k == "out":
+                excluded.append(q)          # a path this bot deliberately keeps out of an archive: never written back
+            elif k == "unknown":
+                unknown.append(q)           # nobody decided about it: refuse rather than guess
+        if unknown:
+            raise BackupError("the archive holds paths the backup policy does not know: %s"
+                              % ", ".join(sorted(unknown)[:5]))
         p = os.path.join(d, nm)
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
@@ -589,7 +600,8 @@ def precheck(blob, name=None, allow_older=False):
         integ = integrity(files)
         if not integ.get("ok"):
             raise BackupError("integrity: %s" % "; ".join((integ.get("problems") or [])[:3]))
-        return {"files": files, "manifest": man, "verification": v, "integrity": integ, "name": nm}
+        return {"files": files, "manifest": man, "verification": v, "integrity": integ, "name": nm,
+                "excluded": excluded}
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -598,9 +610,13 @@ def _plan_restore(files, overwrite, reader):
     """Decide every file inside the transaction. reader(path) gives the body that is in the store right now, read on the
     same connection the writes will use, so nothing can change between the decision and the write."""
     counts = {"created": 0, "present_same": 0, "present_different": 0, "overwritten": 0,
-              "skipped_immutable": 0, "left_different": 0, "failed": 0, "unreadable": 0}
-    ops, left = [], []
+              "skipped_immutable": 0, "left_different": 0, "skipped_excluded": 0, "failed": 0, "unreadable": 0}
+    ops, left, excluded = [], [], []
     for p in sorted(files):
+        if policy(p) == "out":
+            counts["skipped_excluded"] += 1
+            excluded.append(p)
+            continue
         cur = reader(p)
         if cur is not None:
             if _canon_text(cur) == _canon_text(files[p]):
@@ -617,7 +633,7 @@ def _plan_restore(files, overwrite, reader):
         else:
             ops.append(("create", p, json.loads(files[p])))
             counts["created"] += 1
-    return ops, counts, left
+    return ops, counts, left, excluded
 
 
 def restore_verified(blob, name=None, overwrite=False, allow_older=False):
@@ -628,7 +644,20 @@ def restore_verified(blob, name=None, overwrite=False, allow_older=False):
       4. every file is applied in ONE transaction, and the plan is decided inside it;
       5. every written file is read back and compared with the archive.
     Anything that fails raises after an alert, and steps 2..4 either all landed or none did. Returns the counters, the
-    files deliberately left different, the verification, and the jobs that were stopped."""
+    files deliberately left different, the verification, and the jobs that were stopped.
+    One restore at a time: a second one started while the first is running is refused, never run beside it,
+    because two transactions would each undo half of the other.
+    """
+    if not _RESTORE_LOCK.acquire(blocking=False):
+        raise BackupError("another restore is already running: nothing was changed")
+    try:
+        return _restore_locked(blob, name, overwrite, allow_older)
+    finally:
+        _RESTORE_LOCK.release()
+
+
+def _restore_locked(blob, name=None, overwrite=False, allow_older=False):
+    """The body of a restore. Called with _RESTORE_LOCK held."""
     ap = getattr(store, "apply_atomic", None)
     if ap is None:
         raise BackupError("restore is not available on this backend: there is no atomic write path")
@@ -643,8 +672,8 @@ def restore_verified(blob, name=None, overwrite=False, allow_older=False):
     got = {}
 
     def plan(reader):
-        ops, counts, left = _plan_restore(files, overwrite, reader)
-        got["counts"], got["left"], got["ops"] = counts, left, ops
+        ops, counts, left, excluded = _plan_restore(files, overwrite, reader)
+        got["counts"], got["left"], got["ops"], got["excluded"] = counts, left, ops, excluded
         return ops
 
     try:
@@ -662,6 +691,7 @@ def restore_verified(blob, name=None, overwrite=False, allow_older=False):
         alert("restore_failed", "a restored file did not come back as the archive has it", {"paths": bad[:10]})
         raise BackupError("read-back mismatch after restore: %s" % ", ".join(bad[:5]))
     return {"ok": True, "counters": counts, "left_different_paths": got.get("left") or [],
+            "excluded_paths": got.get("excluded") or pre.get("excluded") or [],
             "written": len(got.get("ops") or []), "files": len(files), "verification": pre["verification"],
             "integrity": pre["integrity"], "stopped_jobs": stopped, "name": pre["name"]}
 
