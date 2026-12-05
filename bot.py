@@ -2756,6 +2756,38 @@ def backup_tick():
     st = store.get("backup_state.json", None)
     if isinstance(st, dict) and st.get("last") == _egy_day(): return
     backup_now()
+# ------------------------------------------------------------------ the daily anchor: the chain head, stamped outside
+_ANC_LAST = [0.0]
+
+
+def _anchor_notify(text, path=None):
+    """An anchor notice for the owner. The words come from anchor.py: a day, a seq, a short hash, a block height, and the
+    .ots proof file. Never a key, a token, a path inside the store, or any store content."""
+    try:
+        send(OWNER, text)
+    except Exception:
+        _elog()
+    if path:
+        try:
+            sendfile(OWNER, path, "")
+        except Exception:
+            _elog()
+
+
+def anchor_tick():
+    """Called from the main loop; at most one pass per 30 minutes. It stamps today's chain head if it is not stamped,
+    then pushes every pending proof forward and verifies it. A failure is a notice, never an exception into the loop and
+    never a reason for a backup to fail: the backup has already been sent and recorded by the time this runs."""
+    if os.environ.get("ANCHOR_OFF", "").strip() == "1":
+        return
+    if time.time() - _ANC_LAST[0] < 1800:
+        return
+    _ANC_LAST[0] = time.time()
+    try:
+        import anchor
+        return anchor.tick(notify=_anchor_notify)
+    except Exception:
+        _elog()
 # ------------------------------------------------------------------ daily report to the owner
 REPORT_DEFAULT = {"on": True, "hour": 9}   # Cairo hour after which yesterday's numbers are sent
 _RPT_LAST = [0.0]
@@ -4505,6 +4537,7 @@ def main():
         except Exception: _elog()
         watchdog.bg("backup", backup_tick)
         watchdog.bg("daily_report", report_tick)
+        watchdog.bg("anchor", anchor_tick)
         try:
             if store.ON and time.time() - _TRSW[0] > 86400: _TRSW[0] = time.time(); tr_sweep()
         except Exception: _elog()

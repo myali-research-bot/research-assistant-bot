@@ -11,3 +11,4 @@ numpy
 reportlab
 cryptography==50.0.2            # archive sealing (AES-256-GCM + HKDF): the fallback that must always be there
 pyrage==1.4.0                   # age (X25519): the preferred way to seal an archive, used when installed
+opentimestamps==0.4.5            # the daily chain-head anchor: stamps the head outside this device (0.4.5 is the release that runs on Python 3.10)
