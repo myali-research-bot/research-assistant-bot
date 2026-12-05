@@ -274,6 +274,72 @@ except Exception as ex:
     raised5 = "not trusted" in str(ex)
 chk("so re-encrypting it is refused, not silently upgraded", raised5)
 
+# ---- 11. a receipt that cannot be written takes the new archive with it, and never the source ----
+os.environ["BACKUP_KEY"] = KEY_A                 # a fresh archive, so the gate lets it through and the write really starts
+os.environ.pop("OLD_BACKUP_KEY", None)
+fresh11, _, _ = B.make(ARCH)
+os.environ["BACKUP_KEY"] = KEY_B
+os.environ["OLD_BACKUP_KEY"] = KEY_A
+chk("the archive for the receipt test is the trusted latest", B.verify_archive(fresh11)["status"] == "verified_latest",
+    B.verify_archive(fresh11))
+before11 = snap(fresh11)
+chain_file = os.path.join(REC, "chain.jsonl")
+chain_lines = len(R.load_chain(REC))
+count_before = len(ombs())
+os.chmod(chain_file, 0o400)                      # a real write failure: the append cannot open the chain
+try:
+    B.reencrypt(fresh11, new_secret=KEY_B, out_dir=ARCH); raised11 = "no error"
+except Exception as ex:
+    raised11 = str(ex)
+os.chmod(chain_file, 0o600)
+left = ombs()
+tmps = [f for f in os.listdir(ARCH) if f.startswith(".rekey-") or f.startswith(".tmp-")]
+chk("a receipt that cannot be written is a real failure, and it is reported",
+    "receipt for the new archive could not be written" in raised11, raised11)
+chk("the new archive is removed when its receipt cannot be written", len(left) == count_before, (len(left), count_before))
+chk("no temporary file is left after a receipt failure", tmps == [], tmps)
+chk("the source archive is byte-for-byte what it was after a receipt failure", snap(fresh11) == before11,
+    (snap(fresh11), before11))
+chk("and no receipt was added to the chain", len(R.load_chain(REC)) == chain_lines,
+    (len(R.load_chain(REC)), chain_lines))
+chk("and the receipt failure is alerted by name", "reencrypt_receipt_failed" in alerts(), alerts()[-200:])
+
+# the same, with no signing key at all: nothing is written, so nothing is left behind either
+os.environ.pop("SIGN_KEY_PATH", None)
+os.environ.pop("SIGN_KEY", None)
+count_before = len(ombs())
+before11b = snap(fresh11)
+try:
+    B.reencrypt(fresh11, new_secret=KEY_B, out_dir=ARCH); raised12 = "no error"
+except Exception as ex:
+    raised12 = str(ex)
+os.environ["SIGN_KEY_PATH"] = SIGN
+chk("with no signing key the new archive is removed too",
+    "receipt for the new archive could not be written" in raised12 and len(ombs()) == count_before,
+    (raised12, len(ombs()), count_before))
+chk("and the source is untouched after that failure", snap(fresh11) == before11b)
+chk("and no temporary file is left behind", [f for f in os.listdir(ARCH) if f.startswith(".rekey-")] == [])
+
+# a file that was already at the output name is never deleted by this cleanup
+real_token = B.secrets.token_hex
+B.secrets.token_hex = lambda n=32: "c0ffee" if n == 3 else real_token(n)
+same_name = os.path.join(ARCH, os.path.basename(fresh11).replace(".omb", "") + "-rekey-c0ffee.omb")
+with open(same_name, "wb") as f:
+    f.write(b"a file that was already here before the operation\n")
+before_same = snap(same_name)
+os.chmod(chain_file, 0o400)
+try:
+    B.reencrypt(fresh11, new_secret=KEY_B, out_dir=ARCH); raised13 = "no error"
+except Exception as ex:
+    raised13 = str(ex)
+os.chmod(chain_file, 0o600)
+B.secrets.token_hex = real_token
+after_same = snap(same_name)
+chk("the operation failed on the receipt again", "receipt for the new archive could not be written" in raised13, raised13)
+chk("a file that already had the output name is NOT deleted", os.path.exists(same_name), after_same)
+chk("and the source archive is still untouched", snap(fresh11) == before11)
+print("NOTE pre-existing output name: sha before %s, after %s" % (before_same[0], after_same[0]))
+
 print("TOTAL %d/%d" % (N[0] - len(FAILS), N[0]))
 if FAILS:
     print("FAILED: " + "; ".join(FAILS))

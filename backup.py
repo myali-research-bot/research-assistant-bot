@@ -339,6 +339,22 @@ def reencrypt(path, new_secret=None, out_dir=None, allow_untrusted=None):
         _record_receipt(p, name, extra={"source_archive": os.path.basename(src), "source_sha256": src_sha,
                                         "source_size": src_size, "source_seq": v.get("seq"),
                                         "source_key_id": v.get("key_id"), "source_verified": trusted})
+        # The receipt is what makes an archive a backup at all. If it could not be written, the file this operation just
+        # put in place is removed again: an archive nobody vouched for must not stay on disk looking like one that was.
+        # "Could not be written" is decided by what is on the chain, not by whether an exception was raised, so a receipt
+        # that landed is kept even if publishing its head failed afterwards.
+        try:
+            import backup_receipts as _R
+            chain = _R.load_chain(_R.receipts_dir(os.path.dirname(os.path.abspath(p))))
+        except Exception:
+            chain = []
+        with open(p, "rb") as f:
+            written_sha = hashlib.sha256(f.read()).hexdigest()
+        if not any(r.get("archive") == name and r.get("sha256") == written_sha for r in chain):
+            alert("reencrypt_receipt_failed",
+                  "the receipt for the new archive could not be written, so the new archive was removed",
+                  {"archive": name, "path": p})
+            raise BackupError("the receipt for the new archive could not be written: " + name)
         return p
     except Exception as ex:
         for q in (tmp, p):

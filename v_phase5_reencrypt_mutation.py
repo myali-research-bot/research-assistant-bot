@@ -36,6 +36,11 @@ MUTATIONS = [
     ("the inherited doubt on an untrusted source", "backup_receipts.py",
      '    if rec.get("source_verified") is False:', "    if False:",
      ["but the result is NOT the trusted latest"]),
+    ("the receipt check after the write", "backup.py",
+     '        if not any(r.get("archive") == name and r.get("sha256") == written_sha for r in chain):',
+     '        if False:',
+     ["the new archive is removed when its receipt cannot be written",
+      "with no signing key the new archive is removed too"]),
 ]
 
 def run_suite(code_dir):
