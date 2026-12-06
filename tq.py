@@ -160,6 +160,36 @@ def _strip_repeat(txt, ctx):
     return txt[toks[cut].start():] if cut > 0 else txt
 
 
+UNCLEAR = "[غير واضح]"
+NO_SPEECH = 0.6          # the model's own probability that a segment is silence
+LOW_LOGPROB = -0.8       # below this the words are a guess: keep them, mark the segment
+BAD_COMPRESSION = 2.4    # a decoding loop
+
+
+def stt_text(res, dur=0.0):
+    """(text, flags, score) from a real speech-to-text answer. Segments the model itself calls silence or a decoding
+    loop are dropped (never kept as words), and segments it is unsure about are kept and marked, never rewritten or
+    guessed. The words themselves are never changed: no model touches this text."""
+    segs = res.get("segments") or []
+    keep, dropped, unsure = [], 0, 0
+    for s in segs:
+        if not isinstance(s, dict): continue
+        t = (s.get("text") or "").strip()
+        if not t: continue
+        ns, cr, lp = s.get("no_speech_prob"), s.get("compression_ratio"), s.get("avg_logprob")
+        if (isinstance(ns, (int, float)) and ns >= NO_SPEECH) or (isinstance(cr, (int, float)) and cr >= BAD_COMPRESSION):
+            dropped += 1; continue
+        if isinstance(lp, (int, float)) and lp <= LOW_LOGPROB:
+            unsure += 1
+            if UNCLEAR not in t: t = (t + " " + UNCLEAR).strip()
+        keep.append(t)
+    txt = " ".join(keep).strip()
+    fl = {}
+    if dropped: fl["silent"] = dropped
+    if unsure: fl["unsure"] = unsure
+    return txt, fl, min(unsure, 9)
+
+
 def transcribe_part(llm, part, ctx="", models=None, timeout=150):
     """Strongest model first. A weaker model is tried only when the result has quality flags, and the cleanest result wins.
     Returns (text, flags, score, model) or (None, {}, 99, None) when every model failed."""
@@ -168,6 +198,17 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
     if raw is None: raw = open(part["file"], "rb").read()
     dur = part["end"] - part["start"]
     prompt = PROMPT + (CTX.format(ctx=ctx[-400:]) if ctx else "")
+    # A dedicated speech model first: it writes what it hears and never fills a gap with a guess.
+    if hasattr(llm, "stt_transcribe") and getattr(llm, "stt_ready", lambda: False)():
+        try: res = llm.stt_transcribe((part["mime"], raw), timeout=timeout)
+        except Exception: res = None
+        if res and (res.get("text") or "").strip():
+            txt, fl, sc = stt_text(res, dur)
+            if txt:
+                fl2, sc2 = check(txt, dur)
+                for k, v in fl2.items(): fl.setdefault(k, v)
+                if fl.get("unsure") or fl.get("silent"): sc2 = max(sc2, fl.get("unsure") or 0, 1)
+                return cleanup(txt), fl, sc2, "stt:" + str(res.get("model") or "")
     best = (None, {}, 99, None)
     tried = 0
     for mi, m in enumerate(models):

@@ -1506,15 +1506,22 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         if len(parts) > 1:
             send(cid, f"🎙 التسجيل حوالي {max(1, round(tot / 60))} دقيقة، هفرّغه على {len(parts)} أجزاء وهبعتلك كل جزء أول ما يخلص. التفريغ الكامل ممكن ياخد حوالي {len(parts) * 2 + 1} دقيقة، وجارٍ استخراج النص الآن.")
     done, failed, ctx = 0, [], ""
+    _eng_warned = False
     for i, part in enumerate(parts, 1):
         a = active.get(cid)
         if a is not None: a["last"] = f"تفريغ الجزء {i} من {len(parts)}"
         try: txt, fl, sc, _model = tq.transcribe_part(llm, part, ctx)
-        except Exception: _elog(); txt, sc = None, 99
+        except Exception: _elog(); txt, sc, fl, _model = None, 99, {}, None
         if not txt:
             failed.append(i); continue
         head = f"📝 الجزء {i} من {len(parts)}\n\n" if len(parts) > 1 else ""
-        if sc > 0 and "translit" in fl: note = "\n\n⚠️ الجزء ده فيه كلمات إنجليزي ممكن تكون مكتوبة بحروف عربي أو مش مضبوطة، راجعها مع التسجيل الأصلي."
+        _stt = str(_model or "").startswith("stt:")
+        if not _stt and not _eng_warned:
+            # honest, once: the dedicated speech model was not available, so a generative model produced this part
+            _eng_warned = True
+            send(cid, "ℹ️ محرك تحويل الكلام مش متاح دلوقتي، فالجزء ده اتعمل بمحرك بديل. راجع النص مع التسجيل الأصلي.")
+        if fl.get("unsure") or fl.get("silent"): note = "\n\n⚠️ فيه مقاطع في الجزء ده مش مسموعة بوضوح، علّمت عليها [غير واضح] ومش خمّنتها. راجعها مع التسجيل الأصلي."
+        elif sc > 0 and "translit" in fl: note = "\n\n⚠️ الجزء ده فيه كلمات إنجليزي ممكن تكون مكتوبة بحروف عربي أو مش مضبوطة، راجعها مع التسجيل الأصلي."
         elif sc > 0: note = "\n\n⚠️ فيه مقاطع في الجزء ده صوتها مش واضح أو التفريغ فيها مش مضمون، راجعها مع التسجيل الأصلي."
         elif fl.get("relatinized"): note = "\n\nℹ️ الكلمات الإنجليزي في الجزء ده اتكتبت بحروف لاتينية تلقائيًا من سياق الكلام، راجع المصطلحات المهمة مع التسجيل الأصلي."
         else: note = ""

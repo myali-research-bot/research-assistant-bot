@@ -325,3 +325,62 @@ def audio_fallback(media, timeout=150, fc=False):
                 PFAIL[("audio-" + p["name"], model)] = time.time() + 60; continue
             PFAIL[("audio-" + p["name"], model)] = time.time() + (120 if r.status_code == 429 else 600 if r.status_code < 500 else 30)
     return None
+
+
+# ---------------------------------------------------------------- real speech-to-text, used FIRST for audio
+# A dedicated speech model writes what it hears and reports how sure it is per segment. A generative model asked to
+# "transcribe" fills gaps with plausible words, which is what produced invented sentences. This is the primary path;
+# the Gemini route above stays only as a last resort when no speech model is configured or every one of them fails.
+STT_PROVIDERS = [
+    {"name": "groq", "env": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/audio/transcriptions",
+     "models": ["whisper-large-v3", "whisper-large-v3-turbo"]},
+]
+STT_EXT = {"audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/wav": "wav",
+           "audio/x-wav": "wav", "audio/ogg": "ogg", "audio/webm": "webm", "audio/flac": "flac"}
+
+
+def stt_ready():
+    """True when a dedicated speech-to-text provider is configured. No generative model is used on this path."""
+    try: return any(os.environ.get(p["env"], "").strip() for p in STT_PROVIDERS)
+    except Exception: return False
+
+
+def stt_transcribe(media, timeout=180, language=None):
+    """Verbatim transcription on a speech model, with the segments it reports (start/end/avg_logprob/no_speech_prob/
+    compression_ratio). Returns {"text","segments","provider","model"} or None. Never raises.
+    language=None lets the model detect the language, so an English or mixed recording is not forced into Arabic."""
+    try:
+        mime, raw = media[0], media[1]
+        ext = STT_EXT.get(str(mime).split(";")[0], "mp3")
+        for p in STT_PROVIDERS:
+            key = os.environ.get(p["env"], "").strip()
+            if not key: continue
+            for model in p["models"]:
+                if PFAIL.get(("stt-" + p["name"], model), 0) > time.time(): continue
+                data = {"model": model, "response_format": "verbose_json", "temperature": "0"}
+                if language: data["language"] = language
+                _t = time.time()
+                try:
+                    r = requests.post(p["url"], headers={"Authorization": f"Bearer {key}"}, data=data,
+                                      files={"file": (f"audio.{ext}", raw, mime)}, timeout=(10, timeout))
+                except requests.exceptions.RequestException:
+                    router.rec(p["name"], model, "files:stt", time.time() - _t, False, err="network", kind="files", audio=1)
+                    PFAIL[("stt-" + p["name"], model)] = time.time() + 90; continue
+                router.rec(p["name"], model, "files:stt", time.time() - _t, r.status_code == 200,
+                           err=None if r.status_code == 200 else r.status_code, kind="files", audio=1,
+                           extra=_quota_headers(p["name"], r))
+                if r.status_code != 200:
+                    PFAIL[("stt-" + p["name"], model)] = time.time() + (120 if r.status_code == 429 else 30 if r.status_code >= 500 else 900)
+                    continue
+                try: j = r.json()
+                except Exception: j = None
+                if not isinstance(j, dict): PFAIL[("stt-" + p["name"], model)] = time.time() + 60; continue
+                txt = (j.get("text") or "").strip()
+                if not txt: continue          # a silent clip: no words is the honest answer, never a retry on a guessing model
+                last_provider[0] = f"{p['name']}:{model}"
+                try: router.count("audio", "served")
+                except Exception: pass
+                return {"text": txt, "segments": j.get("segments") or [], "provider": p["name"], "model": model}
+    except Exception:
+        return None
+    return None
