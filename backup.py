@@ -5,7 +5,8 @@ import os, io, json, time, zlib, hmac, hashlib, secrets, traceback
 import store
 
 MAGIC = b"OMB1"
-PREFIXES = ("ledger/", "accounts/", "accounts_revoked/", "names/", "pay/", "roles/", "hist/", "config/", "codes_used/", "refs/")
+PREFIXES = ("ledger/", "accounts/", "accounts_revoked/", "names/", "pay/", "roles/", "hist/", "config/", "codes_used/", "refs/",
+            "crm/", "shots/", "started/")   # customer records, receipt fingerprints and paid-start claims belong in the daily backup
 SINGLES = ("users.json", "reports.json", "ratings.json", "stats.json", "jobs.json")
 IMMUTABLE = ("ledger/", "names/", "codes_used/")          # created once, never rewritten (same rule as the live code)
 

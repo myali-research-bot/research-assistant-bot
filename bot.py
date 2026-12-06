@@ -2,6 +2,7 @@ import hmac, sys, re, os, time, json, random, threading, traceback, requests, te
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, router, pipeline, store, tq, backup, watchdog, unitpl
 import commerce_ui as CU
+import crm as CRM
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 if not os.environ.get("OWNER_ID", "").strip(): print("[warn] OWNER_ID not set: falling back to the built-in default owner id", flush=True)
 BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
@@ -63,7 +64,7 @@ KB_ROWS = [["📋 القائمة", "💰 الرصيد"], ["💲 الأسعار",
 KB_SET = {}          # cid -> True once the persistent keyboard was attached to that chat
 KB_NOTE = "الأزرار اللي تحت دي في إيدك في أي وقت: القائمة، الرصيد، الأسعار، ملفاتي، تسجيل خروج، تغيير الحساب، وتعريف البوت."
 KB_LOST = set()      # chats where the contact keyboard replaced it, so the next screen brings it back
-OWNER_KB = [["✉️ رسالة", "📊 التحليل", "🎁 تزويد نقاط"]]   # owner chat only: not in KB_ROWS, so no other chat ever sees or taps it
+OWNER_KB = [["✉️ رسالة", "📊 التحليل", "🎁 تزويد نقاط"], ["👥 العملاء"]]   # owner chat only: not in KB_ROWS, so no other chat ever sees or taps it
 _KB_V = 2            # keyboard version: 2 = the owner row exists, so his keyboard is re-sent once
 
 
@@ -124,10 +125,11 @@ def kb_press(cid, text):
     if t in [x for row in OWNER_KB for x in row]:      # owner-only buttons: nobody else sees them, and a typed copy does nothing
         if cid != OWNER: return False
         try:
-            if t == OWNER_KB[0][0]: owner_msg_menu(cid)
-            elif t == OWNER_KB[0][1]: owner_analytics(cid)
-            elif t == OWNER_KB[0][2]:
+            if t == "✉️ رسالة": owner_msg_menu(cid)
+            elif t == "📊 التحليل": owner_analytics(cid)
+            elif t == "🎁 تزويد نقاط":
                 import commerce_ui as _cu; _cu.owner_give(cid)
+            elif t == "👥 العملاء": CRM.panel(cid)
         except Exception:
             _elog()
         return True
@@ -609,6 +611,7 @@ HEAVY_ACT = [0]
 
 
 _SEEN_USERS = set()
+_NEWC = set()      # chats that were brand new on this run, so the customer record knows not to treat them as existing
 def register_user(msg):
     """Remember every user; tell the owner once when someone new starts the bot. Never raises. Users already handled this run cost no store reads."""
     try:
@@ -636,7 +639,7 @@ def register_user(msg):
                 store.put("users.json", users)
             _SEEN_USERS.add(cid); return
         users[str(cid)] = {"name": nm, "username": fr.get("username") or "", "ts": time.time()}
-        store.put("users.json", users); _SEEN_USERS.add(cid)
+        store.put("users.json", users); _SEEN_USERS.add(cid); _NEWC.add(cid)
         _stats_touch(cid, new_user=True)
         if cid != OWNER:
             un = (" @" + users[str(cid)]["username"]) if users[str(cid)]["username"] else ""
@@ -1073,6 +1076,8 @@ def start_or_queue(cid, fn_name, spec, label):
     if CU.gate(cid, fn_name, spec, label): return True   # owner-test mode: price screen / payment first
     if usage_check(cid, _req_sig(fn_name, spec, label)): return True   # the cap is reached and the user has been told
     _stats_touch(cid, feature=fn_name)
+    try: CRM.requested(cid, fn_name, label)          # the customer file counts what was really requested
+    except Exception: _elog()
     with QLOCK:
         heavy_free = fn_name not in HEAVY_FNS or (HEAVY_ACT[0] < HEAVY_MAX and _next_heavy_head() is None)
         if cid not in active and heavy_free:
@@ -1243,7 +1248,10 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
             if cache is not None: cache.close()
         except Exception: _elog()
         if jid: store.delete(f"jobs/{jid}.json")
-        CU.finish(cid, job.get("_paid"), CU.OUTCOME.pop(cid, False))
+        _okj = CU.OUTCOME.pop(cid, False)
+        CU.finish(cid, job.get("_paid"), _okj)
+        try: CRM.job_end(cid, _okj)
+        except Exception: _elog()
         _pump_queue(cid)
 
 _GENERIC_NAMES = {"file", "document", "doc", "photo", "image", "img", "scan", "untitled", "new document", "formatted", "rewritten", "translation", "research"}
@@ -1890,6 +1898,9 @@ def hist_commit(cid, kind, title="", text=""):
             items = _hist_trim(items)
             ok = bool(store.put(f"hist/{cid}.json", {"items": items}))
             if not ok: print("hist_commit: store.put failed", kind, flush=True)
+            if ok:
+                try: CRM.done(cid, kind, title)      # closes the open request in the customer file
+                except Exception: _elog()
             return ok
     except Exception: _elog(); return False
 def _hist_items(cid):
@@ -2385,6 +2396,10 @@ def _on_callback_run(cid, data, cq):
         if v != "skip" or not aw.startswith("cf:"): return menu(cid) if not st else step(cid)
         st["job"][aw[3:]] = "-"; st["await"] = None; return step(cid)
     if k == "st": return stats_screen(cid, "" if v == "home" else v)
+    if k == "crm":
+        if v.startswith("me:"): return CRM.on_user_cb(cid, v[3:])
+        if v.startswith("mk:"): return CRM.on_user_cb(cid, v)
+        return CRM.on_cb(cid, v)
     if k == "cmo": return CU.on_owner_cb(cid, v)
     if k == "rp":
         if cid != OWNER: return menu(cid)
@@ -3619,6 +3634,13 @@ def handle(msg):
         except Exception: _elog()
     _seen_mid(cid, msg.get("message_id"))
     register_user(msg)
+    try:   # customer registration input (name, contact share) and the owner's CRM typing come before any other flow
+        if CRM.on_text(cid, msg, uid): return
+    except Exception: _elog()
+    try:
+        if CRM.maybe_onboard(cid, msg): return
+        CRM.touch(cid)
+    except Exception: _elog()
     _t_kb = (msg.get("text") or "").strip()
     if _t_kb and kb_press(cid, _t_kb): return   # a tap on the persistent keyboard is a command, even inside a flow
     try: CU.ensure_account(cid)          # first contact: the student account exists from message one
@@ -3643,6 +3665,11 @@ def handle(msg):
             lines.append(f"{name}: {'✅' if c == 200 else '❌'} {c}")
         up = int((time.time() - START) / 60)
         return send(cid, "فحص الصحة:\n" + "\n".join(lines) + f"\nمدة تشغيل النسخة الحالية: {up} دقيقة")
+    if text.split(" ")[0].split("@")[0].lower() == "/crm":
+        if uid != OWNER: return menu(cid)   # owner-only: customer data never reaches anyone else
+        return CRM.panel(cid)
+    if text.split(" ")[0].split("@")[0].lower() in ("/بياناتي", "/mydata"):
+        return CRM.mydata(cid)
     if text.startswith("/followups"):
         if uid != OWNER: return menu(cid)   # owner-only
         return followups_cmd(cid)
@@ -4314,6 +4341,7 @@ def _reap_stuck():
             try: _pump_queue(cid)
             except Exception: _elog()
 CU.init(sys.modules[__name__])
+CRM.init(sys.modules[__name__])
 def main():
     base = os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("PUBLIC_URL")
     port = int(os.environ.get("PORT", 7860))
