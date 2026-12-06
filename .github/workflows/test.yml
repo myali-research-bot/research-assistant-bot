@@ -11,7 +11,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - name: Install system packages
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libreoffice-writer poppler-utils fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri >/dev/null
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libreoffice-writer poppler-utils tesseract-ocr tesseract-ocr-ara fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri >/dev/null
       - run: pip install -r requirements.txt
       - name: Run pipeline
         env:

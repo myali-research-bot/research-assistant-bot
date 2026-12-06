@@ -17,7 +17,7 @@ jobs:
         run: |
           sudo apt-get update -o Acquire::Retries=5
           for i in 1 2 3 4; do
-            sudo timeout 420 apt-get install -y --no-install-recommends -o Acquire::http::Timeout=25 -o Acquire::Retries=5 libreoffice-writer poppler-utils ffmpeg fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri && break
+            sudo timeout 420 apt-get install -y --no-install-recommends -o Acquire::http::Timeout=25 -o Acquire::Retries=5 libreoffice-writer poppler-utils tesseract-ocr tesseract-ocr-ara ffmpeg fonts-liberation2 fonts-noto-core fonts-kacst fonts-hosny-amiri && break
             echo "apt attempt $i did not finish, retrying"; sudo dpkg --configure -a || true; sleep 3
           done
           ffmpeg -version | head -1; soffice --version | head -1

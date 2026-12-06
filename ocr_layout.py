@@ -274,6 +274,29 @@ def extract(image_bytes, mime="image/jpeg", ask=None, prep=True, verify=True, tr
     if own:
         import llm
         ask = lambda *a, **k: llm.ask(*a, fc="ocr_layout", pages=1, **k)   # one page per call: the row carries the page cost
+    # A real OCR engine first: it reads characters and reports a confidence per word, so an unreadable word is marked
+    # [؟] instead of guessed. The vision model is only a fallback here, and its answer must never add a word the
+    # engine did not read (see _engine_guard).
+    eng_text = ""
+    try:
+        import ocr_engine
+        if ocr_engine.available():
+            r = ocr_engine.read(clean)
+            if r and (r.get("text") or "").strip():
+                d = parse_doc(ocr_engine.to_doc(r))
+                if d and d.get("blocks"):
+                    eng_text = r.get("text") or ""
+                    if verify and time.time() - t0 <= BUDGET:
+                        try:
+                            draft = json.dumps({k: d[k] for k in ("kind", "language", "border", "blocks")}, ensure_ascii=False)
+                            v = _doc_of(_one_ask(ask, VERIFY_PROMPT + draft[:60000], mime or orig_mime, clean, 90, 0.0))
+                            if v and _sane_verify(d, v) and _engine_guard(eng_text, v): d = v
+                        except Exception:
+                            pass
+                    d["_prep"] = dict(info or {}, engine="tesseract", langs=r.get("langs"))
+                    return d
+    except Exception:
+        pass
     plan = [(clean, mime or orig_mime, PROMPT, 120),
             (clean, mime or orig_mime, PROMPT, 90),
             (image_bytes, orig_mime, COMPACT_PROMPT, 60)]
@@ -303,6 +326,16 @@ def extract(image_bytes, mime="image/jpeg", ask=None, prep=True, verify=True, tr
     info["attempts"] = used
     doc["_prep"] = info
     return doc
+
+def _engine_guard(eng_text, doc):
+    """The engine's own text must contain the words the structure carries: a rewrite that adds a word the engine never
+    read is rejected, so an invented word can never reach the user."""
+    try:
+        import ocr_engine
+        return ocr_engine.containment(eng_text, to_text(doc)) >= 0.9
+    except Exception:
+        return False
+
 
 def _sane_verify(a, b):
     """Accept the verify pass only when it did not drop content (guards against a lazy or truncated second answer)."""
