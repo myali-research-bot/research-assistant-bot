@@ -1,7 +1,7 @@
 """Commercial layer UI (owner-test mode): first screen, price before creation, manual payment with owner approve/reject,
 merchant accounts, hold/settle/release around jobs, owner commands and alerts. Logic lives in commerce.py (ledger, accounts).
 Only chats for which active_for(cid) is true are touched; everyone else keeps the free flow unchanged."""
-import time, json, re, math, traceback, secrets, os
+import time, json, re, math, traceback, secrets, os, hashlib
 import commerce as C
 import store
 
@@ -336,6 +336,53 @@ def _code(P):
 
 def _what(rec):
     return {"job": f"طلب: {rec.get('label', '')}", "merch": f"حساب تاجر جديد، باقة {rec.get('pack')} باسم {rec.get('name', '')}", "recharge": f"شحن رصيد حساب {rec.get('acct')} باقة {rec.get('pack')}"}.get(rec.get("kind"), "")
+
+
+def _shot_guard(msg, P, cid):
+    """The same transfer image must never be used twice. The fingerprint is the image bytes, so re-sending the same
+    screenshot (a new file id) is still the same receipt. Returns ("ok"|"dup"|"unknown", info)."""
+    try:
+        fid = None
+        if msg.get("photo"): fid = (msg.get("photo") or [{}])[-1].get("file_id")
+        elif (msg.get("document") or {}).get("file_id"): fid = msg["document"]["file_id"]
+        if not fid or not hasattr(B, "download"): return "unknown", {}
+        raw = B.download(fid) or b""
+        if not raw: return "unknown", {}
+        h = hashlib.sha256(raw).hexdigest()
+        r = store.create(f"shots/{h}.json", {"h": h, "P": P, "cid": cid, "ts": time.time()})
+        if r == "exists":
+            return "dup", (store.get(f"shots/{h}.json", {}) or {})
+        if r is not True: return "unknown", {}
+        return "ok", {"hash": h, "bytes": raw}
+    except Exception:
+        traceback.print_exc(); return "unknown", {}
+
+
+def _receipt_amount(raw):
+    """The amount printed on the transfer receipt, read by the OCR engine when it is installed. None when it cannot be
+    read: the owner still decides, but never sees a number that was guessed."""
+    try:
+        if not raw: return None
+        import ocr_engine
+        if not ocr_engine.available(): return None
+        r = ocr_engine.read(raw)
+        if not r: return None
+        nums = [float(x.replace(",", "")) for x in re.findall(r"\d[\d,]*(?:\.\d+)?", r.get("text") or "")]
+        nums = [n for n in nums if 1 <= n <= 1000000]
+        # a year on the receipt is not the amount: drop 4-digit years and pick the largest remaining number
+        nums = [n for n in nums if not (1900 <= n <= 2100)]
+        return int(max(nums)) if nums else None
+    except Exception:
+        return None
+
+
+def _claim_started(P, cid):
+    """A paid job may be started once, even across a restart: the claim file is created once and never overwritten."""
+    try:
+        r = store.create(f"started/{P}.json", {"P": P, "cid": cid, "ts": time.time()})
+        return r is True
+    except Exception:
+        traceback.print_exc(); return False
 RECENT_SHOT = {}      # cid -> (payment id, when the screenshot was accepted): a second image is answered, not re-processed
 
 
@@ -348,7 +395,16 @@ def on_shot(msg, cid, P):
         B.state.pop(cid, None); return say(cid, "الطلب ده خلص أو اتلغى. ابدأ من القائمة.")
     if not (msg.get("photo") or (msg.get("document") or {}).get("mime_type", "").startswith("image/")):
         return say(cid, "لسه مستني صورة التحويل (سكرين شوت) من فضلك. لو حوّلت خلاص، ابعت الصورة هنا على طول.")
+    # the same transfer image must never carry two payments
+    g, info = _shot_guard(msg, P, cid)
+    if g == "dup":
+        B.state.pop(cid, None)
+        alert(f"إيصال مكرر: نفس الصورة استُخدمت قبل كده في {info.get('P')} من شات {info.get('cid')}.")
+        return say(cid, "الصورة دي اتبعتت قبل كده لطلب تاني، فمش هينفع أستخدمها هنا. ابعت صورة التحويل بتاعت الطلب ده.")
     rec["status"] = "review"; rec["shot_msg"] = msg.get("message_id")
+    if info.get("hash"): rec["shot_hash"] = info["hash"]
+    _amt = _receipt_amount(info.get("bytes"))
+    if _amt: rec["shot_amount"] = _amt
     if not store.put(f"pay/{P}.json", rec):
         alert("فشل حفظ حالة دفع، لسه مراجعتها مش مسجلة.")
         return say(cid, "مقدرتش أسجّل الصورة دلوقتي، ابعتها تاني بعد شوية.")
@@ -361,7 +417,13 @@ def on_shot(msg, cid, P):
     except Exception: traceback.print_exc()
     what = _what(rec)
     head = "💳 صورة التحويل وصلت" if sent else "💳 صورة التحويل وصلت (مقدرتش أحوّلها هنا، شوفها في شات العميل)"
-    B.ask(B.OWNER, f"{head} {_code(P)}\n{what}\nالمبلغ: {rec['egp']} جنيه\nمن شات: {cid}", [[("✅ موافقة", f"cmo:ok:{P}"), ("❌ رفض", f"cmo:no:{P}")]], push=False, nav=False)
+    _amt_line = ""
+    if rec.get("shot_amount"):
+        _amt_line = f"\nالمبلغ في الإيصال: {rec['shot_amount']} جنيه"
+        try:
+            if int(rec["shot_amount"]) != int(rec["egp"]): _amt_line += " ⚠️ مش مطابق للمطلوب"
+        except Exception: pass
+    B.ask(B.OWNER, f"{head} {_code(P)}\nرقم العملية: {P}\n{what}\nالمبلغ المطلوب: {rec['egp']} جنيه{_amt_line}\nمن شات: {cid}", [[("✅ موافقة", f"cmo:ok:{P}"), ("❌ رفض", f"cmo:no:{P}")]], push=False, nav=False)
     say(cid, _pol(cid, "payment_wait", "وصلت الصورة ✅ بنراجعها وهنبلغك فورًا.", must=r"(راجع|هنبلغ|هبلغ|هرد|هنرد)"))
 
 
@@ -390,7 +452,6 @@ def _pay_card_text(P, rec, result):
     return f"💳 طلب دفع {_code(P)}\n{_what(rec)}\nالمبلغ: {rec.get('egp')} جنيه\nمن شات: {rec.get('cid')}\n\n{result}\n{B._cairo(time.time())}"
 
 
-_PAID_STARTED = set()
 def owner_decide(cq_cid, act, P):
     """One decision per payment at a time: a double tap or two simultaneous taps are handled one after the other, and the second sees the first one's result.
     After the decision the card loses its buttons and shows the result and the time."""
@@ -417,12 +478,12 @@ def _owner_decide(cq_cid, act, P):
     try:
         kind = rec["kind"]
         if kind == "job":
+            if not _claim_started(P, cid):
+                return say(B.OWNER, "الشغل ده بدأ قبل كده، مابدأتوش تاني.")
             C.append(wallet(cid), "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
             rec["status"] = "approved"
             if store.put(f"pay/{P}.json", rec) is not True: alert(f"الدفع {_code(P)} اتسجل في الرصيد بس حالته ماتحفظتش. ماتوافقش عليه تاني.")
             say(cid, "✅ التحويل اتأكد. بدأت شغلك.")
-            if P in _PAID_STARTED: return say(B.OWNER, "الشغل ده بدأ قبل كده، مابدأتوش تاني.")
-            _PAID_STARTED.add(P)
             _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", wallet(cid), rec["egp"], f"j{P}"]); promo_paid(cid)
         elif kind == "merch":
             try: no, pin = C.create_account(rec.get("name") or "", tg_id=cid, phone=rec.get("phone"), pin_rec=rec.get("pin"))

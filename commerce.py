@@ -169,7 +169,18 @@ def hold(acct, job_key, points, now=None):
                 return e   # replay after restart: same open hold
         if points <= 0: raise Refused("price")
         if balance(acct, now) < points: raise Refused("insufficient")
-        return append(acct, "hold", points, key="hold-" + job_key, now=now, job=job_key)
+        e = append(acct, "hold", points, key="hold-" + job_key, now=now, job=job_key)
+        # Two writers at once can both pass the balance check above (a restart, or a second copy), and the replay only
+        # consumes what a bucket actually holds. So the hold is written first and then measured: if it did not consume
+        # its full amount the account could not cover it, and it is given back at once and refused instead of the job
+        # running on a silently trimmed hold.
+        after = compute(entries(acct), now)["available"]
+        before = compute([x for x in entries(acct) if x["id"] != e["id"]], now)["available"]
+        if after > before - points:
+            try: release(acct, job_key, now=now, why="overdraw guard")
+            except Exception: pass
+            raise Refused("insufficient")
+        return e
 def settle(acct, job_key, now=None):
     h = "e-" + _safe("hold-" + job_key)
     with LOCK:
