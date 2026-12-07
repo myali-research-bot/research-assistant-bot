@@ -384,6 +384,25 @@ MUT = [
  ("R12 a sentence with no number is refused", "academic/compose.py",
   '        return bool(design) and design in [d.get("key") for d in litreview.designs_in(abstract)]',
   "        return False", "t_prod_round5"),
+ # --- thirteenth review
+ ("R13 a group word labels every number in its window", "academic/litreview.py",
+  "    return not any(lo < n < hi for n in numbers if n != idx)",
+  "    return True", "t_prod_round5"),
+ ("R13 the bracket close does not end the group scope", "academic/litreview.py",
+  "    if ')' in seg or ';' in seg:",
+  "    if False:", "t_prod_round5"),
+ ("R13 a year is a sample", "academic/litreview.py",
+  "    return not (word and _is_participant(word))",
+  "    return False", "t_prod_round5"),
+ ("R13 a comma inside a number lists groups", "academic/litreview.py",
+  '    return "," in re.sub(r"[0-9][0-9.,]*", "N", inner) or any(w in GROUP_WORDS for w in words)',
+  '    return "," in inner or any(w in GROUP_WORDS for w in words)', "t_prod_round5"),
+ ("R13 a labelled count beats a counted sample", "academic/litreview.py",
+  "    if counts and not own_label:",
+  "    if False:", "t_prod_round5"),
+ ("R13 a trial registration is a trial", "academic/litreview.py",
+  '      "rct", ',
+  '      "rct", "trial", ', "t_prod_round5"),
 ]
 only = sys.argv[1:] or None
 bad = 0

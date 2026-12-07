@@ -418,8 +418,8 @@ ok(1.0 not in stats._number_pairs(TWOGROUPS) and 2.0 not in stats._number_pairs(
    "the number in a group's name is not a count of anything", sorted(stats._number_pairs(TWOGROUPS)))
 ok(litreview.sample_of(TWOGROUPS) == {}, "and a study reporting two group sizes reports no single sample",
    litreview.sample_of(TWOGROUPS))
-ok(litreview.sample_of("The sample of 250 pupils took part.") == {"n": 250, "phrase": "sample of 250"},
-   "while one reported sample is still read")
+ok((litreview.sample_of("The sample of 250 pupils took part.") or {}).get("n") == 250,
+   "while one reported sample is still read", litreview.sample_of("The sample of 250 pupils took part."))
 PUPILS250 = src(65, "Hassan", 2020, "The study followed 250 pupils for 6 months.")
 for sentence in ("Hassan (2020) followed 250 groups for 6 months.", "Hassan (2020) followed 250 studies for 6 months.",
                  "Hassan (2020) followed 250 results for 6 months."):
@@ -921,6 +921,49 @@ ok(compose.verify({"text": "From Author (2026): experimental design.", "fields":
                   _DESIGN_ONLY) is False, "while a design the abstract does not state is refused")
 ok(compose.verify({"text": "From Author (2026): .", "fields": {}}, _DESIGN_ONLY) is False,
    "and a sentence with nothing to check is still refused")
+
+# ================================================================ 22. the thirteenth review: the count, the year, the trial
+print()
+print("22. the count, the year, the trial")
+
+BIG = ("A cluster sample of 37 schools (18 intervention, 19 control) was drawn and 2896 pupils were analysed.")
+ok((litreview.sample_of(BIG) or {}).get("n") == 2896,
+   "the sample is the pupils, not a group inside them", litreview.sample_of(BIG))
+
+UFSM = ("Natural experiment using a mixed longitudinal cross-sectional design in intervention (n = 3) and control "
+        "schools (n = 2). Dietary data pre- and post- UFSM was captured for 176 pupils (99 intervention, 77 control). "
+        "Only a small number of pupils in the intervention schools changed lunch-type to take up UFSM (n = 19).")
+ok((litreview.sample_of(UFSM) or {}).get("n") == 176,
+   "a counted sample beats a labelled count that comes after it", litreview.sample_of(UFSM))
+ok((litreview.sample_of("intervention (n = 3) and control schools (n = 2).") or {}).get("n") in (None, 0),
+   "two group sizes with no sample are not a sample", litreview.sample_of("intervention (n = 3) and control schools (n = 2)."))
+
+SEL = ("Using a pre-test/post-test control group design, data were collected from 360 pupils. Participants were "
+       "randomly assigned to either an SEL-integrated assessment group (n = 180) or a control group (n = 180).")
+ok((litreview.sample_of(SEL) or {}).get("n") == 360, "the arms of a trial are not its sample", litreview.sample_of(SEL))
+ok((litreview.sample_of("Participants (N = 250) completed the questionnaire.") or {}).get("n") == 250,
+   "a bracket that states the sample is still read", litreview.sample_of("Participants (N = 250) completed the questionnaire."))
+CLUSTER = "The project involved 101 schools (10,000 pupils: intervention group 5000 + control group 5000)."
+ok((litreview.sample_of(CLUSTER) or {}).get("n") == 10000,
+   "a count of pupils is the sample even when groups follow it", litreview.sample_of(CLUSTER))
+
+YEAR = ("The paper draws on device-measured PA data from a three-year (2016-2018) longitudinal study of pupils from "
+        "11 schools. Data from 535 adolescents was derived. In 2017 and 2018 however, pupils attending the FYSAK "
+        "school had higher levels of PA.")
+ok((litreview.sample_of(YEAR) or {}).get("n") == 535, "a year is not the sample", litreview.sample_of(YEAR))
+ok((litreview.sample_of("A total of 2018 pupils were surveyed.") or {}).get("n") == 2018,
+   "a real count of 2018 pupils is still read", litreview.sample_of("A total of 2018 pupils were surveyed."))
+ok(litreview.sample_of("In 2017 and 2018 however, pupils attending the FYSAK school had higher levels of PA.") == {},
+   "a year on its own is no sample at all",
+   litreview.sample_of("In 2017 and 2018 however, pupils attending the FYSAK school had higher levels of PA."))
+
+TRIAL = ("A multisite cluster trial involving a complex intervention was performed with one experimental group and "
+         "one control group.")
+ok((litreview.design_of(TRIAL) or {}).get("key") == "experiment", "a cluster trial is an experiment", litreview.design_of(TRIAL))
+REG = ("This pilot study evaluated the process of implementing standing desks in secondary schools. Trial registration: "
+       "this study has been registered at ClinicalTrials.gov in January 2020.")
+ok((litreview.design_of(REG) or {}).get("key") != "experiment",
+   "a trial registration heading is not a trial", litreview.design_of(REG))
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))

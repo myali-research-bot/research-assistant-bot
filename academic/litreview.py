@@ -23,7 +23,9 @@ DESIGNS = (
     ("meta", "تحليل بعدي أو مراجعة منهجية", "meta-analysis or systematic review",
      ("meta-analysis", "meta analysis", "systematic review", "تحليل بعدي", "مراجعة منهجية")),
     ("experiment", "تصميم تجريبي", "experimental design",
-     ("randomized", "randomised", "randomly assigned", "controlled trial", "experimental group", "تجريب", "عشوائي")),
+     ("randomized", "randomised", "randomly assigned", "controlled trial", "experimental group", "cluster trial",
+      "cluster randomised", "cluster randomized", "randomised controlled trial", "randomized controlled trial",
+      "rct", "تجريب", "عشوائي")),
     ("quasi", "تصميم شبه تجريبي", "quasi-experimental design",
      ("quasi-experimental", "quasi experimental", "شبه تجريب")),
     ("longitudinal", "تصميم طولي", "longitudinal design",
@@ -46,7 +48,8 @@ POPULATIONS = (
 
 # who can be counted as a sample: a site ("3 schools") is not a sample, so it is not on this list
 PARTICIPANT_WORDS = ("pupils", "students", "participants", "learners", "children", "teachers", "patients",
-                     "trainees", "undergraduates", "respondents", "subjects",
+                     "trainees", "undergraduates", "respondents", "subjects", "adolescents", "adolescent",
+                     "teenagers", "youths", "adults", "women", "men", "nurses", "caregivers", "carers",
                      "طالب", "طلاب", "تلميذ", "تلاميذ", "مشارك", "مشاركين", "معلم", "معلمين", "مدرس", "مدرسين",
                      "أطفال", "مرضى", "طالبة", "طالبات")
 
@@ -202,16 +205,56 @@ def _in_group_bracket(t, pos):
         return False
     inner = t[t.rfind("(", 0, pos):pos + 15]
     words = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in inner.split()]
-    return "," in inner or any(w in GROUP_WORDS for w in words)
+    return "," in re.sub(r"[0-9][0-9.,]*", "N", inner) or any(w in GROUP_WORDS for w in words)
+
+
+GROUP_WINDOW = 4          # how many words a group word may sit from the count it labels
+NUM_TOKEN = re.compile(r"^\d[\d.,\u066c]*$")
 
 
 def _group_count(t, pos, word):
-    """True when this number counts a group inside the study rather than the sample."""
+    """True when this number counts a group inside the study rather than the sample.
+
+    A group word labels the count that sits nearest to it with no other number in between, not every count inside the
+    window: in "intervention (n = 3) and control schools (n = 2)" the group words label 3 and 2, while in "176 pupils
+    (99 intervention, 77 control)" the number between "intervention" and 176 is 99, so 176 is the study's sample and
+    not a group size. Reading the window alone, without this test, drops the sample and reports a group as one.
+    """
     if _in_group_bracket(t, pos):
         return True
-    after = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[pos + len(word):pos + len(word) + 30].split()]
-    before = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[max(0, pos - 25):pos].split()]
-    return any(w in GROUP_WORDS for w in after[:2] + before[-2:])
+    toks = [(m.group(0).lower(), m.start(), m.end()) for m in re.finditer(r"[\w\u0600-\u06ff]+", t)]
+    idx = None
+    for i, (_w, a, e) in enumerate(toks):
+        if a <= pos < e or a == pos:
+            idx = i
+            break
+    if idx is None:
+        return False
+    groups = [i for i, (w, _a, _e) in enumerate(toks) if w in GROUP_WORDS]
+    if not groups:
+        return False
+    near = min(groups, key=lambda g: abs(g - idx))
+    if abs(near - idx) > GROUP_WINDOW:
+        return False
+    numbers = [i for i, (w, _a, _e) in enumerate(toks) if NUM_TOKEN.match(w)]
+    seg = t[toks[near][2]:toks[idx][1]] if near < idx else t[toks[idx][2]:toks[near][1]]
+    if ')' in seg or ';' in seg:
+        return False                  # the bracket that named the groups is closed: this number is outside it
+    lo, hi = min(near, idx), max(near, idx)
+    return not any(lo < n < hi for n in numbers if n != idx)
+
+
+def _year_like(n, t, end):
+    """A four-digit number in the calendar range, with no participant word after it, is the year the study ran.
+
+    "In 2017 and 2018 however, pupils attending the FYSAK school..." reads 2018 as a sample of 2018 pupils. A real
+    sample of 2018 pupils is written "2018 pupils", and the participant word after the number keeps it a count.
+    """
+    if not (1900 <= n <= 2100):
+        return False
+    rest = t[end:end + 24].split()
+    word = re.sub(r"[^\w\u0600-\u06ff]", "", rest[0]).lower() if rest else ""
+    return not (word and _is_participant(word))
 
 
 def sample_of(text):
@@ -225,15 +268,23 @@ def sample_of(text):
     counts = []
     for m in SAMPLE_RE.finditer(t):
         tail = re.sub(r"[^\w\u0600-\u06ff]", "", (t[m.end():m.end() + 30].split() or [""])[0]).lower()
-        if tail and _is_participant(tail) and not _group_count(t, m.start(1), m.group(1)):
+        if tail and _is_participant(tail) and tail not in SITE_WORDS_NORM and not _group_count(
+                t, m.start(1), m.group(1)):
             n = _int_of(m.group(1))
-            if n > 0:
-                counts.append(n)
-    if len(set(counts)) > 1:
+            if n > 0 and not _year_like(n, t, m.end(1)):
+                counts.append((n, m.group(1) + " " + tail, m.start(1)))
+    if len(set(c[0] for c in counts)) > 1:
         return {}          # "Group 1 had 25 pupils and Group 2 had 30": the study reports two samples, not one
+    own_label = counts and any(lab.start(2) <= counts[0][2] and counts[0][2] - lab.end(2) < 20
+                               for lab in SAMPLE_LABEL.finditer(t))
+    if counts and not own_label:
+        # a count that a participant word follows is the study's sample, and it beats a labelled count later in the
+        # abstract: "176 pupils (99 intervention, 77 control)" is the sample even though "UFSM (n = 19)" comes after.
+        # A count that follows its own label is left to the labelled path below, which checks what follows it.
+        return {"n": counts[0][0], "phrase": counts[0][1]}
     for m in SAMPLE_LABEL.finditer(t):
         n = _int_of(m.group(2))
-        if n <= 0 or _group_count(t, m.start(2), m.group(2)):
+        if n <= 0 or _group_count(t, m.start(2), m.group(2)) or _year_like(n, t, m.end(2)):
             continue
         rest = t[m.end(2):].strip()
         word = re.sub(r"[^\w\u0600-\u06ff]", "", rest.split()[0]) if rest.split() else ""
@@ -245,7 +296,7 @@ def sample_of(text):
             pass
         return {"n": n, "phrase": WS_RE.sub(" ", t[m.start(1):m.end(2)]).strip()}
     for m in SAMPLE_RE.finditer(t):
-        if _group_count(t, m.start(1), m.group(1)):
+        if _group_count(t, m.start(1), m.group(1)) or _year_like(_int_of(m.group(1)), t, m.end(1)):
             continue
         tail = [re.sub(r"[^\w\u0600-\u06ff]", "", w) for w in t[m.end():m.end() + 40].split()]
         tail = [w for w in tail if w]
