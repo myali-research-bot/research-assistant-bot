@@ -23,7 +23,7 @@ llm.on_wait = [None]
 pipeline = types.ModuleType("pipeline")
 pipeline.SYS_AR = "sys"; pipeline.llm = llm
 pipeline.classify = lambda t, m=None: {"type": "research", "topic": "اختبار", "pages": 5, "field": "علوم", "language": "ar", "missing": [], "text": ""}
-def _build(topic, field, kind, pages, lang, meta, wd, progress, cache=None):
+def _build(topic, field, kind, pages, lang, meta, wd, progress, cache=None, **kw):
     progress = progress or (lambda m: None)
     progress("الخطة"); progress("المراجع"); progress("@w 1/2"); progress("@w 2/2"); progress("أضبط")
     import docgen, inspect
@@ -43,6 +43,8 @@ store = types.ModuleType("store")
 store.ON = False
 store._get = lambda p: (None, None)
 store.put = lambda p, d: True
+store.get = lambda p, default=None: default
+store.get_checked = lambda p: (True, None)
 store.delete = lambda p: None
 store.list_jobs = lambda: []
 class Cache(dict):
@@ -102,7 +104,18 @@ try:
     # 1. every menu button opens without exception
     bot.menu(CID)
     rows = sent[-1][2]
-    datas = [d for r in rows for _, d in r]
+    secs = [d for r in rows for _, d in r]
+    check(len(secs) >= 6, "menu", "sections", f"{len(secs)} sections")
+    datas = []
+    for d in secs:                       # the menu is two-level: open every section and collect its entries
+        sent.clear()
+        try:
+            cb(d)
+            check(bool(sent), "menu-section", d, "responded")
+            datas += [x for r in (sent[-1][2] or []) for _b, x in r]
+        except Exception as e:
+            check(False, "menu-section", d, "EXC " + type(e).__name__)
+        bot.state.pop(CID, None)
     check(len(datas) >= 16, "menu", "tap", f"{len(datas)} buttons")
     for d in datas:
         sent.clear()

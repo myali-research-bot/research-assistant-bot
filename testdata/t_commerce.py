@@ -1,4 +1,5 @@
-import json, time, sys, re
+import json, time, sys, re, os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the code lives one folder up
 import commerce as C
 class Fake:
     def __init__(s): s.f = {}; s.fail_create = 0; s.fail_get = False
@@ -21,7 +22,9 @@ def chk(name, cond):
 DAY = 86400; T0 = 1_800_000_000
 # prices
 chk("research 4 pages student 30", C.student_price("research", 4) == 30)
-chk("research 31 pages not sellable", C.student_price("research", 31) is None)
+_last_mx, _last_egp = C.cfg()["prices"]["research"][-1]
+chk("research above its last band keeps charging by the page (tail)", C.student_price("research", _last_mx + 1) == _last_egp + C.TAIL_EGP)
+chk("a service with no tail is not sellable above its last band", C.student_price("cv", C.cfg()["prices"]["cv"][-1][0] + 1) is None)
 chk("merchant 40% off: 30 -> 18", C.points_for("research", 4, True) == 18)
 chk("student 30 -> 30", C.points_for("research", 4, False) == 30)
 chk("cv merchant 60 -> 36", C.points_for("cv", 1, True) == 36)
@@ -29,7 +32,7 @@ chk("cv merchant 60 -> 36", C.points_for("cv", 1, True) == 36)
 NM = {}
 no, pin = C.create_account("Ahmed"); NM[no] = "Ahmed"
 chk("account no is 4 digits non sequential-looking", re.fullmatch(r"[1-9]\d{3}", no) is not None)
-chk("pin is 8 digits", re.fullmatch(r"\d{8}", pin) is not None)
+chk("pin is 8 characters and passes the pin rules", re.fullmatch(r"[A-Za-z0-9]{8}", pin) is not None and C.valid_pin(pin))
 raw = F.f[f"accounts/{no}.json"]
 chk("pin never stored plain", pin not in raw)
 import hashlib
@@ -40,12 +43,18 @@ chk("login ok links tg", r[0] == "ok" and C.get_account(no)["tg"] == 111 and r[2
 r = C.login(NM[no], pin, 222, now=T0 + 10)
 chk("login from new tg moves account and reports old tg", r[0] == "ok" and r[2] == 111 and C.get_account(no)["tg"] == 222)
 chk("old tg no longer owns account", C.account_of_tg(111) is None and C.account_of_tg(222)["no"] == no)
-# lockout
+# lockout: only the account's own chat can escalate it - a stranger who knows the number must never lock him out
 bad = "11112222" if pin != "11112222" else "33334444"
-for i in range(3): r = C.login(NM[no], bad, 333 + i * 1000, now=T0 + 100 + i)
-chk("3 wrong = locked 15 min", C.login(NM[no], pin, 9, now=T0 + 110)[0] == "locked")
+own = C.get_account(no)["tg"]      # the chat that holds the account after the device move above
+C.TGTRY.clear()
+for i in range(3): C.login(NM[no], bad, 333 + i * 1000, now=T0 + 90 + i)
+chk("wrong PINs from a stranger chat do not lock the account", C.login(NM[no], pin, own, now=T0 + 95)[0] == "ok")
+chk("...and the stranger's attempts are recorded for the owner", C.get_account(no).get("foreign", {}).get("n") == 3)
+C.TGTRY.clear()
+for i in range(3): C.login(NM[no], bad, own, now=T0 + 100 + i)
+chk("3 wrong PINs from the account's own chat = locked 15 min", C.login(NM[no], pin, own, now=T0 + 110)[0] == "locked")
 chk("lock survives restart (persisted)", C.get_account(no)["lock_until"] > T0 + 110)
-chk("correct pin ok after lock expires", C.login(NM[no], pin, 9, now=T0 + 100 + 2 + 901)[0] == "ok")
+chk("correct pin ok after lock expires", C.login(NM[no], pin, own, now=T0 + 100 + 2 + 901)[0] == "ok")
 no2, pin2 = C.create_account("Sara")
 for i in range(10):
     C.TGTRY.clear(); C.login("Sara", "00001111", 5, now=T0 + 5000 + i * 5000)

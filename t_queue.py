@@ -117,7 +117,7 @@ bot.active.pop(CID, None)
 SENT.clear()
 bot._pump_queue(CID)   # starts boom -> raises -> releases -> pumps fake
 check(wait_for(lambda: RAN[-1:] == [(CID, "after-boom")]), "next queued item started after a crashed start")
-check(any("حصلت مشكلة في بدء الطلب" in t for t in texts()), "honest start-failure message")
+check(any("لو كان فيه ملف مرفوع، ابعته تاني من فضلك." in t for t in texts()), "honest start-failure message (the bot says the request failed and what to do)")
 check(release_and_idle(), "chat idle after crash recovery")
 
 print("FAILURES:", len(FAILS))

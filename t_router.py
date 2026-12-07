@@ -157,6 +157,10 @@ check("log: provider/model/tag/latency/tokens/ok present", all(k in rows[0] for 
 check("log holds no prompt, response or key text", "SECRETPROMPT" not in txt and "key" not in txt.lower().replace("tokens", "") and "ok" in txt)
 # ---------------- untagged equivalence with the ORIGINAL llm.py
 orig_dir = tempfile.mkdtemp(); src = subprocess.run(["git", "show", "origin/main:llm.py"], cwd=HERE, capture_output=True, text=True).stdout
+if "def ask" not in src or "requests" not in src:
+    print("STOP: this harness needs a real git clone with origin/main (git show origin/main:llm.py returned nothing here), "
+          "otherwise it would compare against an empty llm.py and die with a misleading AttributeError.")
+    sys.exit(2)
 open(os.path.join(orig_dir, "llm.py"), "w", encoding="utf-8").write(src); ORIG = os.path.join(orig_dir, "llm.py")
 def seqs(env, mode, kw, ask_args=("hello",)):
     out = []

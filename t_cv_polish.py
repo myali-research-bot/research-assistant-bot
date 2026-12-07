@@ -30,6 +30,8 @@ store = types.ModuleType("store")
 store.ON = False
 store._get = lambda p: (None, None)
 store.put = lambda p, d: True
+store.get = lambda p, default=None: default
+store.get_checked = lambda p: (True, None)
 store.delete = lambda p: None
 store.list_jobs = lambda: []
 class Cache(dict):
@@ -51,8 +53,10 @@ def check(c, msg):
     global ok
     print(("PASS " if c else "FAIL ") + msg); ok += bool(c)
     if not c: sys.exit(1)
+_MID=[100]
 def cb(data):
-    bot.on_callback({"message": {"chat": {"id": CID}, "message_id": 5}, "from": {"id": CID}, "id": "q1", "data": data})
+    _MID[0]+=1
+    bot.on_callback({"message": {"chat": {"id": CID}, "message_id": _MID[0]}, "from": {"id": CID}, "id": "q1", "data": data})
 def msg(text):
     bot.handle({"chat": {"id": CID}, "from": {"id": CID}, "text": text})
 
@@ -76,5 +80,7 @@ check("2024" in summary, "fact kept: 2024")
 check("سارة حسن علي" in summary, "name kept verbatim")
 check("بكالوريوس المحاسبة" in summary, "polished education wording shown")
 sent.clear(); cb("cvok")
+_t0 = time.time()
+while time.time() - _t0 < 60 and not any(str(f).endswith(".docx") for f in files): time.sleep(0.3)   # the build runs on a worker thread
 check(any(str(f).endswith(".docx") for f in files), "files built from polished data")
 print(f"ALL {ok} POLISH CHECKS PASSED")
