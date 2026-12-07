@@ -34,14 +34,14 @@ if seen.get("pages") != 1: fails.append(f"1: ocr_layout did not mark one page pe
 
 # 2) the Gemini path records the page
 open(log, "w").close()
-llm.ask("read this page", media=("image/png", b"\x89PNG\r\n\x1a\n" + b"0" * 40), pages=1)
+llm.ask("read this page", pages=1)
 r = rows()
 if not r: fails.append("2: no row")
 elif r[0].get("pages") != 1: fails.append(f"2: Gemini row has no page count: {r[0].get('pages')!r}")
 
 # 3) per-page cost is answerable from the log: three pages, sum the tokens
 open(log, "w").close()
-for _ in range(3): llm.ask("read this page", media=("image/png", b"\x89PNG\r\n\x1a\n" + b"0" * 40), pages=1)
+for _ in range(3): llm.ask("read this page", pages=1)
 r = rows()
 per = [x for x in r if x.get("pages")]
 if len(per) != 3: fails.append(f"3: expected 3 page rows, found {len(per)}")

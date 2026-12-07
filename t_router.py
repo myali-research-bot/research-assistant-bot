@@ -86,11 +86,15 @@ for env, nm in ((ALLOFF, "all keys + ZDR flag but ROUTER_FILES unset"), (dict(AL
     except llm.CapacityError: ok = True
     check("master switch off (%s): a tagged call waits, nothing sent" % nm, ok and not calls, str(calls))
 
-# a photo or a recording without the file tag is refused before any request
+# a photo without the file tag: never Gemini, only a provider that is allowed to see files (or it waits)
 llm, calls = load("patched", ok_all, ALLOFF)
+llm.ask("p", media=IMG)
+check("untagged media: answered by an allowed provider only, never Gemini",
+      len(calls) > 0 and allowed_only(calls) and not [c for c in calls if "googleapis" in c[0]], str(calls))
+llm, calls = load("patched", ok_all, {"GEMINI_API_KEY": "g"})
 try: llm.ask("p", media=IMG); ok = False
-except llm.LLMError: ok = True
-check("untagged media: refused before any request", ok and not calls, str(calls))
+except llm.CapacityError: ok = True
+check("untagged media with nothing allowed: waits, Gemini not called", ok and not calls, str(calls))
 
 # audio_try / text_try carry a file when fc: no allowed route means waiting, never Gemini
 llm, calls = load("patched", ok_all, {"GEMINI_API_KEY": "g"})
