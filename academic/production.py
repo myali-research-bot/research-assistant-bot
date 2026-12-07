@@ -19,7 +19,10 @@ VERSION = "prod-1"
 _log = logging.getLogger(__name__)
 _URL_RE = re.compile(r"[a-z]+://[^\s\"'<>]+", re.I)
 _SECRET_RE = re.compile(r"(?i)((?:api[_-]?key|access[_-]?token|token|key|secret|password)=)[^\s&\"'<>]+")
+_JSON_SECRET_RE = re.compile(r'(?i)("[^"]*(?:api[_-]?key|access[_-]?token|token|secret|password)[^"]*"\s*:\s*)"[^"]*"')
 
+_JSON_MASK = r'\1"<redacted>"'
+_KEY_MASK = r"\1<redacted>"
 
 def _scrub(text):
     """An exception's text with the request URL and any value after a key name taken out.
@@ -29,7 +32,8 @@ def _scrub(text):
     log archive can read it back.
     """
     s = _URL_RE.sub("<url>", str(text or ""))
-    return _SECRET_RE.sub(r"\1<redacted>", s)[:300]
+    s = _JSON_SECRET_RE.sub(_JSON_MASK, s)      # {"api_key": "..."} is a key too, not only key=...
+    return _SECRET_RE.sub(_KEY_MASK, s)[:300]
 
 
 def writer_failure(ex):

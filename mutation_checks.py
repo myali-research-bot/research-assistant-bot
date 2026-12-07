@@ -487,14 +487,15 @@ MUT.extend([
 MUT.extend([
  # --- the store's switch and the two writers behind the same door
  ("R19 a switch that is not a boolean is not on", "academic/flag.py",
-  "    if not isinstance(val, bool):", "    if False:", "t_engine_flag"),
+  '    if not isinstance(node.get("enabled"), bool):', "    if False:", "t_engine_flag"),
  ("R19 the switch decides which writer runs", "academic/flag.py",
-  "    return build_with_engine if engine_enabled(scope, path) else build", "    return build_with_engine",
+  "    return build_with_engine if enabled_for(cid, scope, path, reader) else build",
+  "    return build_with_engine",
   "t_engine_flag"),
  ("R19 one read per request", "academic/flag.py",
-  "    if isinstance(scope, dict) and KEY in scope:", "    if False:", "t_engine_flag"),
+  "    if isinstance(scope, dict) and _BLOCK in scope:", "    if False:", "t_engine_flag"),
  ("R19 the bot asks the store, not the deploy", "bot.py",
-  "                _build = engine_flag.pick(pipeline.build, pipeline.build_with_engine)",
+  "                _build = engine_flag.pick(pipeline.build, pipeline.build_with_engine, cid)",
   "                _build = pipeline.build", "t_engine_flag"),
 ])
 MUT.extend([
@@ -512,6 +513,22 @@ MUT.extend([
   '        if low[_e0:_e0 + 1] == "-" and low[_e0 + 1:_e0 + 2].isalpha():',
   "        if False:", "t_prod_round5"),
 ])
+MUT.extend([
+ # --- the allowlist: off wins, the list filters, a list that is not ids closes it, and a JSON key is a key
+ ("R20 a stored false closes every chat", "academic/flag.py",
+  '    if not b or not b.get("enabled"):\n        return False', "    if not b:\n        return False", "t_engine_flag"),
+ ("R20 the chat list filters", "academic/flag.py",
+  '    chats = b.get("chats") or []\n    if not chats:\n        return True',
+  "    chats = []\n    if not chats:\n        return True", "t_engine_flag"),
+ ("R20 a chat list that is not ids closes it", "academic/flag.py",
+  '        chats = _numbers(node.get("chats"))', '        chats = node.get("chats")', "t_engine_flag"),
+ ("R18 a JSON-style key is scrubbed too", "academic/production.py",
+  "    s = _JSON_SECRET_RE.sub(_JSON_MASK, s)", "    s = s", "t_prod_section"),
+ ("R21 the switch reads the private store, not a local file", "academic/flag.py",
+  "    getter = reader or _store_get", "    getter = reader or (lambda p: open(p, encoding=\"utf-8\").read())",
+  "t_engine_flag"),
+])
+
 for label, rel, old, new, suite in MUT:
     if only and not any(o in label for o in only):
         continue
