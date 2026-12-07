@@ -316,6 +316,7 @@ def verify(line, rows, sources):
 @dataclass
 class LitReview:
     topic: str = ""
+    heading: str = ""
     lang: str = "ar"
     rows: list = field(default_factory=list)
     report: dict = field(default_factory=dict)
@@ -396,7 +397,8 @@ def review(topic, sources, lang="ar", writer=None, words=400, repair=True, sampl
     """
     from . import production
     rows, report = table(sources)
-    lr = LitReview(topic=topic, lang=lang, rows=rows, report=report)
+    lr = LitReview(topic=topic, lang=lang, rows=rows, report=report,
+                   heading=heading or production.label("lit", lang))
     if len(rows) < 2:
         lr.missing.append("a comparison needs at least two verified studies; the pool has %d" % len(rows))
     lr.comparison = [l for l in comparison(rows, lang) if verify(l, rows, sources)]
