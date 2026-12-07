@@ -568,11 +568,12 @@ def _owner_decide(cq_cid, act, P):
     try:
         kind = rec["kind"]
         if kind == "job":
+            _w = wallet(cid)
+            if _w is None:   # the wallet cannot be read: nothing is claimed and nothing is credited, so a retry works
+                say(B.OWNER, f"الدفع {_code(P)} لسه مستني: محفظة العميل مش مقروءة. اضغط موافقة تاني بعد شوية.")
+                return _refuse_no_wallet(cid)
             if not _claim_started(P, cid):
                 return say(B.OWNER, "الشغل ده بدأ قبل كده، مابدأتوش تاني.")
-            _w = wallet(cid)
-            if _w is None:   # the wallet cannot be read: do not credit anywhere, and do not start the job
-                return _refuse_no_wallet(cid)
             C.append(_w, "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
             rec["status"] = "approved"
             if store.put(f"pay/{P}.json", rec) is not True: alert(f"الدفع {_code(P)} اتسجل في الرصيد بس حالته ماتحفظتش. ماتوافقش عليه تاني.")

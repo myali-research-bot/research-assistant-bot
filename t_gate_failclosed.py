@@ -193,5 +193,30 @@ chk("the chat is marked even though the link write failed", f"links/{LINKED}.jso
 chk("and it is never charged on an old wallet", CU.wallet(LINKED) is None, CU.wallet(LINKED))
 C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = _ORIG_GC
 
+# ---- 12. approving a payment never burns the claim when the wallet cannot be read
+class ReadFailFake(Fake):
+    def get_checked(s, p): return (False, None)
+PAYC, PAY = 970, "p-burn-970"
+C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = F.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+C._cfg["v"] = None; C._cfg["ts"] = 0
+CU.set_role(PAYC, "s")
+F.put(f"pay/{PAY}.json", {"id": PAY, "cid": PAYC, "kind": "job", "fn": "quiz", "spec": {"msg": {}, "text": "x"},
+                          "label": "أسئلة", "egp": 100, "status": "review", "ts": time.time()})
+R = ReadFailFake(); R.f = dict(F.f)
+C.S = R; CU.store = R; _st.get = R.get; _st.get_checked = R.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+clear(); ALERTS.clear()
+CU._owner_decide(PAYC, "yes", PAY)
+chk("approve with an unreadable wallet: nothing is credited", C.balance(f"s{PAYC}") == 0, C.balance(f"s{PAYC}"))
+chk("approve with an unreadable wallet: the claim is not burned", f"started/{PAY}.json" not in R.f, sorted(R.f))
+chk("approve with an unreadable wallet: the owner is told the payment is still pending",
+    any("لسه مستني" in t for t in texts(OWN)), texts(OWN))
+C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = F.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+clear()
+CU._owner_decide(PAYC, "yes", PAY)
+chk("the retry credits the payment exactly once", C.balance(f"s{PAYC}") == 100, C.balance(f"s{PAYC}"))
+chk("the retry claims the job once", f"started/{PAY}.json" in F.f, sorted(F.f))
+clear(); CU._owner_decide(PAYC, "yes", PAY)
+chk("a third approval is refused as already handled", C.balance(f"s{PAYC}") == 100 and any("اتعالج" in t for t in texts(OWN)), (C.balance(f"s{PAYC}"), texts(OWN)))
+
 print("TOTAL", ok + bad, "PASSED", ok, "FAILED", bad)
 sys.exit(1 if bad else 0)
