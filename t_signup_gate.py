@@ -28,7 +28,9 @@ class Fake:
     def delete(s, p): s.f.pop(p, None); return True
     def listdir(s, prefix): return [json.loads(v) for k, v in sorted(s.f.items()) if k.startswith(prefix + "/")]
 
-F = Fake(); C.S = F; CU.store = F; crm.store = F; C._cfg["v"] = None
+import teststore
+F = Fake(); C._cfg["v"] = None
+teststore.install(F)
 bot.store = F
 F.put("config/limits.json", {"per_hour": 0, "per_day": 0})
 bot.RL_MAX = 10 ** 9
