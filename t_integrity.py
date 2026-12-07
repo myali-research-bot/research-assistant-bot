@@ -68,6 +68,23 @@ o = I.support_check(text, REFS, st5)
 check("40%" not in o and "Timing of feedback" in o and "Plain sentence" in o, "unsupported numeric claim dropped, supported kept")
 check(st5["support_removed"] == 1 and st5["support_ok"] == 1, "support stats counted")
 
+# a claim that writes its number in words goes through the same gate
+REFS_W = [{"authors": [("A", "Smith")], "year": 2020, "title": "Programme reach",
+           "abstract": "The programme ran in 3 schools and raised retention by 45%."}]
+def yes_ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60):
+    if json_mode:
+        return {"results": [{"id": 0, "supported": True}]}
+    return "Supported."
+llm.ask = yes_ask
+st7 = {}
+o7 = I.support_check("The programme ran in three schools (Smith, 2020).", REFS_W, st7)
+check("three schools" in o7, "a word-number the source reports keeps its sentence")
+llm.ask = fake_ask
+st8 = {}
+o8 = I.support_check("The programme ran in five schools (Smith, 2020).", REFS_W, st8)
+check("five schools" not in o8 and st8.get("support_number_removed") == 1,
+      f"a word-number the source never reports drops the sentence ({st8})")
+
 # support check never raises when the model is down
 def down(*a, **k): raise llm.LLMError("down")
 llm.ask = down

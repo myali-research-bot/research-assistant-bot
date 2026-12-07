@@ -74,6 +74,35 @@ ok(okb is False and missb == ["78"], "a number the source never reports is caugh
 ok(claims.claim_gate("زاد التحصيل بنسبة 45% في 9 مدارس (Hassan, 2020)", ABSTRACT)[1] == ["9"],
    "the school count is checked too")
 
+
+# ---------------------------------------------------------------- numbers written as words (v4)
+ok(claims.claim_numbers("غطت الدراسة ثلاث مدارس (Hassan, 2020)") == ["3"],
+   "an Arabic word-number is a claim number", claims.claim_numbers("غطت الدراسة ثلاث مدارس (Hassan, 2020)"))
+ok(claims.claim_numbers("The study covered three schools (Hassan, 2020)") == ["3"],
+   "an English word-number is a claim number", claims.claim_numbers("The study covered three schools (Hassan, 2020)"))
+ok(claims.claim_numbers("one of the studies (Hassan, 2020)") == [],
+   "one of is not a claim about a number", claims.claim_numbers("one of the studies (Hassan, 2020)"))
+ok(claims.claim_numbers("واحد من الطلاب (Hassan, 2020)") == [],
+   "واحد من is not a claim about a number", claims.claim_numbers("واحد من الطلاب (Hassan, 2020)"))
+ok(claims.claim_numbers("3 مدارس في three weeks (Hassan, 2020)") == ["3", "3"],
+   "digits and words keep their order", claims.claim_numbers("3 مدارس في three weeks (Hassan, 2020)"))
+ok(claims.claim_gate("غطت الدراسة ثلاث مدارس (Hassan, 2020)", "The study covered 3 schools.")[0] is True,
+   "a word-number matches the source's digit")
+ok(claims.claim_gate("غطت الدراسة 3 مدارس (Hassan, 2020)", "The study covered three schools.")[0] is True,
+   "the source may write the number in words")
+ok(claims.claim_gate("استمر التدخل أربعة أسابيع (Hassan, 2020)", "The intervention lasted 4 weeks.")[0] is True,
+   "أربعة أسابيع matches 4 weeks")
+ok(claims.claim_gate("بلغت العينة خمسة وعشرون طالبا (Hassan, 2020)", "The sample was 25 students.")[0] is True,
+   "a compound Arabic number is read as one number")
+ok(claims.claim_gate("The sample was twenty-five pupils (Hassan, 2020)", "The sample was 25 pupils.")[0] is True,
+   "a hyphenated English number is read as one number")
+miss_w = claims.claim_gate("غطت الدراسة خمس مدارس (Hassan, 2020)", "The study covered 3 schools.")[1]
+ok(miss_w == ["5"], "a word-number the source never reports is caught and named", miss_w)
+ok(claims.claim_gate("The study covered three schools (Hassan, 2020)", "")[0] is False,
+   "with no source, a word-number still blocks the sentence")
+ok(claims.claim_gate("The study covered three schools (Hassan, 2020)", "It covered two schools.")[0] is False,
+   "three is not satisfied by two")
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":
