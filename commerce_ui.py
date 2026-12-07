@@ -235,22 +235,35 @@ def _cfg_or_error():
         return "error", None
 
 
+_READ_OK = {}   # path -> (value, ts): a SUCCESSFUL read only. A failure is never remembered.
+def _read_ok(path, ttl=60, cache_missing=True):
+    """(ok, value) from the store, remembering a success for `ttl` seconds and never a failure.
+    A failure is re-read on the next decision, so a broken store cannot hide behind a cached 'looks fine'."""
+    now = time.time()
+    hit = _READ_OK.get(path)
+    if hit is not None and now - hit[1] < ttl: return True, hit[0]
+    gc = getattr(store, "get_checked", None)
+    if not callable(gc): return True, None
+    ok, v = gc(path)
+    if not ok: return False, None
+    if v or cache_missing: _READ_OK[path] = (v, now)
+    return True, v
+
+
 def acct_state(cid):
     """('ok', account number or None) when the lookup ran; ('error', None) when it could not run.
     'no account' and 'cannot read' are different answers and the money path must not mix them."""
     try:
         if not store.ON: return "error", None
-        gc = getattr(store, "get_checked", None)
-        if callable(gc):
-            ok, _ = gc("crm/index.json")      # a small canary: if the store cannot serve one file it cannot serve the lookup
-            if not ok: return "error", None
+        ok, _ = _read_ok("crm/index.json")      # a small canary: if the store cannot serve one file it cannot serve the lookup
+        if not ok: return "error", None
         no = acct_of(cid)
         if no: return "ok", no
-        # this chat has had an account before: never fall back to the old per-chat wallet
-        if callable(gc):
-            ok, mark = gc(f"links/{cid}.json")
-            if not ok: return "error", None
-            if mark: return "unlinked", None
+        # this chat has had an account before: never fall back to the old per-chat wallet.
+        # A marker is never removed, so its presence is cached; its absence is always re-read.
+        ok, mark = _read_ok(f"links/{cid}.json", cache_missing=False)
+        if not ok: return "error", None
+        if mark: return "unlinked", None
         return "ok", None
     except Exception:
         return "error", None

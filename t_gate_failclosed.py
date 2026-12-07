@@ -237,5 +237,36 @@ _no, _pin = C.create_account("حساب ناجح", tg_id=981, role="m")
 chk("a successful create writes the marker", "links/981.json" in CF.f, sorted(CF.f))
 C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = F.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
 
+# ---- 14. the canary cache remembers a success and never a failure
+class CountFake(Fake):
+    def __init__(s): Fake.__init__(s); s.n = 0
+    def get_checked(s, p):
+        s.n += 1; return Fake.get_checked(s, p)
+K = CountFake(); K.f = dict(F.f)
+C.S = K; CU.store = K; _st.get = K.get; _st.get_checked = K.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+C._cfg["v"] = None; C._cfg["ts"] = 0
+st1, _ = CU.acct_state(990); n1 = K.n
+st2, _ = CU.acct_state(990); n2 = K.n
+chk("a successful canary read is cached for 60s", st1 == "ok" and st2 == "ok" and n2 == n1 + 1, (st1, st2, n1, n2))
+class CountFail(CountFake):
+    def get_checked(s, p):
+        s.n += 1; return (False, None)
+K2 = CountFail(); K2.f = K.f
+C.S = K2; CU.store = K2; _st.get_checked = K2.get_checked
+st3, _ = CU.acct_state(990)
+chk("success then failure within 60s: the failure still surfaces (the marker read is never cached when absent)", st3 == "error", st3)
+C.S = K; CU.store = K; _st.get_checked = K.get_checked
+(CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None); CU.acct_state(990)
+CU._READ_OK["crm/index.json"] = (CU._READ_OK["crm/index.json"][0], time.time() - 61)
+C.S = K2; CU.store = K2; _st.get_checked = K2.get_checked
+st4, _ = CU.acct_state(990)
+chk("success then failure after 60s: the cache is gone and the failure surfaces", st4 == "error", st4)
+C.S = R; CU.store = R; _st.get_checked = R.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+st5, _ = CU.acct_state(990)
+chk("a failure is never cached", st5 == "error" and "crm/index.json" not in CU._READ_OK, (st5, CU._READ_OK))
+C.S = F; CU.store = F; _st.get_checked = F.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+st6, _ = CU.acct_state(990)
+chk("failure then success: the next decision reads again and works", st6 == "ok", st6)
+
 print("TOTAL", ok + bad, "PASSED", ok, "FAILED", bad)
 sys.exit(1 if bad else 0)
