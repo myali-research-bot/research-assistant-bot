@@ -60,6 +60,7 @@ jobs:
           STORE_REPO: ${{ secrets.STORE_REPO }}
           LOGO_ZAG: ${{ secrets.LOGO_ZAG }}
           BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
+          CRASH_ROLLBACK: "0"          # 1 = also roll back to the last sha that stayed up when the bot crash-loops
           ROUTER_FILES: "1"
           GROQ_ZDR_CONFIRMED: "1"
           ROUTER_LOG: /tmp/router_log.jsonl
@@ -69,9 +70,13 @@ jobs:
           if [ "$LOCAL_ON" = "1" ]; then (while true; do sudo chmod -R a+rX /tmp/tgdata 2>/dev/null; sleep 1; done) & fi
           end=$((SECONDS+21000))
           while [ $SECONDS -lt $end ]; do
-            git pull -q origin main || true
+            # crash_guard decides whether this cycle may pull (a rollback freezes it) and never stops the bot itself
+            if [ "$(bash crash_guard.sh pull 2>/dev/null || echo yes)" != "no" ]; then git pull -q origin main || true; fi
             pip install -q -r requirements.txt || true
-            timeout $((end-SECONDS)) python -u bot.py || true
+            _sha=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
+            _t0=$(date +%s)
+            _rc=0; timeout $((end-SECONDS)) python -u bot.py || _rc=$?
+            bash crash_guard.sh note "$_rc" "$_t0" "$_sha" || true
             sleep 2
           done
           curl -s -o /dev/null -w "next-run dispatch %{http_code}\n" -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/bot.yml/dispatches" -d '{"ref":"main"}' || true
