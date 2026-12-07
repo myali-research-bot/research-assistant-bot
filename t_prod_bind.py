@@ -136,30 +136,21 @@ ok(r["status"] == bind.ENGINE_NUMBER, "the engine's own sentence, with no citati
 r = bind.bind_sentence("Hassan (2020) found t(18) = 2.10, p = 0.004.", S)
 ok(r["status"] != bind.ENGINE_NUMBER, "with no engine values declared, no sentence is marked as carrying one", r)
 
-# ---------------------------------------------------------------- a section that splits the number from the citation
-SPLIT = "أظهرت النتائج فروقاً دالة عند 0.05. وتتفق النتيجة مع ما وجده (Hassan, 2020)."
-sec_split = bind.bind_text(SPLIT, S, "ar", engine_numbers={0.05})
+# ---------------------------------------------------------------- a section that leaks an engine number is flagged
+SPLIT = "أظهرت النتائج فروقاً دالة عند 4.00. وتتفق النتيجة مع ما وجده (Hassan, 2020)."
+sec_split = bind.bind_text(SPLIT, S, "ar", engine_numbers={4.0})
 ok(sec_split["contaminated"] is True,
-   "a section that puts the engine's number in its own prose is marked contaminated", sec_split["counts"])
-cites = [r for r in sec_split["sentences"] if r["citations"]]
-ok(cites and cites[0]["status"] == bind.CONTAMINATED,
-   "and its citation is refused even though that sentence carries no number of its own", cites and cites[0])
-ok(cites and not bind.deliverable(cites[0]), "so the split cannot reach the page")
-ok(cites and cites[0]["text"] not in sec_split["text"],
-   "and the sentence is not in the text that may be printed", sec_split["text"])
-ok(sec_split["counts"][bind.CONTAMINATED] == 1, "the refusal is counted", sec_split["counts"])
-ok("أرقام المحرك" in (cites[0]["why"] if cites else ""), "and the reason says what went wrong", cites and cites[0]["why"])
-
-SPLIT2 = "وتتفق النتيجة مع ما وجده (Hassan, 2020). والفرق دال عند 0.05."
-sec_split2 = bind.bind_text(SPLIT2, S, "ar", engine_numbers={0.05})
-ok(sec_split2["counts"][bind.CONTAMINATED] == 1, "the order of the two sentences does not matter",
-   sec_split2["counts"])
-clean_sec = bind.bind_text("زاد التحصيل 45% في 3 مدارس (Hassan, 2020).", S, "ar", engine_numbers={0.05})
+   "a section that puts an engine number in the writer's own prose is recorded as contaminated", sec_split["counts"])
+ok(sec_split["counts"][bind.ENGINE_NUMBER] == 1, "the sentence carrying that number is refused", sec_split["counts"])
+statuses = [(r["text"], r["status"]) for r in sec_split["sentences"]]
+ok(any(st == bind.SUPPORTED for _t, st in statuses),
+   "and the citation beside it is judged on its own words, not refused for its neighbour", statuses)
+ok(sec_split["counts"][bind.SUPPORTED] == 1, "so one sentence survives and one is refused", sec_split["counts"])
+clean_sec = bind.bind_text("زاد التحصيل 45% بعد التدخل (Hassan, 2020).", S, "ar", engine_numbers={4.0})
 ok(clean_sec["contaminated"] is False and clean_sec["counts"][bind.SUPPORTED] == 1,
-   "a section that keeps the engine's numbers out of its prose is untouched", clean_sec["counts"])
+   "a section that keeps the engine's numbers out of its prose is not flagged", clean_sec["counts"])
 ok(bind.bind_text(SPLIT, S, "ar")["contaminated"] is False,
-   "with no engine values declared, no section is contaminated")
-
+   "with no engine values declared, no section is flagged")
 
 # ---------------------------------------------------------------- policy: only two statuses reach a document
 for bad in (bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE):
@@ -167,9 +158,8 @@ for bad in (bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE):
 for good in (bind.SUPPORTED, bind.UNCHECKED):
     ok(bind.deliverable({"status": good}), "the policy allows %s" % good)
 ok(set(bind.STATUSES) == {bind.SUPPORTED, bind.UNCHECKED, bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE,
-                          bind.ENGINE_NUMBER, bind.CONTAMINATED},
+                          bind.ENGINE_NUMBER},
    "the status set is closed: nothing else can be produced or allowed", bind.STATUSES)
-ok(not bind.deliverable({"status": bind.CONTAMINATED}), "and a contaminated citation is never printed as support")
 ok(not bind.deliverable({"status": bind.ENGINE_NUMBER}), "and an engine number is never printed as a source claim")
 
 # ---------------------------------------------------------------- sentence splitting keeps a citation whole

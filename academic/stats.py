@@ -370,6 +370,19 @@ def _labelled(text, kind):
     return out
 
 
+def _from_source(res, text, source, inputs):
+    """Stamp a from_source record with what it was checked against, so the record can be checked again later.
+
+    A refusal needs this as much as a result does: without the abstract it was refused against, verify() would compare
+    the refusal with a fresh plain computation and the refusal could never be printed.
+    """
+    res["origin"] = "from_source"
+    res["inputs"] = dict(inputs or {})
+    res["source"] = {"id": (source or {}).get("id"), "doi": (source or {}).get("doi")}
+    res["source_text"] = str(text or "")
+    return res
+
+
 def from_source(source, mean1, sd1, n1, mean2, sd2, n2):
     """An effect size recomputed from values a study reports - only when that study reports them as those values.
 
@@ -379,9 +392,11 @@ def from_source(source, mean1, sd1, n1, mean2, sd2, n2):
     from the study's data, which the engine has never seen.
     """
     text = str((source or {}).get("text") or "")
+    ins = {"mean1": mean1, "sd1": sd1, "n1": n1, "mean2": mean2, "sd2": sd2, "n2": n2}
     if not text.strip():
-        return _result("reported_effect", {}, None,
-                       "the source has no abstract, so the values it reports cannot be checked")
+        return _from_source(_result("reported_effect", ins, None,
+                                    "the source has no abstract, so the values it reports cannot be checked"),
+                            text, source, ins)
     pools = {"mean": _labelled(text, "mean"), "sd": _labelled(text, "sd"), "n": _labelled(text, "n")}
     wrong = []
     for label, kind, v in (("a mean", "mean", mean1), ("a standard deviation", "sd", sd1), ("a sample size", "n", n1),
@@ -393,17 +408,16 @@ def from_source(source, mean1, sd1, n1, mean2, sd2, n2):
         if val is None or val not in pools[kind]:
             wrong.append("%s of %s" % (label, v))
     if wrong:
-        return _result("reported_effect", {}, None,
-                       "the abstract does not report these values as such: %s" % ", ".join(wrong[:6]))
+        return _from_source(_result("reported_effect", ins, None,
+                                    "the abstract does not report these values as such: %s" % ", ".join(wrong[:6])),
+                            text, source, ins)
     res = reported_effect(mean1, sd1, n1, mean2, sd2, n2)
     if res.get("status") != COMPUTED:
-        return res
+        return _from_source(res, text, source, ins)
     name = (source or {}).get("id") or (source or {}).get("doi") or "the source"
     res["provenance"] = "source_checked"
-    res["source"] = {"id": (source or {}).get("id"), "doi": (source or {}).get("doi")}
-    res["source_text"] = text
     res["note"] = "recomputed from the values %s reports; the study's own data was never seen" % name
-    return res
+    return _from_source(res, text, source, ins)
 
 
 # ---------------------------------------------------------------- is the result still what it says it is
@@ -415,22 +429,28 @@ def verify(res):
     """
     if not isinstance(res, dict) or res.get("test") not in RECIPES:
         return False
-    fresh = run(res["test"], **(res.get("inputs") or {}))
-    if fresh["status"] != res.get("status"):
-        return False
-    if fresh["status"] == NOT_RUN:
-        # a refusal is only a refusal for the reason it was refused: an edited reason would print a lie in the text
-        return _clean_reason(res.get("reason")) == _clean_reason(fresh.get("reason"))
-    if res.get("provenance") == "source_checked":
-        # the label "recomputed from the values the source reports" is only allowed when the check can be re-run
-        text = str(res.get("source_text") or "")
-        if res.get("test") != "reported_effect" or not text.strip():
+    if res.get("origin") == "from_source":
+        ins = res.get("inputs") or {}
+        fresh = from_source({"id": (res.get("source") or {}).get("id"), "doi": (res.get("source") or {}).get("doi"),
+                             "text": res.get("source_text") or ""},
+                            ins.get("mean1"), ins.get("sd1"), ins.get("n1"),
+                            ins.get("mean2"), ins.get("sd2"), ins.get("n2"))
+        if fresh.get("status") != res.get("status"):
             return False
-        again = from_source({"id": (res.get("source") or {}).get("id"), "doi": (res.get("source") or {}).get("doi"),
-                             "text": text}, **{k: (res.get("inputs") or {}).get(k)
-                                               for k in ("mean1", "sd1", "n1", "mean2", "sd2", "n2")})
-        if again.get("status") != COMPUTED:
+        if res.get("status") == NOT_RUN:
+            # a refusal is only a refusal for the reason it was refused
+            return _clean_reason(res.get("reason")) == _clean_reason(fresh.get("reason"))
+        if fresh.get("provenance") != res.get("provenance"):
             return False
+    else:
+        fresh = run(res["test"], **(res.get("inputs") or {}))
+        if fresh["status"] != res.get("status"):
+            return False
+        if fresh["status"] == NOT_RUN:
+            # a refusal is only a refusal for the reason it was refused: an edited reason would print a lie
+            return _clean_reason(res.get("reason")) == _clean_reason(fresh.get("reason"))
+        if res.get("provenance") == "source_checked":
+            return False          # the provenance label with no origin behind it: nothing was checked to earn it
     a, b = res.get("values") or {}, fresh["values"]
     if set(a) != set(b):
         return False
@@ -528,15 +548,16 @@ def paragraph(res, lang="ar"):
     return paragraph(_result(t, {}, None, "no sentence exists for this test"), lang)
 
 
-NOT_IN_ALLOWED = {"df", "df2", "rows", "cols"}
+NOT_IN_ALLOWED = {"df", "df2", "rows", "cols", "alpha", "mu"}
 
 
 def allowed_numbers(results):
     """The whole values the engine computed: an estimate, a statistic, a p-value, a count it produced.
 
-    Degrees of freedom, the declared level, and a table's dimensions are deliberately absent. They are printed
-    inside the engine's own sentences, which pass this gate as a whole, and they must not become a licence for that
-    digit anywhere else in the prose - "95" from a confidence level, or the "2" of a 2x2 table, is not a finding.
+    Degrees of freedom, the declared level, the null value of a one-sample test and a table's dimensions are
+    deliberately absent. They are printed inside the engine's own sentences, which pass this gate as a whole, and they
+    must not become a licence for that digit anywhere else in the prose: the 95 of a confidence level, the 2 of a 2x2
+    table, the 0.05 of the declared level and the 0.00 a one-sample test is compared against are not findings.
     """
     out = set()
     for res in results or []:
@@ -548,48 +569,101 @@ def allowed_numbers(results):
     return out
 
 
-NEGATIONS = ("مش", "غير", "لا", "ليس", "ليست", "لم", "لن", "بلا", "بدون", "not", "no", "never", "without", "n't")
-DIFF_UP = ("أعلى", "اعلى", "أكبر", "اكبر", "أزيد", "يزيد", "يرتفع", "ارتفع", "زيادة", "أفضل", "افضل", "يتفوق",
-           "أقوى", "higher", "greater", "larger", "increase", "increased", "rises", "rose", "better", "best",
-           "outperforms", "outperformed", "more than")
-DIFF_DOWN = ("أقل", "اقل", "أدنى", "ادنى", "ينخفض", "انخفض", "انخفاض", "نقص", "أضعف", "lower", "smaller",
-             "decrease", "decreased", "falls", "fell", "worse", "worst", "less than")
-AR_LETTER = "\w\u0600-\u06ff"
+# ---------------------------------------------------------------- claims, read as words in their own language
+AR_LETTER = r"\w\u0600-\u06ff"
+WORD_RE = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)?")
+# the clitics Arabic glues to the front of a word: والدالة, بدلالة, فالمعنوي. Stripping them lets one stem cover the
+# forms a student actually writes, without matching letters that merely sit inside a longer word
+AR_CLITICS = ("وال", "بال", "كال", "فال", "ولل", "ال", "و", "ف", "ب", "ل", "ك")
+SIG_STEMS_AR = ("دال", "دلال", "معنو")
+SIG_STEMS_EN = ("signific",)
+NEG_AR = ("مش", "غير", "لا", "ليس", "ليست", "لم", "لن", "بلا", "بدون")
+NEG_EN = ("not", "no", "never", "without", "none", "neither", "nor", "n't")
+DIFF_UP_EN = ("higher", "greater", "larger", "better", "best", "outperforms", "outperformed")
+DIFF_DOWN_EN = ("lower", "smaller", "worse", "worst")
+DIFF_UP_AR = ("أعلى", "اعلى", "أكبر", "اكبر", "أفضل", "افضل", "أقوى", "يتفوق")
+# the noun, for "in the same direction as the study": a direction word that names no side still claims one
+DIR_EN = ("direction", "directions")
+DIR_AR = ("اتجاه", "اتجاهات", "اتجاهين")
+DIFF_DOWN_AR = ("أقل", "اقل", "أدنى", "ادنى", "أضعف")
+# a negation only counts inside the clause the claim sits in: "there was no baseline difference, and the post-test gap
+# was significant" is a claim, and a fixed character window reads the earlier "no" as its negation
+CLAUSE_CUTS = (",", ";", "،", "؛", " and ", " but ", " while ", " though ", " so ", "لكن", "بينما", "حيث", "ثم")
 
 
-def _word_re(w):
-    """A word as a word: "مش" is not inside "المشاركين", and "لا" is not inside "إلا"."""
-    return re.compile(r"(?<![" + AR_LETTER + r"])" + re.escape(w) + r"(?![" + AR_LETTER + r"])", re.I)
+def _words(text):
+    """Every word in a text with its position, Arabic or Latin."""
+    return [(m.group(0), m.start(), m.end()) for m in WORD_RE.finditer(str(text or ""))]
 
 
-def _negated_before(low, i, window=40):
-    before = low[max(0, i - window):i]
-    return any(_word_re(n).search(before) for n in NEGATIONS)
+def _ar_strip(tok):
+    """The word without the clitics Arabic glues to its front."""
+    t = str(tok or "")
+    changed = True
+    while changed:
+        changed = False
+        for c in AR_CLITICS:
+            if t.startswith(c) and len(t) > len(c) + 1:
+                t = t[len(c):]
+                changed = True
+                break
+    return t
 
 
-def _claims(body, words):
-    """True when the text asserts one of these words, in a form that is not negated in front of it."""
-    low = str(body or "").lower()
-    for w in words:
-        for m in _word_re(w).finditer(low):
-            if not _negated_before(low, m.start()):
-                return True
-    return False
+def _is_neg(word, lang):
+    low = str(word or "").lower()
+    if str(lang).lower().startswith("en"):
+        return low in NEG_EN or low.endswith("n't")
+    return low in NEG_AR or _ar_strip(low) in NEG_AR
 
 
-def _claims_significance(body, words):
+def _matches(word, kind, lang):
+    low = str(word or "").lower()
+    en = str(lang).lower().startswith("en")
+    if kind == "sig":
+        return any(low.startswith(s) for s in SIG_STEMS_EN) if en else \
+            any(_ar_strip(low).startswith(s) for s in SIG_STEMS_AR)
+    if kind == "dir":
+        pool = DIR_EN if en else DIR_AR
+    else:
+        pool = (DIFF_UP_EN if kind == "up" else DIFF_DOWN_EN) if en else \
+            (DIFF_UP_AR if kind == "up" else DIFF_DOWN_AR)
+    if en:
+        return low in pool
+    return low in pool or _ar_strip(low) in pool
+
+
+def _negated(text, pos, lang):
+    before = str(text or "")[:pos]
+    cut = 0
+    for c in CLAUSE_CUTS:
+        i = before.rfind(c)
+        if i >= 0:
+            cut = max(cut, i + len(c))
+    return any(_is_neg(w, lang) for w, _s, _e in _words(before[cut:]))
+
+
+def _asserted(text, lang, kind):
+    """Every place the text asserts something of this kind, and is not negated in its own clause."""
+    return [(w, s) for w, s, _e in _words(text) if _matches(w, kind, lang) and not _negated(text, s, lang)]
+
+
+def _claims(body, lang, kind):
+    return bool(_asserted(body, lang, kind))
+
+
+def _claims_significance(body, words=None, lang="ar"):
     """True when the text says something is significant.
 
-    "النتيجة مش دالة" is the opposite of a significance claim, and a checker that only looks for the substring "مش"
-    would either miss a real claim (the letters inside المشاركين) or read a claim where there is none (the letters
-    inside إلا). Negation is matched as a word, over a window wide enough to hold "not statistically".
+    "النتيجة مش دالة" is the opposite of a significance claim, and the check reads words rather than letters: the "مش"
+    inside المشاركين and the "لا" inside إلا are not negations, while ولم, ولا, فلا and ومش are.
     """
-    return _claims(body, words)
+    return _claims(body, lang, "sig")
 
 
-def _claims_direction(body):
+def _claims_direction(body, lang="ar"):
     """"up" or "down" when the text asserts a direction, else None."""
-    up, down = _claims(body, DIFF_UP), _claims(body, DIFF_DOWN)
+    up, down = _claims(body, lang, "up"), _claims(body, lang, "down")
     if up and not down:
         return "up"
     if down and not up:
@@ -611,82 +685,172 @@ def _norm_sent(s):
     return re.sub(r"\s+", " ", str(s or "")).strip()
 
 
-def check_text(text, results, lang="ar", sources=None):
-    """Check prose against the results -> {ok, unexplained, unattributed, significance_claim, direction_claim, reasons}.
+def _has_content(body):
+    """True when something is left of a sentence once its citation is taken out."""
+    return any(len(w) >= 2 for w, _s, _e in _words(body))
 
-    Three rules, each of them a way the prose could claim more than the engine knows:
-     - a number in a sentence the engine did not write has to be a value the engine computed, whole. The engine's own
-       result sentences pass as they stand: they are the only place degrees of freedom, a confidence level or a table
-       shape may appear;
-     - a number in a sentence that cites a source has to be in that source's own text. It is not enough that the same
-       value came out of the engine's arithmetic: that is how the student's own t and p end up attributed to a
-       published study;
-     - "significant", and any claim about which group is higher, has to agree with what was computed. A test that did
-       not run cannot be called significant, and a direction is checked against the sign of the statistic.
+
+def _cited_sources(sentence, sources):
+    """-> (the sources this sentence cites, the citations that matched none of them)."""
+    from . import bind
+    matched, unmatched = [], []
+    for c in bind.citations_in(sentence):
+        hits, _note = bind.resolve(c.get("name"), c.get("year"), sources or [])
+        if not hits:
+            unmatched.append(c.get("raw") or c.get("name") or "")
+            continue
+        for h in hits:
+            if h not in matched:
+                matched.append(h)
+    return matched, unmatched
+
+
+def _evidenced(texts, kind, lang):
+    """True when one of the cited abstracts itself makes a claim of this kind.
+
+    The abstract is read in its own language, not the document's: an Arabic sentence citing an English abstract is
+    evidenced by the English words in it.
     """
-    allowed = allowed_numbers(results)
-    own = set(_norm_sent(paragraph(r, lang)) for r in (results or []))
-    src_pools = []
-    for src in sources or []:
-        vals = set()
-        for tok in NUM_RE.findall(str((src or {}).get("text") or "")):
+    kinds = ("dir", "up", "down") if kind == "dir" else (kind,)
+    for t in texts:
+        for k in kinds:
+            if _asserted(t, "ar", k) or _asserted(t, "en", k):
+                return True
+    return False
+
+
+def _pool_numbers(texts):
+    out = set()
+    for t in texts:
+        for tok in NUM_RE.findall(str(t or "")):
             v = _canon(tok)
             if v is not None:
-                vals.add(round(v, 6))
-        src_pools.append(vals)
+                out.add(round(v, 6))
+    return out
 
-    unexplained, unattributed = [], []
+
+def _direction_reason(body, results, lang):
+    """A direction claim, checked only where it can be: a t test whose mean the sentence names.
+
+    F and chi-square are always positive, so their sign says nothing about which group is higher, and a sentence that
+    names neither mean is not about a comparison the engine can identify. Both cases are left alone rather than checked
+    against the wrong number.
+    """
+    want = _claims_direction(body, lang)
+    if not want:
+        return None
+    nums = set()
+    for tok in NUM_RE.findall(body):
+        v = _canon(tok)
+        if v is not None:
+            nums.add(round(v, 6))
+    for r in results or []:
+        v = (r or {}).get("values") or {}
+        if (r or {}).get("test") != "t_test" or not v:
+            continue
+        means = [v.get("mean1", v.get("mean")), v.get("mean2")]
+        means = [round(float(m), 6) for m in means if isinstance(m, (int, float))]
+        if len(means) < 2:
+            continue
+        named = [m for m in means if m in nums]
+        if len(named) != 1:
+            continue
+        if (want == "up") != (named[0] == max(means)):
+            return ("the text says a group is %s but the mean it names is the %s of the two"
+                    % ("higher" if want == "up" else "lower", "lower" if want == "up" else "higher")
+                    if str(lang).lower().startswith("en")
+                    else "النص بيقول إن مجموعة %s والمتوسط اللي ذكره هو %s في الاتنين"
+                         % ("أعلى" if want == "up" else "أقل", "الأقل" if want == "up" else "الأعلى"))
+    return None
+
+
+def check_text(text, results, lang="ar", sources=None):
+    """Check prose against the results, and against the sources it cites
+    -> {ok, unexplained, unattributed, unevidenced, fragments, unknown_citations, significance_claim,
+        direction_claim, reasons}.
+
+    The rules, each one a way the prose could claim more than the engine knows:
+     - a number in a sentence the engine did not write has to be a value the engine computed, whole. The engine's own
+       result sentences pass as they stand, and they are the only place a degree of freedom, a confidence level, a
+       table shape, the declared level or a null value may appear;
+     - a sentence that cites a source is checked against that source's own abstract: its numbers have to be there, and
+       so does any claim word. "Hassan (2020) also found a significant difference" is refused unless Hassan's abstract
+       says so, because the student's own significance is not Hassan's finding;
+     - a citation with nothing around it is not a sentence, and an unparsable number is refused rather than skipped;
+     - "significant" has to agree with what was computed: a test that did not run cannot be called significant, and a
+       direction is checked against the mean the sentence names, in a t test where a sign means something.
+    """
+    en = str(lang).lower().startswith("en")
+    allowed = allowed_numbers(results)
+    own = set(_norm_sent(paragraph(r, lang)) for r in (results or []))
+    unexplained, unattributed, unevidenced, fragments, unknown = [], [], [], [], []
+    own_bodies = []
+
     for sent in _sentences(text):
         if _norm_sent(sent) in own:
             continue
         body = claims.strip_citations(sent)
-        if _citations_in(sent):
-            pool = set()
-            for vals in src_pools:
-                pool |= vals
+        cites = _citations_in(sent)
+        if cites:
+            matched, unmatched = _cited_sources(sent, sources)
+            if unmatched:
+                unknown.extend(unmatched)
+                continue
+            texts = [str((s or {}).get("text") or "") for s in matched]
+            pool = _pool_numbers(texts)
             for tok in NUM_RE.findall(body):
                 v = _canon(tok)
-                if v is not None and round(v, 6) not in pool:
+                if v is None or round(v, 6) not in pool:
                     unattributed.append(tok)
+            for kind in ("sig", "up", "down", "dir"):
+                for w, _pos in _asserted(body, lang, kind):
+                    if not _evidenced(texts, kind, lang):
+                        unevidenced.append(w)
+            if not _has_content(body):
+                fragments.append(sent.strip())
             continue
+        own_bodies.append(body)
         for tok in NUM_RE.findall(body):
             v = _canon(tok)
-            if v is not None and round(v, 6) not in allowed:
+            if v is None or round(v, 6) not in allowed:
                 unexplained.append(tok)
 
-    body = claims.strip_citations(str(text or ""))
-    words = SIG_WORDS_EN if str(lang).lower().startswith("en") else SIG_WORDS_AR
-    said_sig = _claims_significance(body, words)
+    said_sig = _claims(str(text or ""), lang, "sig")
+    own_sig = any(_claims(b, lang, "sig") for b in own_bodies)
     any_sig = any((r.get("values") or {}).get("significant") for r in results or [])
+    direction_claim = None
+    direction_bad = None
+    for b in own_bodies:
+        direction_claim = direction_claim or _claims_direction(b, lang)
+        direction_bad = direction_bad or _direction_reason(b, results, lang)
+
     reasons = []
     if unexplained:
-        reasons.append(("numbers no computed result carries: %s" if str(lang).lower().startswith("en") else
+        reasons.append(("numbers no computed result carries: %s" if en else
                         "أرقام مفيش نتيجة محسوبة جابتا: %s") % ", ".join(unexplained[:6]))
     if unattributed:
-        reasons.append(("numbers the cited source does not report: %s" if str(lang).lower().startswith("en") else
+        reasons.append(("numbers the cited source does not report: %s" if en else
                         "أرقام المصدر المستشهد بيه مبيعلنهاش: %s") % ", ".join(unattributed[:6]))
-    if said_sig and not any_sig:
+    if unevidenced:
+        reasons.append(("claims the cited source does not make: %s" if en else
+                        "كلام المصدر المستشهد بيه مبيقولوش: %s") % ", ".join(unevidenced[:6]))
+    if fragments:
+        reasons.append(("a citation on its own is not a sentence: %s" if en else
+                        "استشهاد لوحده مش جملة: %s") % "; ".join(fragments[:2]))
+    if unknown:
+        reasons.append(("a citation that matches no verified source: %s" if en else
+                        "استشهاد مش بيرجع لمصدر متحقق: %s") % ", ".join(unknown[:3]))
+    if own_sig and not any_sig:
         reasons.append("the text claims significance but no computed result is significant"
-                       if str(lang).lower().startswith("en") else "النص بيقول إن النتيجة دالة ومفيش نتيجة محسوبة دالة")
-    if said_sig and any(r.get("status") != COMPUTED for r in results or []) and not any_sig:
+                       if en else "النص بيقول إن النتيجة دالة ومفيش نتيجة محسوبة دالة")
+    if own_sig and any(r.get("status") != COMPUTED for r in results or []) and not any_sig:
         reasons.append("a test that was not run cannot be called significant"
-                       if str(lang).lower().startswith("en") else "اختبار ماتعملش مينفعش يتقال عليه دال")
-
-    want = _claims_direction(body)
-    signs = []
-    for r in results or []:
-        v = r.get("values") or {}
-        for k in ("stat", "effect", "r"):
-            if isinstance(v.get(k), (int, float)) and not isinstance(v.get(k), bool) and v[k] == v[k]:
-                signs.append(1 if v[k] > 0 else (-1 if v[k] < 0 else 0))
-                break
-    if want and signs and all(sg != (1 if want == "up" else -1) for sg in signs):
-        reasons.append("the text says one group is %s but every computed statistic points the other way"
-                       % ("higher" if want == "up" else "lower") if str(lang).lower().startswith("en")
-                       else "النص بيقول إن مجموعة %s والاحصاء المحسوب كله في الاتجاه التاني"
-                            % ("أعلى" if want == "up" else "أقل"))
+                       if en else "اختبار ماتعملش مينفعش يتقال عليه دال")
+    if direction_bad:
+        reasons.append(direction_bad)
     return {"ok": not reasons, "unexplained": unexplained, "unattributed": unattributed,
-            "significance_claim": said_sig, "direction_claim": want, "reasons": reasons}
+            "unevidenced": unevidenced, "fragments": fragments, "unknown_citations": unknown,
+            "significance_claim": said_sig, "direction_claim": direction_claim, "reasons": reasons}
 
 
 def summary(results, lang="ar"):

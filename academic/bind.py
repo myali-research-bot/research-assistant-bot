@@ -26,8 +26,7 @@ UNSUPPORTED = "unsupported"        # a number the cited source never reports
 UNCITED = "uncited"                # no citation at all
 UNKNOWN_SOURCE = "unknown_source"  # a citation that matches no source in the verified pool
 ENGINE_NUMBER = "engine_number"    # a statistic the engine computed, inside a sentence attributed to a source
-CONTAMINATED = "contaminated"      # a citation in a section that placed the engine's numbers in its own sentences
-STATUSES = (SUPPORTED, UNCHECKED, UNSUPPORTED, UNCITED, UNKNOWN_SOURCE, ENGINE_NUMBER, CONTAMINATED)
+STATUSES = (SUPPORTED, UNCHECKED, UNSUPPORTED, UNCITED, UNKNOWN_SOURCE, ENGINE_NUMBER)
 DELIVERABLE = (SUPPORTED, UNCHECKED)
 
 WHY_AR = {
@@ -37,7 +36,6 @@ WHY_AR = {
     UNCITED: "الجملة من غير استشهاد",
     UNKNOWN_SOURCE: "الاستشهاد مش بيرجع لمصدر متحقق في القائمة",
     ENGINE_NUMBER: "فيه رقم حسبه المحرك، وأرقام المحرك مبتتنسبش لمصدر",
-    CONTAMINATED: "المبحث ده حط أرقام المحرك في جمل من عند الكاتب، فالاستشهاد ده مش مضمون إنه منفصل عنها",
 }
 WHY_EN = {
     SUPPORTED: "bound to its source",
@@ -46,8 +44,6 @@ WHY_EN = {
     UNCITED: "no citation",
     UNKNOWN_SOURCE: "the citation matches no verified source in the list",
     ENGINE_NUMBER: "a number the engine computed itself, which is never attributed to a source",
-    CONTAMINATED: "the section placed the engine's numbers in the writer's own sentences, so this citation cannot be "
-                  "kept apart from them",
 }
 
 YEAR = r"(?:1[89]\d{2}|20\d{2})"
@@ -269,18 +265,13 @@ def bind_text(text, sources, lang="ar", engine_numbers=None):
     `text` is what may be printed: only the sentences that are deliverable, in their original order. `ok` is True
     only when nothing was blocked and at least one sentence survived.
 
-    The section is read as a whole for one reason: a writer that puts the engine's numbers in its own prose can split
-    the number and the citation into two sentences ("t(8) = 4.00." then "this agrees with Hassan (2020).") and every
-    sentence would pass on its own. Once a section has placed an engine number outside the engine's own sentences,
-    none of its citations can be trusted to keep the two apart, so all of them are refused together.
+    A section that placed the engine's numbers in the writer's own prose is recorded as `contaminated` for the
+    manifest: it is a fact about how the writer worked, not a verdict on the sentences. The sentences themselves are
+    judged one by one, because a number in the writer's prose can never reach a reader anyway (uncited it is UNCITED,
+    cited it is ENGINE_NUMBER), and the misleading case carries no number at all - which is what check_text is for.
     """
     recs = [bind_sentence(s, sources, engine_numbers) for s in split_sentences(text)]
     leaked = [r["text"] for r in recs if r["status"] == ENGINE_NUMBER]
-    if leaked:
-        for r in recs:
-            if r["status"] in DELIVERABLE:          # a sentence that would otherwise have been printed
-                r["status"] = CONTAMINATED
-                r["why"] = why(CONTAMINATED)
     counts = {k: 0 for k in STATUSES}
     for r in recs:
         counts[r["status"]] = counts.get(r["status"], 0) + 1

@@ -242,6 +242,51 @@ ok(not litreview.verify(ceil[0], rows_ns2, [SURVEY, SURVEY2, sampled]),
    "and stops holding once every study reports a sample")
 
 
+# ---------------------------------------------------------------- a site is not a sample
+ok(litreview.sample_of("A sample of 3 schools took part.") == {},
+   "a sample of three schools is a site count, not a sample", litreview.sample_of("A sample of 3 schools took part."))
+ok(litreview.sample_of("\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629 3 \u0645\u062f\u0631\u0633\u0629.") == {},
+   "and an Arabic school is not one either, though its name begins with the word for a teacher",
+   litreview.sample_of("\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629 3 \u0645\u062f\u0631\u0633\u0629."))
+ar_label = litreview.sample_of("\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629 300 \u0637\u0627\u0644\u0628.")
+ok(ar_label.get("n") == 300,
+   "the Arabic labelled form reads as a sample, in the spelling the text is normalised to", ar_label)
+ok(litreview.sample_of("\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629 300.").get("n") == 300,
+   "and it is the label that reads it, with no participant word after the number",
+   litreview.sample_of("\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629 300."))
+ok(litreview.sample_of("Sample 2 included 40 students.") == {"n": 40, "phrase": "40 students"},
+   "a numbered sample is not its size; the count of people is",
+   litreview.sample_of("Sample 2 included 40 students."))
+ok(litreview.sample_of("The sample size was 1,200 students.")["n"] == 1200,
+   "and a real sample size still reads", litreview.sample_of("The sample size was 1,200 students."))
+site_pool = [src(11, "Hassan", 2020, "A questionnaire survey: a sample of 3 schools took part."),
+             src(12, "Okafor", 2019, "A cross-sectional survey of 120 students at a university took part.")]
+rows_site, rep_site = litreview.table(site_pool)
+ok(rep_site["missing_sample"] == ["S11"], "a study whose sample is a site count reports no sample", rep_site)
+gaps_site = litreview.gaps(rows_site, site_pool, "ar", sample_ceiling=100)
+ok(not any(g["kind"] == "sample_ceiling" and g["check"].get("ceiling") == 3 for g in gaps_site),
+   "so no ceiling is computed from three schools", [g["check"] for g in gaps_site])
+
+# ---------------------------------------------------------------- a population gap from a set read only partly
+NODESIGN2 = src(13, "Rashad", 2022, "A total of 180 pupils took part in the study.")
+pop_pool = [SURVEY, SURVEY2, NODESIGN2]
+rows_pop, _rp = litreview.table(pop_pool)
+gaps_pop = litreview.gaps(rows_pop, pop_pool, "ar")
+pop_gap = [g for g in gaps_pop if g["check"].get("populations")][0]
+ok(pop_gap["kind"] == "gap_unverified",
+   "a population gap from a set the engine could not classify is unverified, not asserted", pop_gap)
+ok("S13" in pop_gap["text"], "and the study it could not read is named", pop_gap["text"])
+ok(litreview.verify(pop_gap, rows_pop, pop_pool), "and the unverified line is recomputable")
+readable2 = src(13, "Rashad", 2022, "A survey of 180 pupils took part in the study.")
+rows_pop2, _ = litreview.table([SURVEY, SURVEY2, readable2])
+ok(not litreview.verify(pop_gap, rows_pop2, [SURVEY, SURVEY2, readable2]),
+   "once that study can be classified, the unverified line no longer holds")
+gaps_pop2 = litreview.gaps(rows_pop2, [SURVEY, SURVEY2, readable2], "ar")
+pop2 = [g for g in gaps_pop2 if g["check"].get("populations")]
+ok(all(g["kind"] == "populations_absent" for g in pop2),
+   "and with every study readable the absence is asserted again", [g["kind"] for g in pop2])
+
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ SOURCES = [
      "surname": "Okafor", "year": 2019, "status": "verified",
      "text": "A total of 250 pupils in two districts took part."},
 ]
-GOOD = ("كان الفرق بين المجموعتين دالاً إحصائياً (Hassan, 2020). "
+GOOD = ("زاد التحصيل اللغوي بنسبة 45% بعد التدخل (Hassan, 2020). "
         "وشارك 250 تلميذا في الدراسة (Okafor, 2019).")
 
 
@@ -47,7 +47,7 @@ sec = results.produce_results_section("أثر التدخل", [T], SOURCES, w, la
 ok(sec.deliverable() is True, "a computed result plus prose that stays inside it is deliverable",
    (sec.counts(), sec.missing, sec.final_check))
 ok("t(8) = 4.00" in sec.text and "p = 0.004" in sec.text, "the statistics sentence is in the section", sec.text[:200])
-ok("دالاً إحصائياً" in sec.text, "and the discussion prose follows it", sec.text[-200:])
+ok("45%" in sec.text, "and the discussion prose follows it", sec.text[-200:])
 ok(sec.counts()["computed"] == 1 and sec.counts()["significant"] == 1, "the counts say what was computed", sec.counts())
 ok("4.00" in w.prompts[0] and "p = 0.004" in w.prompts[0],
    "the writer was given the computed numbers and told to use no other", w.prompts[0][-400:])
@@ -123,19 +123,19 @@ ok(sec_i.deliverable() is True, "the statistics still stand on their own", sec_i
 
 # ---------------------------------------------------------------- English
 sec_en = results.produce_results_section("Intervention effect", [T], SOURCES, Writer(
-    "The difference was significant (Hassan, 2020)."), lang="en")
+    "Vocabulary retention rose by 45% after the intervention (Hassan, 2020)."), lang="en")
 ok(sec_en.deliverable() is True, "the English section is deliverable", sec_en.counts())
 ok(sec_en.heading == "Results", "with the English heading", sec_en.heading)
-ok("t(8) = 4.00" in sec_en.text and "significant" in sec_en.text, "and the same two halves", sec_en.text)
+ok("t(8) = 4.00" in sec_en.text and "45%" in sec_en.text, "and the same two halves", sec_en.text)
 sec_en_none = results.produce_results_section("Intervention effect", [], SOURCES, Writer(""), lang="en")
 ok(results.NO_DATA_EN in sec_en_none.text, "and the no-data sentence in English", sec_en_none.text)
 
 # ---------------------------------------------------------------- the engine's own numbers stay in its own sentences
-BORROWED = "أظهرت النتائج أن الفرق دال عند 0.05 (Hassan, 2020)."
+BORROWED = "أظهرت النتائج أن الفرق دال عند 4.00 (Hassan, 2020)."
 w_b = Writer(BORROWED, BORROWED)
 sec_b = results.produce_results_section("أثر التدخل", [T], SOURCES, w_b, lang="ar")
-ok("دال عند 0.05" not in sec_b.text,
-   "a sentence that lends the engine's own level to a published study never reaches the section", sec_b.text)
+ok("دال عند 4.00" not in sec_b.text,
+   "a sentence that lends the engine's own statistic to a published study never reaches the section", sec_b.text)
 ok(any(d["kind"] == "sentence" for d in sec_b.dropped), "and the refusal is recorded in the manifest",
    [d["kind"] for d in sec_b.dropped])
 ok(sec_b.deliverable() is True, "while the computed statistics still stand on their own", sec_b.counts())
@@ -150,27 +150,35 @@ blk_ar = results.stats_block([T], "ar")
 ok("ممنوع تحط" in blk_ar and "استشهاد" in blk_ar,
    "the writer is told the engine's numbers must not go in a sentence that carries a citation", blk_ar[-200:])
 blk_en = results.stats_block([T], "en")
-ok("never place any of them in a sentence that carries a citation" in blk_en,
+ok("never place any of these numbers in a sentence that carries a citation" in blk_en,
    "and told the same in English", blk_en[-200:])
+ok("write none of these numbers" in blk_en and "اوصف النتيجة بكلامك من غير أرقام" in blk_ar,
+   "and told to describe the results without copying the numbers at all", (blk_en[:200], blk_ar[:200]))
 w_p = Writer(GOOD)
 results.produce_results_section("أثر التدخل", [T], SOURCES, w_p, lang="ar")
 ok(w_p.prompts and all("ممنوع تحط" in p for p in w_p.prompts),
    "and that instruction is in every prompt the writer is given", len(w_p.prompts))
 
-# the split the binder has to catch: the number in one sentence, the citation in the next
-SPLIT = "أظهرت النتائج فروقاً دالة عند 0.05. وتتفق النتيجة مع ما وجده (Hassan, 2020)."
+# ---------------------------------------------------------------- a claim is only as good as the source that made it
+CLAIMED = "كان الفرق بين المجموعتين دالاً إحصائياً كما وجد (Hassan, 2020)."
+w_c = Writer(CLAIMED, CLAIMED)
+sec_c = results.produce_results_section("أثر التدخل", [T], SOURCES, w_c, lang="ar")
+ok("Hassan" not in sec_c.text,
+   "the student's own significance is not attributed to a published study", sec_c.text[-200:])
+ok(any("كلام المصدر" in str(d.get("reason") or "") for d in sec_c.dropped),
+   "and the refusal says the cited source does not say it", [d.get("reason") for d in sec_c.dropped])
+ok("t(8) = 4.00" in sec_c.text and sec_c.deliverable() is True,
+   "while the computed statistics still print and the section still stands", sec_c.text[:160])
+
+# the number in one sentence and the citation in the next: the number sentence is refused on its own, and the
+# citation is judged on its own words, which is what the manifest flag records without costing the discussion
+SPLIT = "أظهرت النتائج فروقاً دالة عند 4.00. وتتفق النتيجة مع ما وجده (Hassan, 2020)."
 w_s = Writer(SPLIT, SPLIT)
 sec_s = results.produce_results_section("أثر التدخل", [T], SOURCES, w_s, lang="ar")
-ok("Hassan" not in sec_s.text,
-   "a discussion that splits the engine's number from the citation is not printed", sec_s.text[-200:])
-ok(sec_s.narrative.text == "" and not any(int(v) for v in sec_s.narrative.counts.values()),
-   "the discussion it kept is empty and counts nothing", sec_s.narrative.counts)
-ok(any("المحرك" in str(d.get("reason") or "") for d in sec_s.dropped),
-   "and the refusal says the engine's numbers were placed in the writer's own sentences",
-   [d.get("reason") for d in sec_s.dropped])
-ok("t(8) = 4.00" in sec_s.text and sec_s.deliverable() is True,
-   "while the computed statistics still print and the section still stands", sec_s.text[:160])
-
+ok("دالة عند 4.00" not in sec_s.text, "the sentence carrying the engine's number is not printed", sec_s.text[-200:])
+ok(any(d["kind"] == "sentence" for d in sec_s.dropped), "and it is recorded as dropped", len(sec_s.dropped))
+ok(sec_s.narrative.counts.get("supported", 0) == 1,
+   "while the citation beside it is judged on its own words", sec_s.narrative.counts)
 
 # ---------------------------------------------------------------- the manifest counts the text that was printed
 m_ok = sec.manifest()

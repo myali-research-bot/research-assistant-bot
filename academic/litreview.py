@@ -54,11 +54,24 @@ _NUM_TOK = r"\d{1,3}(?:[,\u066c]\d{3})+|\d{1,6}"
 SAMPLE_RE = re.compile(r"(?<![\d.,\u066c])(" + _NUM_TOK + r")(?![\d])")
 # a sample stated as a labelled quantity: "N = 250", "sample size 1,200", "حجم العينة 300". The number has to be the
 # one the label counts, and a percentage is not a sample
-SAMPLE_LABEL = re.compile(r"(?:^|[^\w\u0600-\u06ff])(n|sample size|total sample|sample|\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629|"
-                          r"\u0639\u062f\u062f \u0627\u0644\u062d\u0627\u0644\u0627\u062a)\s*"
+# the Arabic labels are written in their normalised spelling, because the sentence is normalised before it is read and
+# a pattern written with the original spelling can never match the text it is matched against
+AR_SAMPLE_LABELS = ("\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629", "\u0639\u062f\u062f \u0627\u0644\u062d\u0627\u0644\u0627\u062a")
+SAMPLE_LABEL = re.compile(r"(?:^|[^\w\u0600-\u06ff])(n|sample size|total sample|sample|"
+                          + "|".join(re.escape(norm_arabic(w)) for w in AR_SAMPLE_LABELS) + r")\s*"
                           r"(?:=|:|\bof\b|\bwas\b|\bwere\b|\u0628\u0644\u063a|\u0628\u0644\u063a\u062a)?\s*"
                           r"(" + _NUM_TOK + r")(?![\d.,]*\s*[%\u066a])", re.I)
 SAMPLE_STOP = {"for", "of", "by", "in", "from", "with", "and", "to", "في", "من", "على", "بين", "و", "الى", "إلى"}
+# a site is not a sample: "a sample of 3 schools" is three places, and reading it as n = 3 makes a ceiling line false
+SITE_WORDS = ("school", "schools", "district", "districts", "class", "classes", "site", "sites", "schools.", "grade",
+              "grades", "centre", "centers", "centres", "مدرسة", "مدارس", "صف", "صفوف", "منطقة", "مناطق", "موقع",
+              "مواقع", "فصل", "فصول")
+# the sentence is normalised before the word is read, and a school normalises to the spelling of a teacher's first three
+# letters: the comparison is made on the normalised form so that a school is still a place and not a sample
+SITE_WORDS_NORM = frozenset(norm_arabic(w).lower() for w in SITE_WORDS)
+# what may follow a labelled count and still leave it a count: a participant word, a neutral word, or the end
+SAMPLE_FOLLOWERS = ("in", "of", "from", "who", "and", "took", "completed", "were", "was", "participated", "each",
+                    "per", "في", "من", "شارك", "شاركوا", "تم", "و")
 WS_RE = re.compile(r"\s+")
 
 
@@ -110,15 +123,25 @@ def sample_of(text):
     first leaves the second study looking like one that reports no sample at all.
     """
     t = _norm(text)
-    m = SAMPLE_LABEL.search(t)
-    if m:
+    for m in SAMPLE_LABEL.finditer(t):
         n = _int_of(m.group(2))
-        if n > 0:
-            return {"n": n, "phrase": WS_RE.sub(" ", t[m.start(1):m.end(2)]).strip()}
+        if n <= 0:
+            continue
+        rest = t[m.end(2):].strip()
+        word = re.sub(r"[^\w\u0600-\u06ff]", "", rest.split()[0]) if rest.split() else ""
+        if word and word.lower() in SITE_WORDS_NORM:
+            continue                     # "a sample of 3 schools" is a site count, not a sample of three people
+        if word and not (_is_participant(word) or word.lower() in SAMPLE_FOLLOWERS):
+            continue                     # "Sample 2 included 40 students" names a sample, not its size
+        if rest[:1] and rest[:1] in ".:;,!؟":
+            pass
+        return {"n": n, "phrase": WS_RE.sub(" ", t[m.start(1):m.end(2)]).strip()}
     for m in SAMPLE_RE.finditer(t):
         tail = [re.sub(r"[^\w\u0600-\u06ff]", "", w) for w in t[m.end():m.end() + 40].split()]
         tail = [w for w in tail if w]
         for j, word in enumerate(tail[:2]):
+            if word.lower() in SITE_WORDS_NORM:
+                break                # "3 schools" counts places, and a school is not a participant however it is spelled
             if not _is_participant(word):
                 continue
             # the number has to be the one the participant word counts: an intervening number or a preposition
@@ -248,6 +271,8 @@ def gaps(rows, sources, lang="ar", sample_ceiling=100):
     # could not read it. Counting it as "no design" is what turns an unread study into an asserted gap
     unread_design = [r["id"] for r in rows if not r["has_evidence"] or "design" in r["missing"]]
     unread_sample = [r["id"] for r in rows if not r["has_evidence"] or "sample" in r["missing"]]
+    # a study the engine could not classify was read only partly, so its silence about a population is not evidence
+    unread_any = list(unread_design)
     used = {r["design"] for r in rows if r["design"]}
     absent = [k for k, _a, _e, _w in DESIGNS if k not in used]
     if rows and absent:
@@ -292,18 +317,19 @@ def gaps(rows, sources, lang="ar", sample_ceiling=100):
         absent_pops = [k for k, _a, _e, words in POPULATIONS if not any(any(w in t for w in words) for t in texts)]
         if absent_pops:
             labels = ", ".join(_pop_label(k, lang) for k in absent_pops)
-            if unread:
-                text = ("Whether any study in this set covers these populations cannot be verified, because %s has no "
-                        "readable abstract: %s (%s)." % (", ".join(unread), labels, _cites(rows, ids_all)) if en
-                        else "مش قادرين نتأكد إن فيه دراسة في المجموعة دي عن الفئات دي ولا لأ، لأن %s ملهاش ملخص "
-                             "مقروء: %s (%s)." % ("، ".join(unread), labels, _cites(rows, ids_all)))
+            if unread_any:
+                text = ("Whether any study in this set covers these populations cannot be verified, because %s could "
+                        "not be read as a study: %s (%s)." % (", ".join(unread_any), labels, _cites(rows, ids_all)) if en
+                        else "مش قادرين نتأكد إن فيه دراسة في المجموعة دي عن الفئات دي ولا لأ، لأن %s ماتقريش كدراسة: "
+                             "%s (%s)." % ("، ".join(unread_any), labels, _cites(rows, ids_all)))
                 kind = "gap_unverified"
             else:
                 text = ("No study in this set is about any of: %s (%s)." % (labels, _cites(rows, ids_all)) if en
                         else "مفيش دراسة في المجموعة دي عن أي من: %s (%s)." % (labels, _cites(rows, ids_all)))
                 kind = "populations_absent"
             lines.append({"text": text, "kind": kind, "ids": list(ids_all),
-                          "check": {"kind": kind, "populations": list(absent_pops), "ids": list(ids_all)}})
+                          "check": {"kind": kind, "populations": list(absent_pops), "ids": list(ids_all),
+                                    "unread": list(unread_any)}})
     return lines
 
 
@@ -338,7 +364,8 @@ def verify(line, rows, sources):
         return not unread and not [r for r in rows if "design" in r["missing"]] and \
             design_absent(list(chk.get("designs") or []))
     if kind == "populations_absent":
-        return not unread and population_absent(list(chk.get("populations") or []))
+        return (not unread and not [r for r in rows if "design" in r["missing"]]
+                and population_absent(list(chk.get("populations") or [])))
     if kind == "gap_unverified":
         keys = list(chk.get("designs") or [])
         if keys:
@@ -346,7 +373,9 @@ def verify(line, rows, sources):
             stored = list(chk.get("unread") or now)
             return bool(now) and design_absent(keys) and sorted(now) == sorted(stored)
         keys = list(chk.get("populations") or [])
-        return bool(unread) and population_absent(keys)
+        now = [r["id"] for r in rows if not r["has_evidence"] or "design" in r["missing"]]
+        stored = list(chk.get("unread") or now)
+        return bool(now) and sorted(now) == sorted(stored) and population_absent(keys)
     if kind == "samples":
         return (len([r for r in rows if r["sample"]]) == int(chk.get("count", -1))
                 and len(rows) == int(chk.get("studies", -1)))
@@ -387,8 +416,7 @@ class LitReview:
                 "narrative_supported": int((n.counts or {}).get(bind.SUPPORTED, 0)) if n is not None else 0,
                 "narrative_unchecked": int((n.counts or {}).get(bind.UNCHECKED, 0)) if n is not None else 0,
                 "narrative_refused": sum(int((n.counts or {}).get(k, 0)) for k in
-                                         (bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE,
-                                          bind.CONTAMINATED)) if n is not None else 0}
+                                         (bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE)) if n is not None else 0}
 
     def deliverable(self):
         """A review is deliverable when its narrative passed the binder, nothing stale was printed, and the set has

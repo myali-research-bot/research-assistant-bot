@@ -8,7 +8,7 @@ computation produced.
 """
 import math, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from academic import dist, stats
+from academic import dist, results, stats
 
 FAIL, N = [], [0]
 def ok(c, n, x=""):
@@ -109,9 +109,12 @@ ok("p =" in stats.paragraph(t, "en") and "t(8) = 4.00" in stats.paragraph(t, "en
 
 # ---------------------------------------------------------------- prose against the results
 res = [t, a]
-ok(stats.check_text("كان الفرق بين المجموعتين دالاً إحصائياً عند 0.05.", res)["ok"] is True,
+ok(stats.check_text("كان الفرق بين المجموعتين دالاً إحصائياً.", res)["ok"] is True,
    "a sentence with no invented number and a real significant result passes",
-   stats.check_text("كان الفرق بين المجموعتين دالاً إحصائياً عند 0.05.", res))
+   stats.check_text("كان الفرق بين المجموعتين دالاً إحصائياً.", res))
+ok(stats.check_text("النتيجة دالة عند 0.05.", res)["ok"] is False,
+   "but the declared level is not a licence for that digit in the prose",
+   stats.check_text("النتيجة دالة عند 0.05.", res))
 bad = stats.check_text("كان الفرق دالاً عند p = 0.01 وفي عينة من 400 طالب.", res)
 ok(bad["ok"] is False, "a p-value and a sample size no computation produced are refused", bad)
 ok("0.01" in bad["unexplained"] and "400" in bad["unexplained"], "and both are named", bad["unexplained"])
@@ -126,8 +129,12 @@ ok(stats.check_text("النتيجة مش دالة إحصائياً.", quiet)["ok
 only_skipped = stats.check_text("النتيجة دالة إحصائياً عند 0.05.", [n1])
 ok(only_skipped["ok"] is False, "a test that was not run cannot be called significant", only_skipped)
 
-year_ok = stats.check_text("اتفق مع ما ذكره حسن (2020) عن الفرق.", res)
+CITED = [{"id": "S1", "doi": "10.1/a", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
+          "text": "The intervention raised retention by 45% in 3 schools."}]
+year_ok = stats.check_text("اتفق مع ما ذكره (Hassan, 2020) عن الفرق.", res, sources=CITED)
 ok(year_ok["ok"] is True, "a citation year is not read as a statistic", year_ok)
+ok(stats.check_text("اتفق مع ما ذكره (Hassan, 2020) عن الفرق.", res)["ok"] is False,
+   "and a citation with no source list to resolve it against is refused, not waved through")
 
 # ---------------------------------------------------------------- a study's reported values, gated on its abstract
 SRC = {"id": "S1", "doi": "10.1/a",
@@ -241,15 +248,20 @@ neg_ar = stats.check_text("النتيجة مش دالة إحصائياً.", [non
 ok(neg_ar["ok"] is True, "and so is the Arabic negation", neg_ar)
 down = stats.t_test([1, 2, 3, 4, 5], [5, 6, 7, 8, 9])
 ok(down["values"]["stat"] < 0, "the second fixture's statistic points down")
-up_claim = stats.check_text("المجموعة التجريبية أعلى من الضابطة.", [down])
+up_claim = stats.check_text("المجموعة اللي متوسطها 3.00 أعلى من التانية.", [down])
 ok(up_claim["direction_claim"] == "up" and up_claim["ok"] is False,
-   "a claim that one group is higher is refused when the statistic points the other way", up_claim)
-ok(stats.check_text("المجموعة التجريبية أعلى من الضابطة.", [t])["ok"] is True,
-   "and allowed when it points the same way")
-ok(stats.check_text("المجموعة التجريبية أقل من الضابطة.", [down])["ok"] is True,
+   "a claim that one group is higher is refused when the mean it names is the lower one", up_claim)
+ok(stats.check_text("المجموعة اللي متوسطها 7.00 أعلى من التانية.", [t])["ok"] is True,
+   "and allowed when that mean is the higher one")
+ok(stats.check_text("المجموعة اللي متوسطها 3.00 أقل من التانية.", [down])["ok"] is True,
    "the matching direction in the other sense passes")
-ok(stats.check_text("The experimental group scored higher than the control group.", [down])["ok"] is False,
-   "and the English direction claim is checked the same way")
+ok(stats.check_text("The group with a mean of 3.00 scored higher than the other.", [down], "en")["ok"] is False,
+   "and the English direction claim is checked the same way",
+   stats.check_text("The group with a mean of 3.00 scored higher than the other.", [down], "en"))
+ok(stats.check_text("المجموعة التجريبية أعلى من الضابطة.", [down])["ok"] is True,
+   "a direction claim that names no mean is not checked against a comparison it does not identify")
+ok(stats.check_text("التصميم أعلى في المجموعة التالتة.", [a])["ok"] is True,
+   "and an F statistic, which is always positive, is never read as a direction")
 
 # ---------------------------------------------------------------- numbers, read as numbers
 ok(stats._canon("1,000") == 1000.0, "1,000 is a thousand, not one", stats._canon("1,000"))
@@ -279,7 +291,8 @@ ok(huge["status"] == stats.NOT_RUN and "cells" in huge["reason"], "a table too l
 # ---------------------------------------------------------------- engine numbers live in engine sentences only
 ok(stats.check_text(stats.paragraph(t, "ar"), [t])["ok"] is True,
    "the engine's own result sentence passes the gate it is checked by", stats.check_text(stats.paragraph(t, "ar"), [t]))
-hassan = {"id": "S1", "doi": "10.1/a", "text": "The intervention raised vocabulary retention by 45% in 3 schools."}
+hassan = {"id": "S1", "doi": "10.1/a", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
+          "text": "The intervention raised vocabulary retention by 45% in 3 schools."}
 with_cite = "Hassan (2020) reported " + stats.paragraph(t, "en").split(": ", 1)[1]
 gate = stats.check_text(with_cite, [t], sources=[hassan])
 ok(gate["ok"] is False, "the student's own statistics may not be attributed to a published study", gate)
@@ -291,6 +304,67 @@ ci95 = stats.reported_effect(12, 1, 20, 10, 1, 20)
 ci_gate = stats.check_text("الفترة عند مستوى ثقة 95% ضيقة.", [ci95])
 ok(ci_gate["ok"] is False and "95" in ci_gate["unexplained"],
    "the 95 of a confidence level is not a computed value", ci_gate)
+
+
+# ---------------------------------------------------------------- a claim is only as good as the source that made it
+HASSAN_NOSIG = {"id": "S1", "doi": "10.1/a", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
+                "text": "The intervention raised retention by 45% after four weeks."}
+OKAFOR_SIG = {"id": "S2", "doi": "10.1/b", "surname": "Okafor", "authors": ["Okafor, Chidi"], "year": 2019,
+              "text": "A significant difference was found between the groups; the experimental group scored higher."}
+cited_sig = stats.check_text("وجد (Hassan, 2020) فرقاً دالاً إحصائياً.", [t], sources=[HASSAN_NOSIG])
+ok(cited_sig["ok"] is False, "a significance the cited abstract never reports is refused", cited_sig)
+ok(cited_sig["unevidenced"], "and the claim word is named", cited_sig["unevidenced"])
+ok(stats.check_text("Hassan (2020) reported a significant difference between the groups.", [t], "en",
+                    sources=[HASSAN_NOSIG])["ok"] is False,
+   "the same in English", stats.check_text("Hassan (2020) reported a significant difference between the groups.",
+                                           [t], "en", sources=[HASSAN_NOSIG]))
+cited_dir = stats.check_text("والفرق في نفس اتجاه ما وجده (Hassan, 2020).", [t], sources=[HASSAN_NOSIG])
+ok(cited_dir["ok"] is False, "a direction the cited abstract never reports is refused too", cited_dir)
+ok(cited_dir["unevidenced"], "and that claim word is named", cited_dir["unevidenced"])
+bare = stats.check_text("(Hassan, 2020).", [t], sources=[HASSAN_NOSIG])
+ok(bare["ok"] is False and bare["fragments"], "a citation on its own is not a sentence", bare)
+ok(stats.check_text("وجد (Okafor, 2019) فرقاً دالاً إحصائياً.", [t], sources=[OKAFOR_SIG])["ok"] is True,
+   "the honest case passes: the abstract does report the significance",
+   stats.check_text("وجد (Okafor, 2019) فرقاً دالاً إحصائياً.", [t], sources=[OKAFOR_SIG]))
+ok(stats.check_text("وجد (Okafor, 2019) أن المجموعة التجريبية أعلى.", [t], sources=[OKAFOR_SIG])["ok"] is True,
+   "and so does a direction the abstract does report")
+ok(stats.check_text("وجد (Hassan, 2020) أن المجموعة التجريبية أعلى.", [t], sources=[HASSAN_NOSIG])["ok"] is False,
+   "while a direction it does not report is refused")
+
+# ---------------------------------------------------------------- the Arabic forms a student actually writes
+for form in ("دالا", "الدال", "والدالة", "بدلالة", "معنويا"):
+    got = stats.check_text("الفرق بين المجموعتين %s." % form, [nonsig])
+    ok(got["significance_claim"] is True, "'%s' is read as a significance claim" % form, got)
+    ok(got["ok"] is False, "and refused when nothing came out significant", got)
+for form in ("ولم", "ولا", "فلا", "ومش"):
+    got = stats.check_text("النتيجة %s دالة إحصائياً." % form, [nonsig])
+    ok(got["significance_claim"] is False, "'%s' is read as a negation" % form, got)
+    ok(got["ok"] is True, "so the honest null result passes", got)
+cross = stats.check_text("there was no baseline difference, and the post-test gap was significant.", [nonsig], "en")
+ok(cross["significance_claim"] is True and cross["ok"] is False,
+   "an English negation in an earlier clause does not cancel a claim in a later one", cross)
+
+# ---------------------------------------------------------------- numbers that cannot be read fail closed
+unread_num = stats.check_text("العينة كانت 1,2,3 طالب.", [t])
+ok(unread_num["ok"] is False and "1,2,3" in unread_num["unexplained"],
+   "an unparsable number is refused rather than skipped", unread_num)
+cited_unread = stats.check_text("\u0642\u0627\u0644 (Hassan, 2020) \u0625\u0646 1,2,3 \u0645\u0646 \u0627\u0644\u0637\u0644\u0627\u0628 \u0627\u0646\u0633\u062d\u0628\u0648\u0627.", [t],
+                             sources=[HASSAN_NOSIG])
+ok(cited_unread["ok"] is False and "1,2,3" in cited_unread["unattributed"],
+   "an unparsable number in a cited sentence is refused too, not quietly skipped", cited_unread)
+ok(0.05 not in stats.allowed_numbers([t]) and 0.0 not in stats.allowed_numbers([stats.t_test([1, 2, 3], mu=0.0)]),
+   "the declared level and the null value are not licensed in uncited prose",
+   sorted(stats.allowed_numbers([t])))
+
+# ---------------------------------------------------------------- a from_source refusal can be printed
+for name, refusal in (("absent", absent), ("noabs", noabs), ("wrong_pos", wrong_pos), ("shifted", shifted)):
+    ok(stats.verify(refusal) is True, "the %s refusal still verifies" % name, refusal.get("reason"))
+    ok(stats.paragraph(refusal, "en").count("not run") == 1, "and prints as a refusal, not as a result", refusal)
+sec_ref = results.produce_results_section("topic", [absent, t], [], None, lang="en")
+ok("does not report these values as such" in sec_ref.text,
+   "a from_source refusal reaches the results section with its own reason", sec_ref.text[:300])
+ok(not [d for d in sec_ref.dropped if d.get("kind") == "result"],
+   "and is not dropped as unverified", sec_ref.dropped)
 
 
 print()

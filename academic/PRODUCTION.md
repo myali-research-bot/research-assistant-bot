@@ -17,7 +17,6 @@ A sentence reaches a document only when the engine can account for it:
 | `uncited` | no citation at all | no |
 | `unknown_source` | any citation in the sentence matches no work in the verified pool | no |
 | `engine_number` | the sentence carries a value the engine computed itself | no |
-| `contaminated` | a citation in a section that placed the engine's numbers in the writer's own sentences | no |
 
 The pool itself is decided by `verify.py`, the same gate the reference list uses (DOI registered, record matches the
 work, retraction gate). A work that failed it never reaches the writer, so it cannot be cited by accident.
@@ -33,9 +32,10 @@ work, retraction gate). A work that failed it never reaches the writer, so it ca
 - `bind.py` - sentence-level binding and the statuses above. Every citation in a sentence has to resolve, not just
   one of them; a sentence carrying a value the engine computed itself may not cite a source at all (the engine prints
   its numbers in its own sentences), which is what stops the student's t and p from being read as a published
-  study's finding. A section is read as a whole too: once one of its sentences carries an engine number, every
-  citation in that section is refused, because a writer can put the number and the citation in two sentences and
-  each one would pass alone.
+  study's finding. A section that leaks an engine number into the writer's own prose is recorded as `contaminated`
+  in its manifest, which is a fact about how the writer worked; the sentences are still judged one by one, because a
+  leaked number can never reach a reader and the misleading case is a sentence with no number at all, which is what
+  `check_text` is for.
 - `production.py` - `produce_section()`: prompt with the rules and only the verified sources, bind the answer, one
   repair pass with the refused sentences and the reason for each, drop what still fails, return a `Section` with
   counts and a JSON manifest.
@@ -43,11 +43,17 @@ work, retraction gate). A work that failed it never reaches the writer, so it ca
   `1,200 students` and `N = 250` are all read), the comparison of approaches, and the gaps. Every computed line
   carries its check and is recomputed before printing; a study whose abstract could not be read, or whose abstract
   names no design or no sample, turns an absence into an "unverified gap" that names it instead of an assertion.
+  A sample is a count of people: "a sample of 3 schools" is three places, in the labelled form and in the
+  number-plus-participant form alike, and the Arabic labels are matched in the spelling the normaliser produces
+  (حجم العينه), which is the spelling the text actually has.
 - `stats.py` - the tests above `dist.py`, the guards that stop a test running on data that cannot carry it,
   `verify()` (recompute before printing; a NaN, an edited refusal reason or a provenance claim with nothing behind it
-  fails it), `check_text()` (a number in the engine's own sentence is the engine's; anywhere else it has to be a value
-  the engine computed, and in a sentence that cites a source it has to be in that source's abstract; no significance
-  claim and no direction claim the computed statistic does not support), `from_source()` (an effect size recomputed
+  fails it, and a `from_source` refusal is re-checked through `from_source` so its reason can be printed),
+  `check_text()` (a number in the engine's own sentence is the engine's; anywhere else it has to be a value the engine
+  computed; in a sentence that cites a source both the numbers and the claim words - significance, direction - have to
+  be in that source's own abstract, a citation with nothing around it is refused, an unparsable number is refused, and
+  a direction is checked only against the mean the sentence names in a t test, where a sign means something),
+  `from_source()` (an effect size recomputed
   from values a study reports, only when its abstract reports them as those values - a mean as a mean, an SD as an
   SD, an n as an n - and only then does the sentence say "recomputed from the reported values").
 - `results.py` - the results section: the statistical sentences are the engine's, the writer only discusses them and

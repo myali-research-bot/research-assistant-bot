@@ -158,8 +158,7 @@ class Section:
         """A section reaches a document only when nothing in it was refused and it still says something."""
         c = self.counts or {}
         return bool(self.text.strip()) and not any(int(c.get(k, 0)) for k in (bind.UNSUPPORTED, bind.UNCITED,
-                                                                             bind.UNKNOWN_SOURCE,
-                                                                             bind.CONTAMINATED))
+                                                                             bind.UNKNOWN_SOURCE))
 
     def note(self):
         return bind.note(self.counts, self.lang)

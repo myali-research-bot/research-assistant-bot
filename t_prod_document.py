@@ -235,6 +235,14 @@ ok(doc_gap.material_gap == ["10.1/b"], "a source the verified material does not 
 ok(doc_gap.deliverable() is False, "and the document is not deliverable on that material", doc_gap.missing)
 
 
+# ---------------------------------------------------------------- a number that cannot be read still counts
+ok("1,2,3" in document._numbers_in("قال 1,2,3 من الطلاب."),
+   "an unparsable number is kept as it stands rather than dropped from the comparison",
+   document._numbers_in("قال 1,2,3 من الطلاب."))
+ok(document._numbers_in("زاد 45% في 3 مدارس") == {45.0, 3.0}, "while readable numbers are compared as values",
+   document._numbers_in("زاد 45% في 3 مدارس"))
+
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":
