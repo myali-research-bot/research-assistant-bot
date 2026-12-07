@@ -287,16 +287,31 @@ def comparison(rows, lang="ar"):
         lines.append({"text": text, "kind": kind, "ids": list(ids),
                       "check": {"kind": kind, "design": key, "ids": list(ids)}})
     with_sample = [r for r in rows if r["sample"]]
-    if len(rows) >= 2 and with_sample:
-        biggest = max(with_sample, key=lambda r: r["sample"])
+    # a set where no study reports a sample has no largest sample: the line is left out rather than raised over, so a
+    # review of such studies still assembles
+    biggest = max(with_sample, key=lambda r: r["sample"]) if with_sample else {}
+    if len(rows) >= 2 and biggest:
         base = ("%d of the %d studies report a sample size; the largest is %s"
-                % (len(with_sample), len(rows), biggest["sample_phrase"])) if en else \
+                % (len(with_sample), len(rows), biggest.get("sample_phrase", ""))) if en else \
             ("%d \u0645\u0646 %d \u062f\u0631\u0627\u0633\u0629 \u0630\u0643\u0631\u062a \u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629\u060c \u0648\u0623\u0643\u0628\u0631\u0647\u0627 %s"
-             % (len(with_sample), len(rows), biggest["sample_phrase"]))
-        text = _with_cites(base, _cites(rows, [biggest["id"]])) + "."
+             % (len(with_sample), len(rows), biggest.get("sample_phrase", "")))
+        text = _with_cites(base, _cites(rows, [biggest["id"]] if "id" in biggest else [])) + "."
         lines.append({"text": text, "kind": "samples", "ids": [r["id"] for r in with_sample],
                       "check": {"kind": "samples", "count": len(with_sample), "studies": len(rows)}})
     return lines
+
+
+EMPTY_BRACKETS = re.compile(r"\s*\(\s*[,;]?\s*\)")
+
+
+def _tidy_cites(text):
+    """A line with nothing to cite says it without a bracket.
+
+    Each gap line carries the citations of the studies it is about. When those studies have no citation to print, the
+    format string would leave "()" or "(, )" in a delivered sentence, which reads as a defect. This is the last guard
+    before the line leaves the function, so no line can carry an empty bracket however it was built.
+    """
+    return EMPTY_BRACKETS.sub("", str(text or ""))
 
 
 def gaps(rows, sources, lang="ar", sample_ceiling=100):
@@ -374,6 +389,8 @@ def gaps(rows, sources, lang="ar", sample_ceiling=100):
             lines.append({"text": text, "kind": kind, "ids": list(ids_all),
                           "check": {"kind": kind, "populations": list(absent_pops), "ids": list(ids_all),
                                     "unread": list(unread_any)}})
+    for _line in lines:
+        _line["text"] = _tidy_cites(_line["text"])
     return lines
 
 

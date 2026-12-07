@@ -9,7 +9,7 @@ cannot pass one gate and fail the other.
 
 Every sentence here is one that reached a page in an earlier round, or one the same hole would let through.
 """
-import os, sys
+import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from academic import bind, claims, compose, document, litreview, production, stats
 
@@ -522,9 +522,9 @@ ok(compose.verify({"text": "From Hassan (2017): experimental design; reported va
                    "fields": {"design": "experiment"}}, NO_TRIAL) is False,
    "a sentence claiming the trial the abstract denies is refused")
 
-# G3. a denial in the sentence before says nothing about this one, and two denials cancel
+# G3. a denial in the sentence before says nothing about this one; two denials are left unproven, not read as a yes
 for text, want in (("The study was not a trial. It was longitudinal.", ["longitudinal"]),
-                   ("There was no evidence that the study was not longitudinal.", ["longitudinal"])):
+                   ("There was no evidence that the study was not longitudinal.", [])):
     got = [d["key"] for d in litreview.designs_in(text)]
     ok(got == want, "a design the abstract asserts survives a denial that is not about it: %s" % text[:50], got)
 
@@ -568,6 +568,134 @@ try:
     ok(isinstance(got, list), "an unreadable number word is checked as a word instead of raising", got)
 finally:
     claims.word_numbers_in = _orig
+
+# ================================================================ 18. the ninth review: a denial, and what it denies
+# H1. a word or a number the abstract names only to deny it is not something the abstract offers
+NOT_EXAMINED = src(92, "Salem", 2021, "The study did not examine teachers.")
+for claim in ("Salem (2021) studied teachers.", "Salem (2021) examined teachers."):
+    r = bind.bind_sentence(claim, [NOT_EXAMINED], lang="en")
+    ok(r["status"] == bind.UNSUPPORTED, "a sentence about what the abstract denies is refused: %s" % claim[:34], r)
+NOT_INCLUDED = src(93, "Salem", 2021, "The programme did not include 200 pupils.")
+for claim in ("Salem (2021) found 200 pupils.", "Salem (2021) found 200."):
+    r = bind.bind_sentence(claim, [NOT_INCLUDED], lang="en")
+    ok(r["status"] == bind.UNSUPPORTED, "and so is a number the abstract names only to deny it: %s" % claim[:34], r)
+ok(200 not in claims.source_values(NOT_INCLUDED["text"]),
+   "the source's numbers do not include one it denies", sorted(claims.source_values(NOT_INCLUDED["text"])))
+ok(0.01 in claims.source_values("There was no significant difference between the groups (p = 0.01)."),
+   "while a figure the abstract reports beside a denial is still reported",
+   sorted(claims.source_values("There was no significant difference between the groups (p = 0.01).")))
+ok(bind.bind_sentence("There was no significant difference between the two groups (Haddad, 2022).",
+                      [src(8, "Haddad", 2022, "There was no significant difference between the two groups.")],
+                      lang="en")["status"] == bind.SUPPORTED,
+   "and a sentence that denies what the abstract denies is honest and kept")
+NEG_SECTION = production.produce_section("Teachers", "Results", [NOT_EXAMINED],
+                                         Writer("Salem (2021) studied teachers."), lang="en", key="res")
+ok(NEG_SECTION.deliverable() is False and int(NEG_SECTION.counts.get(bind.UNSUPPORTED, 0)) == 1,
+   "and a section built on it is not deliverable", NEG_SECTION.counts)
+
+# H2. two denials joined by "and" deny both, and a second denial never cancels the first
+ok([d["key"] for d in litreview.designs_in("The study was not longitudinal and not a survey; 200 teachers "
+                                           "took part.")] == [],
+   "two denials in one sentence deny both designs",
+   [d["key"] for d in litreview.designs_in("The study was not longitudinal and not a survey; 200 teachers took part.")])
+ok([d["key"] for d in litreview.designs_in("There was no evidence that the study was not longitudinal.")] == [],
+   "and a double denial leaves the design unproven rather than read as a yes")
+
+# H3. a contrast or a mention of earlier work denies only the design attached to it
+for text in ("In contrast to previous work, this survey covered 200 teachers.",
+             "Our study, unlike previous work, was a survey of 200 teachers.",
+             "This study, in the literature on vocabulary, was a survey of 200 teachers."):
+    got = [d["key"] for d in litreview.designs_in(text)]
+    ok(got == ["survey"], "the design this study asserts survives a mention of earlier work: %s" % text[:44], got)
+ok(litreview.design_of("In contrast to previous work, this survey covered 200 teachers.").get("key") == "survey",
+   "so the comparison counts it as a survey",
+   litreview.design_of("In contrast to previous work, this survey covered 200 teachers."))
+
+# H4. a design in a question or a condition is not a design the study had
+for text in ("Was the study longitudinal? We asked 200 teachers.",
+             "If the study had been longitudinal, the result would differ."):
+    ok([d["key"] for d in litreview.designs_in(text)] == [],
+       "a design that is only asked about or supposed is not read: %s" % text[:44],
+       [d["key"] for d in litreview.designs_in(text)])
+ok("longitudinal" not in compose.build(src(94, "Salem", 2021, "Was the study longitudinal? We asked 200 teachers."),
+                                       "en")["text"].lower(),
+   "and the engine does not write it into a sentence")
+
+# H5. no gap line prints an empty bracket
+GAP_ROWS = [{"id": "S95", "doi": "", "cite": "", "year": 0, "design": "", "design_ar": "", "design_en": "",
+             "sample": 0, "sample_phrase": "", "has_evidence": True, "missing": ["design", "sample"],
+             "designs_all": [], "design_evidence": ""}]
+gap_lines = [ln["text"] for ln in litreview.gaps(GAP_ROWS, [{"id": "S95", "surname": "", "year": 0, "text": ""}],
+                                                 "en")]
+ok(gap_lines and not any("(" in t for t in gap_lines),
+   "a gap line about a study with no citation prints no bracket at all", gap_lines)
+
+# H6. the number reader cannot take a sentence down through the source's own values
+_orig2 = claims._word_hits
+try:
+    claims._word_hits = lambda t: (_ for _ in ()).throw(RuntimeError("boom"))
+    try:
+        got = claims.source_values("The study measured 200 pupils over four weeks.")
+    except Exception as ex:
+        got = ex
+    ok(isinstance(got, set) and 200.0 in got,
+       "an unreadable word form leaves the digits the source reports, instead of raising", got)
+finally:
+    claims._word_hits = _orig2
+
+# H7. a denial inside a parenthetical does not deny the comparison outside it
+PAREN = "Group 1, which was not small, scored higher than Group 2."
+ok(stats._label_claims(PAREN) == [(1, "up", 2)] and stats._label_denials(PAREN) == [],
+   "a denial about something else in a parenthetical leaves the comparison standing",
+   (stats._label_claims(PAREN), stats._label_denials(PAREN)))
+ok(bind.bind_sentence("Okafor (2019) found that Group 1, which was not small, scored higher than Group 2.",
+                      [src(96, "Okafor", 2019, "Group 1 was not small; Group 1 scored higher than Group 2 "
+                                                "(p = 0.01).")], lang="en")["status"] == bind.SUPPORTED,
+   "and the honest sentence is kept")
+
+# H8. a group a text lists is not a group it ranks, and a ranking only asked about is not a ranking
+BROKEN_LIST = "Group 1 scored higher than Group 2; Group 3 scored lower than Group 4."
+ok(stats._label_claims(BROKEN_LIST) == [(1, "up", 2), (4, "up", 3)],
+   "a clause break keeps each comparison inside its own clause", stats._label_claims(BROKEN_LIST))
+ok(stats._label_singles(BROKEN_LIST) == [],
+   "and neither group is ranked against one from the other clause", stats._label_singles(BROKEN_LIST))
+LONE_LOWER = "Group 1 scored higher than Group 2; Group 3 scored lower."
+ok(stats._label_singles(LONE_LOWER) == [(3, "down")],
+   "a group that scored lower on its own is read the way its own clause reads it", stats._label_singles(LONE_LOWER))
+LONE_PAREN = "Group 1 scored higher than Group 2. Group 3, which scored lower, was smaller."
+ok(stats._label_singles(LONE_PAREN) == [],
+   "and a direction inside a parenthetical about something else ranks nobody", stats._label_singles(LONE_PAREN))
+BROKEN_RANK = "Group 1 completed the programme; the higher scores came from Group 2 rather than Group 3."
+ok(stats._label_claims(BROKEN_RANK) == [],
+   "a direction word that belongs to the other clause does not rank the group before it",
+   stats._label_claims(BROKEN_RANK))
+_r8 = bind.bind_sentence("Okafor (2019) found that Group 1 scored higher than Group 2.",
+                         [src(99, "Okafor", 2019, BROKEN_RANK)], lang="en")
+ok(_r8["status"] == bind.UNSUPPORTED, "and a sentence that ranks the two of them is refused", _r8)
+
+for q in ("Was Group 1 higher than Group 2?", "Group 1 scored higher than Group 2?"):
+    ok(stats._label_claims(q) == [] and stats._label_singles(q) == [] and stats._label_denials(q) == [],
+       "a comparison that is only asked about is neither made nor denied: %s" % q[:34],
+       (stats._label_claims(q), stats._label_singles(q), stats._label_denials(q)))
+AR_Q = ("\u0647\u0644 \u062d\u0642\u0642\u062a \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 1 "
+        "\u0646\u062a\u064a\u062c\u0629 \u0623\u0639\u0644\u0649 \u0645\u0646 \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 2\u061f")
+ok(stats._label_claims(AR_Q) == [] and stats._label_singles(AR_Q) == [],
+   "and the Arabic question the same way", (stats._label_claims(AR_Q), stats._label_singles(AR_Q)))
+SPLIT = src(97, "Okafor", 2019, "Group 1 scored higher than Group 2; Group 3 scored lower than Group 4 (p = 0.01).")
+r = bind.bind_sentence("Okafor (2019) found that Group 2 scored higher than Group 3.", [SPLIT], lang="en")
+ok(r["status"] == bind.UNSUPPORTED and any(f.startswith("groups") for f in r["flags"]),
+   "a ranking built across the abstract's clause break is refused", r)
+ASKS = src(98, "Okafor", 2019, "Was Group 1 higher than Group 2? We measured both groups.")
+r = bind.bind_sentence("Okafor (2019) found that Group 1 scored higher than Group 2.", [ASKS], lang="en")
+ok(r["status"] == bind.UNSUPPORTED, "and so is a ranking the abstract only asks about", r)
+
+# H9. every production-engine suite in the tree is named in the workflow, so a round cannot add a suite CI never runs
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_WF = open(os.path.join(_HERE, ".github/workflows/offline.yml"), encoding="utf-8").read()
+_PROD = sorted(f[:-3] for f in os.listdir(_HERE) if re.match(r"t_prod[a-z0-9_]*\.py$", f))
+ok(not [t for t in _PROD if t not in set(re.findall(r"t_[a-z0-9_]+", _WF))],
+   "every production-engine suite in the tree is named in the workflow",
+   [t for t in _PROD if t not in set(re.findall(r"t_[a-z0-9_]+", _WF))])
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))

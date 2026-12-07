@@ -714,30 +714,76 @@ def _sentence_start(text, pos):
     return 0
 
 
-def _denied_in(text, pos):
-    """True when the word at this position is denied in its own sentence.
+def _sentence_end(text, pos):
+    """Where the sentence holding this position ends. A decimal point is not the end of a sentence."""
+    t = _plain(text)
+    for i in range(min(pos, len(t)), len(t)):
+        if t[i] not in SENTENCE_ENDS:
+            continue
+        if t[i] == "." and 0 < i < len(t) - 1 and t[i - 1].isdigit() and t[i + 1].isdigit():
+            continue
+        return i + 1
+    return len(t)
 
-    The scope is the sentence, not the clause: "We did not, at any point during the two years of data collection, run a
-    randomized trial" denies the trial, and a comma does not end that. Two denials in one sentence cancel: "there was
-    no evidence that the study was not longitudinal" reports a longitudinal study, and "the study was not a trial. It
-    was longitudinal" says nothing about the second sentence.
+
+def _asserts_nothing(text, pos):
+    """True when the sentence holding this position is a question or a condition: it asserts nothing.
+
+    "was the study longitudinal?" and "if the study had been longitudinal" are not designs the study had, and "was
+    Group 1 higher than Group 2?" is not a comparison the study made. The scope is the sentence, as everywhere else
+    in this module.
     """
     t = _plain(text)
-    window = t[_sentence_start(t, pos):pos].lower()
-    count = 0
-    for w, _s, _e in _words(window):
-        if _is_neg(w, "en") or _is_neg(w, "ar"):
-            count += 1
-    for m in CONTRAST_MARKERS:
+    sentence = t[_sentence_start(t, pos):_sentence_end(t, pos)]
+    if sentence.rstrip().endswith(("?", "\u061f")):
+        return True
+    first = (_words(sentence) or [("", 0, 0)])[0][0].lower()
+    return first in ("if", "whether", "\u0644\u0648", "\u0625\u0630\u0627", "\u0627\u0630\u0627")
+
+
+def _denied_in(text, pos):
+    """True when the word at this position is not asserted in its own sentence.
+
+    The scope is the sentence, not the clause: "We did not, at any point during the two years of data collection, run a
+    randomized trial" denies the trial, and a comma does not end that. A denial in the sentence before says nothing
+    about this one. A denial inside a parenthetical does not reach past its comma: "Group 1, which was not small,
+    scored higher" still compares the groups. A question and a condition assert nothing: "was the study longitudinal?"
+    and "if the study had been longitudinal" are not designs the study had. A denial is never cancelled by a second
+    one: "not longitudinal and not a survey" denies both, and "no evidence that it was not longitudinal" is left
+    unproven rather than read as a longitudinal study.
+    """
+    t = _plain(text)
+    if _asserts_nothing(text, pos):
+        return True                       # a question and a condition assert nothing
+    start = _sentence_start(t, pos)
+    window = t[start:pos].lower()
+    for w, s0, _e in _words(window):
+        if not (_is_neg(w, "en") or _is_neg(w, "ar")):
+            continue
+        if "," in window[:s0] and "," in window[s0:]:
+            continue                      # inside a parenthetical: "which was not small"
+        return True
+    for m in CONTRAST_MARKERS + OTHER_STUDY_MARKERS:
         i = window.rfind(m)
-        # a contrast word denies the design named right after it, not everything in the sentence: "unlike a
-        # longitudinal study, this was a survey" is a survey
+        # these deny the design named right after them, not everything in the sentence: "unlike a longitudinal study,
+        # this was a survey" is a survey, and "in contrast to previous work, this survey" is a survey too
         if i >= 0 and "," not in window[i + len(m):] and len(window) - (i + len(m)) <= 25:
-            count += 1
-    for m in OTHER_STUDY_MARKERS:
-        if m in window:
-            count += 1
-    return count % 2 == 1
+            return True
+    return False
+
+
+def _denied_number(text, pos):
+    """True when the number at this position is inside a denial of the thing it counts.
+
+    "The programme did not include 200 pupils" does not report 200 pupils. A bracket or a comma between the denial and
+    the number puts the number outside it: a p value after "no significant difference" is still reported.
+    """
+    t = _plain(text)
+    window = t[_sentence_start(t, pos):pos]
+    cut = max(window.rfind(","), window.rfind("("), window.rfind(")"))
+    if cut >= 0:
+        window = window[cut + 1:]
+    return any(_is_neg(w, "en") or _is_neg(w, "ar") for w, _s, _e in _words(window))
 
 
 def _asserted(text, lang, kind):
@@ -1166,15 +1212,20 @@ def _coverage(body, texts, lang, names=()):
     """
     if all(_arabic(t) != _arabic(body) for t in texts):
         return []          # not the same script: form cannot be compared, and the claim rules do that work instead
-    pool = set()
+    # two pools: the words the abstract asserts, and the words it names only to deny. A sentence that denies the same
+    # thing is honest and is checked against the second, and a sentence that asserts what the abstract denies finds
+    # nothing to stand on in the first
+    pool, denied_pool = set(), set()
     for t in texts:
-        for w, _s, _e in _words(t):
+        for w, s0, _e in _words(t):
             wl = w.lower()
-            pool.add(wl)
-            pool.add(_ar_strip(wl))
+            target = denied_pool if _denied_in(t, s0) else pool
+            target.add(wl)
+            target.add(_ar_strip(wl))
     missing = []
-    for w, _s, _e in _words(body):
+    for w, s0, _e in _words(body):
         wl = w.lower()
+        pool = denied_pool if _denied_in(body, s0) else pool
         if len(wl) < 4 or wl in STOP_WORDS or wl in TRANSFER_VERBS or _ar_strip(wl) in TRANSFER_VERBS or wl in names:
             continue
         # a claim word is a claim word in either language, whatever the document says it is written in
@@ -1369,16 +1420,19 @@ def _label_pairs(text):
     A denied direction word is not a comparison the text makes: "Group 1 did not score higher than Group 2" ranks
     nobody, and the denial is kept so that a sentence asserting it can be refused.
     """
-    spans = [(m.group(0).lower(), m.start(), m.end()) for m in _TOK_RE.finditer(_plain(text))]
+    plain = _plain(text)
+    spans = [(m.group(0).lower(), m.start(), m.end()) for m in _TOK_RE.finditer(plain)]
     toks = [w for w, _s, _e in spans]
     labels = _label_mentions(text)
     said, denied = [], []
     for a in range(len(labels) - 1):
         i, A = labels[a]
         j, B = labels[a + 1]
-        if A == B:
+        if A == B or i >= len(spans) or j >= len(spans):
             continue
-        between = " ".join(toks[i:min(len(toks), j + 1)]).lower()
+        # the marks between the two groups are read off the text itself: the token list drops the punctuation, and a
+        # semicolon or a full stop is exactly what says the two groups are not being compared
+        between = plain[spans[i][2]:spans[j][1]].lower()
         if any(b in between for b in CLAUSE_BREAKS):
             continue
         kind = None
@@ -1389,6 +1443,8 @@ def _label_pairs(text):
                 kind = "down"
             if not kind:
                 continue
+            if _asserts_nothing(text, spans[k][1]):
+                break                     # a comparison that is only asked about is neither made nor denied
             if _denied_in(text, spans[k][1]):
                 denied.append((A, kind, B) if kind == "up" else (B, "up", A))
                 kind = None
@@ -1415,22 +1471,35 @@ def _label_singles(text):
     mention cannot supply it. What such a sentence can still say is that this group went one way, and that is only
     honest when the abstract itself ranks that group above or below another one.
     """
-    toks = _label_tokens(text)
+    plain = _plain(text)
+    spans = [(m.group(0).lower(), m.start(), m.end()) for m in _TOK_RE.finditer(plain)]
+    toks = [w for w, _s, _e in spans]
     paired = set()
     for a, _k, b in _label_claims(text):
         paired.add(a)
         paired.add(b)
     out = []
     for i, A in _label_mentions(text):
-        if A in paired:
+        if A in paired or i >= len(spans):
             continue
+        if _asserts_nothing(text, spans[i][1]):
+            continue                      # a group only asked about is not a group the study ranked
         for k in range(max(0, i - 4), min(len(toks), i + 5)):
             if _matches(toks[k], "up", "en") or _matches(toks[k], "up", "ar"):
-                out.append((A, "up"))
-                break
-            if _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
-                out.append((A, "down"))
-                break
+                kind = "up"
+            elif _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
+                kind = "down"
+            else:
+                continue
+            lo, hi = (i, k) if i <= k else (k, i)
+            between = plain[spans[lo][2]:spans[hi][1]]
+            # the direction has to be the group's own: a comma opens a parenthetical about something else ("Group 3,
+            # which scored lower, was smaller"), and a clause break ends the sentence the group was named in
+            # ("Group 1 scored higher than Group 2; Group 3 scored lower" says nothing about Group 1 ranking it)
+            if "," in between or any(b in between for b in CLAUSE_BREAKS):
+                continue
+            out.append((A, kind))
+            break
     return list(dict.fromkeys(out))
 
 

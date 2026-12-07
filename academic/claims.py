@@ -259,23 +259,60 @@ def claim_numbers(sentence):
 
 
 def source_values(source):
-    """The numbers a source reports, as values, read from its own text, digits or words."""
-    vals = {v for v in (_value(t) for t in numbers_in(source)) if v is not None}
-    vals.update(word_numbers_in(source))
-    return vals
+    """The numbers a source reports, as values, read from its own text, digits or words.
+
+    A number the source names only inside a denial is not a number it reports: "the programme did not include 200
+    pupils" does not license "the programme included 200 pupils". The word forms are read whole, and a form the reader
+    cannot parse is skipped rather than allowed to take the sentence down.
+    """
+    return {v for v, denied in _values_positions(source) if not denied}
+
+
+def _values_positions(text):
+    """[(value, denied)] for every number a text reports, digits or words, with whether it sits inside a denial."""
+    from . import stats
+    s = strip_citations(str(text or ""))
+    out = []
+    for pos, tok in _numeric_hits(s):
+        v = _value(tok)
+        if v is not None:
+            out.append((v, stats._denied_number(s, pos)))
+    try:
+        hits = _word_hits(s)
+    except Exception:
+        hits = []              # a word form the reader cannot parse is not a number this text reports
+    for pos, v in hits:
+        out.append((v, stats._denied_number(s, pos)))
+    return out
+
+
+def denied_source_values(source):
+    """The numbers a source names only inside a denial: it does not report them."""
+    return {v for v, denied in _values_positions(source) if denied}
 
 
 def missing_numbers(claim, source):
     """Numbers the claim asserts that the source does not report.
 
     Returns (missing, years) where years are the bare years that were let through as context.
-    Matching is by numeric value over whole tokens, so 45 matches 45 and 45.0 but never 1945 or 450.
+    Matching is by numeric value over whole tokens, so 45 matches 45 and 45.0 but never 1945 or 450. A number the
+    source names only to deny it is not reported by it, so a claim that asserts it is missing; a claim that denies it
+    too is honest and matches the source's own denial.
     """
+    from . import stats
+    s = strip_citations(str(claim or ""))
     src = source_values(source)
+    denied_src = denied_source_values(source)
+    hits = list(_numeric_hits(s))
+    try:
+        hits += [(pos, "%d" % int(v)) for pos, v in _word_hits(s)]
+    except Exception:
+        pass                   # unreadable word form: the digits above are still the claim's numbers
+    hits.sort(key=lambda h: h[0])
     missing, years = [], []
-    for tok in claim_numbers(claim):
+    for pos, tok in hits:
         v = _value(tok)
-        if v is not None and v in src:
+        if v is not None and (v in src or (stats._denied_number(s, pos) and v in denied_src)):
             continue
         if is_year(tok):
             years.append(tok)
