@@ -1144,8 +1144,32 @@ ok((litreview.sample_of("The study included 80 patients and 40 immunocompetent h
    "an arm is still an arm when no total is stated",
    litreview.sample_of("The study included 80 patients and 40 immunocompetent healthy controls."))
 
+# ================================================================ 28. the seventeenth review: a compound is not a denial
+print()
+print("28. the seventeenth review: no-nut is not a denial")
+
+COMPOUND = "Preventive measures such as food-handling guidance and a no-nut policy were present in most schools."
+ok(stats._denied_in(COMPOUND, COMPOUND.find("present")) is False,
+   "a compound noun with a hyphen is not a denial of the sentence", COMPOUND)
+for text, word in (("The programme ran a no-nut policy and surveyed 200 pupils.", "pupils"),
+                   ("The study used a non-invasive test, and 200 pupils took part.", "pupils"),
+                   ("The not-for-profit body surveyed 200 pupils.", "pupils")):
+    ok(stats._denied_in(text, text.find(word)) is False,
+       "a hyphenated compound does not deny: %s" % text[:28], text)
+ok(stats._asserts_positively("preventive measures such as food-handling guidance and a no-nut policy were "
+                             "present in most schools") is True,
+   "a compound noun does not stop the clause from asserting")
+ok(stats._asserts_positively("there was no randomization and 200 pupils were observed") is False,
+   "a real denial still stops the clause from asserting")
+for text, word in (("There was no randomization and 200 pupils were observed.", "pupils"),
+                   ("The study had no control group, so 200 pupils were compared with norms.", "pupils")):
+    ok(stats._denied_in(text, text.find(word)) is True,
+       "a real denial still denies: %s" % text[:28], text)
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
+if __name__ == "__main__":
+    sys.exit(1 if FAIL else 0)
 if __name__ == "__main__":
     sys.exit(1 if FAIL else 0)
 if __name__ == "__main__":

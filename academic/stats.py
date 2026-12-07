@@ -811,7 +811,11 @@ def _asserts_positively(clause):
     """
     low = " %s " % str(clause or "").lower()
     words = [str(w).lower() for w, _s, _e in _words(low)]
-    if any(_is_neg(w, "en") or _is_neg(w, "ar") for w in words):
+    for w, _s0, _e0 in _words(low):
+        if not (_is_neg(w, "en") or _is_neg(w, "ar")):
+            continue
+        if low[_e0:_e0 + 1] == "-" and low[_e0 + 1:_e0 + 2].isalpha():
+            continue                  # "a no-nut policy", "a non-smoker": a compound noun, not a denial
         return False
     for v in NEGATIVE_STEMS:
         if re.search(r"(?<![a-z])" + re.escape(v), low):
@@ -911,6 +915,10 @@ def _denied_in(text, pos):
     words = _words(window)
     for idx, (w, s0, _e) in enumerate(words):
         if not (_is_neg(w, "en") or _is_neg(w, "ar")):
+            continue
+        if t[start + _e:start + _e + 1] == "-" and t[start + _e + 1:start + _e + 2].isalpha():
+            # "a no-nut policy", "a non-smoker", "a not-for-profit body": the "no" is the first half of a compound
+            # noun, not a denial of the sentence. "no control group" has a space after it and still denies.
             continue
         if str(w).lower() == "not" and idx + 1 < len(words) and str(words[idx + 1][0]).lower() == "only":
             continue                      # "not only X but also Y" denies nothing

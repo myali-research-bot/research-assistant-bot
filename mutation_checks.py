@@ -484,6 +484,15 @@ MUT.extend([
  ("R16 a stated total wins over the arms", "academic/litreview.py",
   "    if stated and _explicit_total(t):", "    if False:", "t_prod_round5"),
 ])
+MUT.extend([
+ # --- seventeenth review (a hyphenated compound is not a denial)
+ ("R17 a compound noun is not a denial", "academic/stats.py",
+  '        if t[start + _e:start + _e + 1] == "-" and t[start + _e + 1:start + _e + 2].isalpha():',
+  "        if False:", "t_prod_round5"),
+ ("R17 a compound noun in the asserting clause", "academic/stats.py",
+  '        if low[_e0:_e0 + 1] == "-" and low[_e0 + 1:_e0 + 2].isalpha():',
+  "        if False:", "t_prod_round5"),
+])
 for label, rel, old, new, suite in MUT:
     if only and not any(o in label for o in only):
         continue
