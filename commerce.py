@@ -557,8 +557,11 @@ def owner_set_status(no, status):
         a["status"] = status
         if status == "active": a["fails"] = 0; a["lock_until"] = 0
         _save_account(a); return a
-def account_of_tg(tg_id):
-    for a in S.listdir("accounts"):
+def account_of_tg(tg_id, strict=False):
+    """The account linked to this chat, or None. strict=True: a failed accounts listing raises (via _strict_list)
+    instead of looking like 'this customer has no account' - the caller must then refuse, not charge."""
+    src = _strict_list("accounts") if strict else S.listdir("accounts")
+    for a in src:
         if a.get("tg") == tg_id and a.get("status") == "active": return a
     return None
 

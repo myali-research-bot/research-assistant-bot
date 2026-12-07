@@ -10,14 +10,18 @@ bot.RL_MAX = 10 ** 9
 
 class Fake:
     ON = True
-    def __init__(s): s.f = {}
+    def __init__(s): s.f = {}; s.fail_listdir = set()   # a folder whose listing fails, the way a GitHub error does
     def create(s, p, d):
         if p in s.f: return "exists"
         s.f[p] = json.dumps(d); return True
     def get(s, p, default=None): return json.loads(s.f[p]) if p in s.f else default
     def put(s, p, d): s.f[p] = json.dumps(d); return True
     def delete(s, p): s.f.pop(p, None); return True
-    def listdir(s, prefix): return [json.loads(v) for k, v in sorted(s.f.items()) if k.startswith(prefix + "/")]
+    def listdir(s, prefix, strict=False):
+        if prefix in s.fail_listdir:
+            if strict: raise RuntimeError("store list failed %s" % prefix)
+            return []
+        return [json.loads(v) for k, v in sorted(s.f.items()) if k.startswith(prefix + "/")]
     def get_checked(s, p):
         if p in s.f: return True, json.loads(s.f[p])
         return True, None
@@ -282,6 +286,36 @@ clear(); CU.on_cb(991, "rc:S")
 chk("recharge pack: a failed read creates no payment record",
     [k for k in store_files() if k.startswith("pay/")] == pay_before and len(texts(991)) == 1 and "مش شغال" in texts(991)[0], (store_files(), texts(991)))
 C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = F.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+
+# ---- 16. a customer who has an account and a balance but NO link marker: a failed accounts listing must refuse,
+#         never fall back to the old empty per-chat wallet and ask him to pay again.
+OLD = 995
+F.fail_listdir = set(); (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = F.get_checked
+CU.set_role(OLD, "s"); CU.SESS.pop(OLD, None)
+old_no, _ = C.create_account("طالب قديم", tg_id=OLD, role="s")
+F.f.pop(f"links/{OLD}.json", None)                     # a customer from before the marker existed: no marker at all
+C.append(old_no, "topup", 500, key="seed", pack="S", exp=None, ref="seed", egp=0)
+CU.SESS.pop(OLD, None); (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+chk("the customer has a real balance and no marker", C.balance(old_no) == 500 and f"links/{OLD}.json" not in F.f,
+    (C.balance(old_no), sorted(F.f)))
+chk("a healthy store finds his account", CU.acct_state(OLD) == ("ok", old_no), CU.acct_state(OLD))
+CU.SESS.pop(OLD, None)                                 # a fresh process: the first money decision of the run
+CU._READ_OK["crm/index.json"] = ({}, time.time())      # the canary already succeeded and is cached: it cannot save us
+F.fail_listdir = {"accounts"}                           # only the accounts listing fails
+st, got = CU.acct_state(OLD)
+chk("a failed accounts listing is an error, not 'this chat has no account'", (st, got) == ("error", None), (st, got))
+chk("the wallet is None, never the old per-chat wallet", CU.wallet(OLD) is None, CU.wallet(OLD))
+clear(); CU.gate(OLD, "quiz", {"msg": {}, "text": "x" * 100}, "أسئلة")
+t = texts(OLD)
+chk("no pay screen and no free run: the request is refused", not STARTED and len(t) == 1 and "ادفع" not in t[0] and "السعر" not in t[0],
+    (STARTED, t))
+chk("nothing was charged to the old per-chat wallet", not [k for k in store_files() if k.startswith(f"ledger/s{OLD}")], store_files())
+F.fail_listdir = set()
+chk("the same customer is found again once the store is healthy", CU.acct_state(OLD) == ("ok", old_no), CU.acct_state(OLD))
+CU.SESS[OLD] = old_no; F.fail_listdir = {"accounts"}   # already known in this process: his own record still reads, so he is still found
+chk("a known account is still found when only the listing fails", CU.acct_state(OLD) == ("ok", old_no), CU.acct_state(OLD))
+F.fail_listdir = set()
 
 print("TOTAL", ok + bad, "PASSED", ok, "FAILED", bad)
 sys.exit(1 if bad else 0)

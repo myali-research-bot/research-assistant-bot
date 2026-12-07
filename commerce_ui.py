@@ -124,14 +124,15 @@ def set_role(cid, role):
     return ok
 
 
-def acct_of(cid):
-    """The merchant account number logged in on this chat, or None."""
+def acct_of(cid, strict=False):
+    """The merchant account number logged in on this chat, or None. strict=True: a failed accounts listing raises
+    instead of reading as 'no account' - acct_state uses it so a broken read can never become the old wallet."""
     no = SESS.get(cid)
     if no:
         a = C.get_account(no)
         if a and a.get("tg") == cid and a.get("status") == "active": return no
         SESS.pop(cid, None)
-    a = C.account_of_tg(cid)
+    a = C.account_of_tg(cid, strict=strict)
     if a: SESS[cid] = a["no"]; return a["no"]
     return None
 
@@ -257,7 +258,7 @@ def acct_state(cid):
         if not store.ON: return "error", None
         ok, _ = _read_ok("crm/index.json")      # a small canary: if the store cannot serve one file it cannot serve the lookup
         if not ok: return "error", None
-        no = acct_of(cid)
+        no = acct_of(cid, strict=True)          # the accounts listing must raise on a failed read, never look empty
         if no: return "ok", no
         # this chat has had an account before: never fall back to the old per-chat wallet.
         # A marker is never removed, so its presence is cached; its absence is always re-read.
