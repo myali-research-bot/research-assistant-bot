@@ -66,8 +66,8 @@ KB_ROWS = [["📋 القائمة", "💰 الرصيد"], ["💲 الأسعار",
 KB_SET = {}          # cid -> True once the persistent keyboard was attached to that chat
 KB_NOTE = "الأزرار اللي تحت دي في إيدك في أي وقت: القائمة، الرصيد، الأسعار، ملفاتي، تسجيل خروج، تغيير الحساب، وتعريف البوت."
 KB_LOST = set()      # chats where the contact keyboard replaced it, so the next screen brings it back
-OWNER_KB = [["✉️ رسالة", "📊 التحليل", "🎁 تزويد نقاط"], ["👥 العملاء", "🎬 تحميل فيديو"]]   # owner chat only: not in KB_ROWS, so no other chat ever sees or taps it
-_KB_V = 3            # keyboard version: 3 = the owner row also carries the download button, so his keyboard is re-sent once
+OWNER_KB = [["✉️ رسالة", "📊 التحليل", "🎁 تزويد نقاط"], ["👥 العملاء", "🎬 تحميل فيديو", "🍪 كوكيز التحميل"]]   # owner chat only: not in KB_ROWS, so no other chat ever sees or taps it
+_KB_V = 4            # keyboard version: 4 = the owner row also carries the download and cookies buttons, so his keyboard is re-sent once
 
 
 def _kb_rows(cid):
@@ -133,6 +133,7 @@ def kb_press(cid, text):
                 import commerce_ui as _cu; _cu.owner_give(cid)
             elif t == "👥 العملاء": CRM.panel(cid)
             elif t == "🎬 تحميل فيديو": viddl_open(cid)
+            elif t == "🍪 كوكيز التحميل": cookies_open(cid)
         except Exception:
             _elog()
         return True
@@ -1038,7 +1039,7 @@ def rate_ask(cid, kind):
 
 _STATE_KEYS = ("await", "job", "rw_mode", "confirmed", "batch")
 _SKIP_AWAIT = ("cv", "cv:confirm", "report", "rate_text")
-_SKIP_PREFIX = ("cve:", "rsnote:", "askfile", "other:askfile", "other:viddl")   # sessions that cannot be re-rendered faithfully (the open file lives in memory)
+_SKIP_PREFIX = ("cve:", "rsnote:", "askfile", "other:askfile", "other:viddl", "other:cookies")   # sessions that cannot be re-rendered faithfully (the open file lives in memory)
 
 _HAS_STATE = {}
 def _state_save(cid):
@@ -2195,6 +2196,67 @@ def _fqa_name(msg):
     d = (msg or {}).get("document") or {}
     return str(d.get("file_name") or "ملفك").strip()[:80] or "ملفك"
 
+def cookies_open(cid):
+    """كوكيز التحميل: لصاحب الحساب بس. الملف بيتحفظ مشفّر في الستور، ومحتواه مايتطبعش ولا يترجع في أي رسالة."""
+    if cid != OWNER: return menu(cid)
+    import cookies as CK
+    state[cid] = {"await": "other:cookies", "job": {}}
+    st = CK.status()
+    now = ""
+    rows = [[("🏠 القائمة", "m:menu")]]
+    if st:
+        now = "\n\n📌 محفوظ عندك دلوقتي: %s سطر كوكي لـ%s." % (_ar(st.get("lines") or 0), "، ".join((st.get("domains") or [])[:4]))
+        rows = [[("🗑 امسح الكوكيز", "ck:del")]] + rows
+    return ask(cid, UI.head("🍪 كوكيز التحميل",
+        "ارفع ملف cookies.txt (بصيغة Netscape) كمستند في الشات، وأنا أحفظه مشفّر وأستخدمه في التنزيل بعد كده.\n"
+        "بيتحل بيه الفيديوهات اللي بتطلب تسجيل دخول (زي فيسبوك وإنستجرام).\n\n"
+        "الملف مايتطبعش ولا يتبعت في أي رسالة، وبيتمسح من القرص بعد الحفظ.") + now, rows)
+
+
+def cookies_step(cid, msg):
+    """خطوة واحدة: استلام ملف الكوكيز نفسه. أي حاجة تانية بتترفض برسالة واضحة، ومفيش حفظ."""
+    if cid != OWNER: state.pop(cid, None); return menu(cid)
+    import cookies as CK
+    text = ((msg or {}).get("text") or "").strip()
+    if text and ("امسح" in text or "مسح" in text):
+        return cookies_clear(cid)
+    doc = (msg or {}).get("document")
+    if not doc:
+        return send(cid, "ارفع الملف نفسه كمستند (📎 → ملف) — مش صورة ومش نص ملزوق.")
+    try: size = int(doc.get("file_size") or 0)
+    except Exception: size = 0
+    if size > CK.MAX_BYTES:
+        return send(cid, "الملف أكبر من ٢ ميجا — ده مش ملف كوكيز عادي. مش هحفظه.")
+    path, _mime = get_file(msg)
+    if not path: return send(cid, "مقدرتش أنزّل الملف، ابعته تاني من فضلك.")
+    raw = b""
+    try: raw = open(path, "rb").read()
+    except Exception: raw = b""
+    finally:
+        try:   # مفيش نسخة على القرص بعد الحفظ
+            os.unlink(path); os.rmdir(os.path.dirname(path))
+        except Exception: pass
+    ok, why = CK.save(raw)
+    if not ok:
+        return send(cid, "⚠️ " + why)
+    return ask(cid, why + "\n\nتحب تمسحه؟", [[("🗑 امسح الكوكيز", "ck:del")], [("🏠 القائمة", "m:menu")]])
+
+
+def cookies_clear(cid):
+    if cid != OWNER: return menu(cid)
+    import cookies as CK
+    gone = CK.clear()
+    state[cid] = {"await": "other:cookies", "job": {}}
+    return ask(cid, "🗑 اتمسح ملف الكوكيز." if gone else "مفيش ملف كوكيز محفوظ أصلًا.",
+               [[("🍪 ارفع ملف جديد", "ck:open")], [("🏠 القائمة", "m:menu")]])
+
+
+def cookies_cb(cid, v):
+    if cid != OWNER: return menu(cid)
+    if v == "del": return cookies_clear(cid)
+    return cookies_open(cid)
+
+
 def viddl_open(cid):
     """خدمة التحميل: لصاحب الحساب بس. مفيش زرار ليها في قايمة العملاء، ومفيش حد غير صاحب الحساب بيوصلها."""
     if cid != OWNER: return menu(cid)
@@ -3188,6 +3250,7 @@ def _on_callback_run(cid, data, cq):
     EDIT[cid] = cq["message"]["message_id"]
     if data in OWNER_ONLY_CB and cid != OWNER: return menu(cid)   # a forwarded message keeps its buttons, a stale screen keeps its data
     k, _, v = data.partition(":")
+    if k == "ck": return cookies_cb(cid, v)
     if k == "cm": return CU.on_cb(cid, v)
     if k == "sec": return section_screen(cid, v)
     if k == "omsg":
@@ -4651,6 +4714,8 @@ def handle(msg):
             return send(cid, "ماشي، وصل تقييمك. شكراً 🙏")
         if aw == "other:viddl":
             return viddl_step(cid, text)
+        if aw == "other:cookies":
+            return cookies_step(cid, msg)
         if aw and (aw == "other:askfile" or aw.startswith("askfile")):
             return askfile_step(cid, msg, text)
         if aw == "other:sim":
