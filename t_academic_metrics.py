@@ -18,18 +18,18 @@ m = metrics.evaluate(perfect)
 ok(m["bad_kept_out"] == 100.0, "a perfect run keeps every bad reference out", m["bad_kept_out"])
 ok(m["false_reject"] == 0.0, "a perfect run rejects no real reference", m["false_reject"])
 ok(m["coverage"] == 100.0, "coverage counts single_source as confirmed", m["coverage"])
-ok(m["accepted_precision"] == 100.0, "only verified entries count as accepted", m["accepted_precision"])
-ok(m["raw"]["printed"] == 2, "single_source is not counted as accepted for output", m["raw"])
+ok(m["accepted_precision"] == 100.0, "every entry in the printed list counts as accepted", m["accepted_precision"])
+ok(m["raw"]["printed"] == 3, "single_source is counted as printed, because it enters the list", m["raw"])
 
 leaky = perfect + [("fabricated", "verified", False)]
 m = metrics.evaluate(leaky)
 ok(m["bad_kept_out"] == 75.0, "a fabricated reference that slips through shows up as 75%", m["bad_kept_out"])
-ok(m["accepted_precision"] == 66.7, "and it drags accepted precision to two thirds", m["accepted_precision"])
+ok(m["accepted_precision"] == 75.0, "and it drags accepted precision down with it", m["accepted_precision"])
 
 flagged = perfect + [("mutated", "verified", True)]
 m = metrics.evaluate(flagged)
 ok(m["bad_kept_out"] == 100.0, "a bad reference accepted only with a visible flag counts as caught", m["bad_kept_out"])
-ok(m["accepted_precision"] == 66.7, "but it still counts against accepted precision", m["accepted_precision"])
+ok(m["accepted_precision"] == 75.0, "but it still counts against accepted precision", m["accepted_precision"])
 
 strict = perfect + [("real", "rejected", False)]
 m = metrics.evaluate(strict)

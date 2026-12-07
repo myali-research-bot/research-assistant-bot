@@ -1477,9 +1477,9 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
     if warned:
         _add_par(d, [("مراجع تحققت من مصدر واحد فقط", False)], True, size=12, bold=True, space_after=3)
         for lab in warned[:40]:
-            _add_par(d, [("• %s" % lab, False)], True, size=10, space_after=2)
+            _add_par(d, [(acad.plain_ar("• %s" % lab), False)], True, size=10, space_after=2)
     if dropped:
-        _add_par(d, [("مراجع مش داخلة القائمة (ما اتحققتش من المصدر)", False)], True, size=14, bold=True, space_after=4)
+        _add_par(d, [("مراجع مش داخلة القائمة (السبب مكتوب جنب كل واحد)", False)], True, size=14, bold=True, space_after=4)
         for label, reason in dropped[:40]:
             _add_par(d, [(acad.plain_ar("• %s — %s" % (label, reason)), False)], True, size=10, space_after=2)
     lst = format_refs(keep, style)

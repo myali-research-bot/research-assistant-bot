@@ -5,10 +5,10 @@ bad_kept_out       of the references that must never be printed (fabricated, mut
                    the share the engine rejected, refused, or accepted with a visible flag.
 false_reject       of the genuinely real references, the share wrongly rejected.
 coverage           of the genuinely real references, the share the engine could confirm.
-accepted_precision of everything the engine accepts for output, the share that is genuinely real.
+accepted_precision of everything that enters the printed list, the share that is genuinely real.
 
-"Accepted for output" is the engine's own gate (QualityRecord.accept_for_output), which is what a
-generated document may cite. A user's own pasted list is always formatted; there the engine only
+"The printed list" is what run_cite writes into the document: a verified reference, and a reference the
+engine could only confirm against one source, which is printed with a visible warning. A user's own pasted list is always formatted; there the engine only
 annotates, and the annotations are what bad_kept_out measures.
 """
 KINDS = ("real", "fabricated", "mutated", "retracted")
@@ -36,7 +36,7 @@ def evaluate(rows):
                 real_rejected += 1
             if status in GOOD_STATUS:
                 real_verified += 1
-        if status == "verified":
+        if status in GOOD_STATUS:          # verified, and single_source: both enter the printed list
             printed += 1
             if kind == "real":
                 printed_real += 1
