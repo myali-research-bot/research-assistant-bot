@@ -212,6 +212,9 @@ if BACKEND == "sqlite":
     def walk():
         return store_sql.walk() if ON else []
 
+    def walk_strict():
+        return store_sql.walk_strict()
+
     def get_text(path):
         return store_sql.get_text(path) if ON else None
 

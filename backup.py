@@ -1,7 +1,17 @@
 """Daily encrypted backup of the money data (ledger, accounts, names, payments, roles, history, config) sent to the owner on Telegram,
 and an owner-only restore. Standard library only: scrypt key, encrypt-then-MAC (HMAC-SHA256 counter keystream), zlib.
 Restore never overwrites silently: it first reports what is missing / different, and by default only recreates missing files."""
-import os, io, json, time, zlib, hmac, hashlib, secrets, traceback
+import os, io, json, time, zlib, hmac, hashlib, secrets, traceback, sys, tempfile, datetime
+try:
+    from zoneinfo import ZoneInfo
+    _CAIRO = ZoneInfo("Africa/Cairo")
+except Exception:      # no tzdata on the host: fall back to the fixed winter offset and say so in the name
+    _CAIRO = None
+TZ_NAME = "Africa/Cairo"
+FIXED_OFFSET = 2 * 3600
+DEFAULT_ALERTS_DIR = "/var/lib/omb/alerts"
+MIN_ACCOUNTS = 1        # a backup with no account, or no ledger entry, is not a backup: it is a false one
+MIN_LEDGER = 1
 import store
 
 MAGIC = b"OMB1"
@@ -56,27 +66,87 @@ def unseal(blob, secret):
 
 def wanted(p): return p.startswith(PREFIXES) or p in SINGLES
 
+def _stamp(ts=None):
+    """(the moment in Cairo wall-clock time, the zone it was read in). A fixed +2 offset is wrong for half the year."""
+    t = time.time() if ts is None else ts
+    if _CAIRO is not None:
+        return datetime.datetime.fromtimestamp(t, _CAIRO).strftime("%Y-%m-%d-%H%M%S"), TZ_NAME
+    return time.strftime("%Y-%m-%d-%H%M%S", time.gmtime(t + FIXED_OFFSET)), "UTC+2"
+
+def _alerts_dir():
+    return os.environ.get("ALERTS_DIR", "").strip() or DEFAULT_ALERTS_DIR
+
+def _walk_strict():
+    """Every path in the store. Raises when the listing cannot be read: an unreadable store must never look empty."""
+    w = getattr(store, "walk_strict", None)
+    if callable(w):
+        return w()
+    paths = store.walk()
+    if not paths:
+        raise RuntimeError("the store returned no files: a failed listing must not look like an empty store")
+    return paths
+
+def check_minimum(files):
+    """(ok, why not). The smallest thing that can honestly be called a backup of this bot's money data."""
+    accounts = sum(1 for p in files if p.startswith("accounts/"))
+    ledger = sum(1 for p in files if p.startswith("ledger/"))
+    if accounts < MIN_ACCOUNTS:
+        return False, "no accounts in the store"
+    if ledger < MIN_LEDGER:
+        return False, "no ledger entries in the store"
+    return True, ""
+
 def collect():
     """{path: text} of everything worth restoring. Raises when any listed file cannot be read (no half backups)."""
-    paths = [p for p in store.walk() if wanted(p) and p != "backup_key.json"]
+    paths = [p for p in _walk_strict() if wanted(p) and p != "backup_key.json"]
     out = {}
     for p in paths:
         t = store.get_text(p)
         if t is None: raise RuntimeError("unreadable: " + p)
         out[p] = t
+    ok, why = check_minimum(out)
+    if not ok: raise RuntimeError("refusing to write a backup: " + why)
     return out
 
 def make(path_dir):
-    """Build the encrypted file. Returns (file_path, n_files, key_source)."""
-    files = collect()
-    secret, src = _keymaterial()
-    payload = {"v": 2, "ts": time.time(), "files": files, "manifest": manifest(files)}
-    raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
-    blob = seal(raw, secret)
-    name = "backup-" + time.strftime("%Y-%m-%d-%H%M", time.gmtime(time.time() + 7200)) + ".omb"
-    p = os.path.join(path_dir, name)
-    with open(p, "wb") as f: f.write(blob)
-    return p, len(files), src
+    """Build the encrypted file atomically: a temp file in the same folder, fsync, then one rename. Returns
+    (file_path, n_files, key_source). Raises, after one alert, when no archive that can be trusted was written."""
+    try:
+        files = collect()
+        secret, src = _keymaterial()
+        stamp, tzname = _stamp()
+        payload = {"v": 2, "ts": time.time(), "tz": tzname, "files": files, "manifest": manifest(files)}
+        raw = zlib.compress(json.dumps(payload, ensure_ascii=False).encode(), 9)
+        blob = seal(raw, secret)
+        name = "backup-" + stamp + "-" + secrets.token_hex(2) + ".omb"   # two backups in one second still get two files
+        try:
+            os.makedirs(path_dir, mode=0o700, exist_ok=True)
+            os.chmod(path_dir, 0o700)
+        except OSError:
+            pass
+        p = os.path.join(path_dir, name)
+        fd, tmp = tempfile.mkstemp(dir=path_dir, prefix=".backup-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(blob)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, p)
+        except BaseException:
+            try: os.remove(tmp)
+            except OSError: pass
+            raise
+        try:
+            dfd = os.open(path_dir, os.O_RDONLY)
+            try: os.fsync(dfd)
+            finally: os.close(dfd)
+        except OSError:
+            pass
+        return p, len(files), src
+    except Exception as ex:
+        alert("backup_failed", "no archive was written: %s" % ex)
+        raise
 
 def read(blob):
     """Decrypt and parse; returns the files dict or None."""
@@ -200,21 +270,21 @@ def balances(files):
 
 
 def alert(kind, msg, extra=None):
-    """A failed restore must never pass quietly: it is written to the store where the owner sees it, printed, and
-    appended to a local log when ALERTS_DIR is set."""
+    """A failed backup or restore must never pass quietly, and it must not depend on the thing that just failed:
+    the alarm goes to stderr and to a file outside the store (a damaged store is never the place the alarm is
+    written), and the caller raises so the exit code says so too."""
     rec = {"kind": kind, "msg": msg, "ts": time.time(), "extra": extra or {}}
     line = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + kind + " " + msg
-    print("ALERT " + line, flush=True)
-    d = os.environ.get("ALERTS_DIR", "").strip()
-    if d:
-        try:
-            os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, "alerts.log"), "a", encoding="utf-8") as f:
-                f.write(line + "\n")
-        except Exception:
-            pass
+    print("ALERT " + line, file=sys.stderr, flush=True)
+    d = _alerts_dir()
     try:
-        store.put("alerts/%d-%s.json" % (int(rec["ts"] * 1000), kind), rec)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
+        f = os.path.join(d, "alerts.log")
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+        os.chmod(f, 0o600)
     except Exception:
         pass
     return rec

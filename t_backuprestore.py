@@ -118,7 +118,7 @@ except B.BackupError as ex:
     damaged = str(ex)
 chk("a damaged archive fails the restore test", damaged != "no error", damaged)
 chk("and raises an alert the owner can see", "restore_failed" in alerts(), alerts()[-200:])
-chk("and the alert is also stored where the owner looks", any(p.startswith("alerts/") for p in store.walk()), store.walk()[-3:])
+chk("and the alarm never goes through the store: a damaged store must not be where the alarm is written", not any(p.startswith("alerts/") for p in store.walk()), [p for p in store.walk() if p.startswith("alerts/")])
 
 # --- a wrong key: same thing ---
 os.environ["BACKUP_KEY"] = "f" * 64

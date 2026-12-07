@@ -43,6 +43,7 @@ else:
     chk("listdir lists only the files directly inside the folder", store.listdir("names") == [{"name": "أ"}], store.listdir("names"))
     chk("listdir of a missing folder is empty, not an error", store.listdir("nothing") == [])
     chk("listdir strict on a good database is the same", store.listdir("names", strict=True) == [{"name": "أ"}])
+    chk("the strict listing lists every path on a sound store", store_sql.walk_strict() == store.walk() and len(store.walk_strict()) > 0)
     store.delete("names/abc.json")
     chk("delete removes it and is safe to repeat", store.get_checked("names/abc.json") == (True, None) and store.delete("names/abc.json") is None)
 
@@ -142,6 +143,26 @@ else:
     os.replace(DB + ".keep", DB)
     store_sql.close()
     chk("once the file is back, the data is intact", store.get("accounts/1.json") == {"no": "1", "name": "ب"}, store.get("accounts/1.json"))
+
+    # --- the strict listing raises on a damaged store instead of looking empty (the backup depends on it) ---
+    shutil.copy(DB, DB + ".keep2")
+    store_sql.close()
+    for suffix in ("-wal", "-shm"):
+        try:
+            os.remove(DB + suffix)
+        except OSError:
+            pass
+    with open(DB, "wb") as f:
+        f.write(b"this is not a database" * 400)
+    chk("the forgiving listing returns nothing on a damaged store", store.walk() == [], store.walk())
+    raised = ""
+    try:
+        store_sql.walk_strict()
+    except Exception as ex:
+        raised = str(ex)
+    chk("the strict listing raises on a damaged store instead of looking empty", raised != "", raised)
+    os.replace(DB + ".keep2", DB)
+    store_sql.close()
 
     print("TOTAL %d/%d" % (N[0] - len(FAILS), N[0]))
     print("FAILED: " + "; ".join(FAILS) if FAILS else "ALL CHECKS PASSED")
