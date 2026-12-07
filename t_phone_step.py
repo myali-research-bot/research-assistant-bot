@@ -4,7 +4,7 @@ account signup's phone step belongs to that step, and the customer file must not
 
 Both signup paths are driven end to end through bot.handle (never by calling commerce_ui.on_phone directly):
 the student signup (username -> Telegram contact -> password twice -> account) and the merchant account request
-(pack -> name -> Telegram contact -> password twice -> payment step). A share that arrives outside any signup step
+(pack -> name -> Telegram contact -> PIN twice -> payment step). A share that arrives outside any signup step
 must still be read by the customer file exactly as before.
 
 No network, no model, no real store. Run: python3 t_phone_step.py
@@ -130,10 +130,10 @@ ok(state(M).startswith("cm:phone:"), "a good name moves the request to the phone
 
 # =============================== 4. the share goes to the request, not the customer file
 clear(); contact(M, "+201112223344")
-ok(state(M).startswith("cm:pw1:"), "the contact share moves the request on to the password step", state(M))
+ok(state(M).startswith("cm:pin1:"), "the contact share moves the request on to the PIN step", state(M))
 ok(not any("موثّق من تيليجرام" in t for t in texts(M)), "the customer file did not answer the share", texts(M))
 ok((crm.get(M) or {}).get("phone") in ("", None), "the customer file did not take the number", (crm.get(M) or {}).get("phone"))
-clear(); say(M, "pw-nour-2026"); say(M, "pw-nour-2026")
+clear(); say(M, "Mn9Bv7Cx"); say(M, "Mn9Bv7Cx")
 ok(state(M).startswith("cm:shot:"), "the request finishes on the payment step", state(M))
 req = [json.loads(v) for k, v in F.f.items() if k.startswith("pay/") and json.loads(v).get("cid") == M and json.loads(v).get("kind") == "merch"]
 ok(bool(req) and req[0].get("phone") == "01112223344", "the merchant request kept the number it read", req and req[0].get("phone"))

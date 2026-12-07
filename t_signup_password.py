@@ -138,6 +138,14 @@ ok(bool(rec) and rec.get("name") == "ali.99", "and it carries the username he ch
 r = C.login("ali.99", "12345678", 880001) if acct else ("none",)
 ok(r[0] == "ok", "the new account logs in with the password he typed", r)
 
+# ---------------------------------------------------------------- 9. the paid merchant request keeps its 8-character PIN
+MID = 880002; P2 = "pTEST-merch"
+CU._reg_put(P2, {"id": P2, "cid": MID, "kind": "merch", "pack": "A", "name": "مكتب النور", "status": "await_phone", "ts": time.time()})
+CU.on_phone({"chat": {"id": MID}, "from": {"id": MID}, "message_id": 91,
+             "contact": {"user_id": MID, "phone_number": "+201112223344"}}, MID, P2)
+ok((CU.B.state.get(MID) or {}).get("await", "").startswith(f"cm:pin1:{P2}"),
+   "the merchant request still asks for its 8-character PIN, not a password", CU.B.state.get(MID))
+
 print()
 print("ALL SIGNUP USERNAME/PASSWORD CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
 sys.exit(1 if FAIL else 0)

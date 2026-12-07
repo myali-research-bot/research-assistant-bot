@@ -846,7 +846,8 @@ def on_phone(msg, cid, P):
         return say(cid, "الرقم ده متسجل على حساب تاني. لو ده رقمك ومحتاج مساعدة كلم الإدارة.")
     rec["phone"] = C.norm_phone(ph); _reg_put(P, rec)
     _del(msg)                      # the contact message carries his number: remove it after reading
-    return ask_password(cid, P)
+    # the student signup uses a password; the paid merchant request keeps its 8-character PIN exactly as it was
+    return ask_password(cid, P) if rec.get("kind") == "stu" else ask_pin(cid, P)
 
 
 def on_pin1(msg, cid, P, text):
