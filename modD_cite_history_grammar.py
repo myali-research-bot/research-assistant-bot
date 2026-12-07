@@ -1365,7 +1365,7 @@ def _split_by_gate(acad, parsed, res):
     """
     if res is None or not isinstance(res, dict):
         # the check itself could not run: nothing was rejected, and the document says the check did not run
-        return list(parsed), [], False
+        return list(parsed), [], [], False
     status_ar = getattr(acad, "STATUS_AR", {}) or {}
     label_of = getattr(acad, "_label", None)
 
@@ -1383,11 +1383,18 @@ def _split_by_gate(acad, parsed, res):
             return "%s - %s" % (head, title)
         return head or title or "(بدون عنوان)"
 
-    keep, dropped = [], []
+    keep, dropped, warned = [], [], []
     for q in res.get("records") or []:
         ref = getattr(q, "reference", None)
         status = getattr(q, "status", "") or ""
         accepted = bool(q.accept_for_output()) if hasattr(q, "accept_for_output") else False
+        if status == "single_source" and ref:
+            # one source agreed, no source disagreed: the work is real and the reference stays in the list,
+            # with the weaker evidence said next to it (an Arabic reference without a DOI lands here, and a
+            # list that hides those is useless to the student)
+            keep.append(ref)
+            warned.append(label(ref))
+            continue
         if accepted and ref:
             keep.append(ref)
             continue
@@ -1419,7 +1426,7 @@ def _split_by_gate(acad, parsed, res):
     for item in (res.get("unparsed") or []):
         raw = item[1] if isinstance(item, (tuple, list)) and len(item) > 1 else item
         dropped.append((str(raw)[:60], "سطر مقدرتش أقراه"))
-    return keep, dropped, True
+    return keep, dropped, warned, True
 
 
 def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None):
@@ -1460,12 +1467,16 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
                 res["counts"]["unparsed"] = len(res["unparsed"])
         except Exception:
             res = None
-    keep, dropped, checked = _split_by_gate(acad, parsed, res)
+    keep, dropped, warned, checked = _split_by_gate(acad, parsed, res)
     d = _new_doc()
     rtl = any(_prep(r).ar for r in parsed)
     _add_par(d, [("المراجع - " + names[style], False)], True, size=18, bold=True, center=True)
     for segs, ar in format_refs_rich(keep, style):
         _add_par(d, segs, ar)
+    if warned:
+        _add_par(d, [("مراجع تحققت من مصدر واحد فقط", False)], True, size=12, bold=True, space_after=3)
+        for lab in warned[:40]:
+            _add_par(d, [("• %s" % lab, False)], True, size=10, space_after=2)
     if dropped:
         _add_par(d, [("مراجع مش داخلة القائمة (ما اتحققتش من المصدر)", False)], True, size=14, bold=True, space_after=4)
         for label, reason in dropped[:40]:
@@ -1510,6 +1521,7 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
     counts = dict((res or {}).get("counts") or {})
     counts["in_list"] = len(keep)
     counts["excluded_from_list"] = len(dropped)
+    counts["single_source_in_list"] = len(warned)
     return {"files": [{"path": path, "caption": "Word"}],
             "text": text[:3500],
             "notes": notes,
