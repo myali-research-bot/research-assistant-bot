@@ -1,0 +1,81 @@
+"""A recording with no speech in it must be answered as "no speech", never as "the service is busy" and never with
+invented text. A real short recording must still come through untouched.
+Live path: bot._transcribe_audio (the function the voice handler calls), real tq quality layer, engine stubbed."""
+import os, sys, json, types
+os.environ.setdefault("TELEGRAM_TOKEN", "123:abc"); os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ["NO_SELF_UPDATE"] = "1"; os.environ["STORE_TOKEN"] = ""; os.environ["STORE_REPO"] = ""
+os.environ["STORE_LOCAL_DIR"] = "/tmp/store_audio"
+import shutil; shutil.rmtree("/tmp/store_audio", ignore_errors=True)
+
+FAIL = []
+def ok(cond, name, extra=""):
+    print(("PASS  " if cond else "FAIL  ") + name + (("  <- " + str(extra)) if extra and not cond else ""))
+    if not cond: FAIL.append(name)
+
+RET = {"text": "", "raise": False}
+llm = types.ModuleType("llm")
+class LLMError(Exception): pass
+class CapacityError(Exception): pass
+llm.LLMError = LLMError; llm.CapacityError = CapacityError
+llm.ask = lambda *a, **k: "نص"
+llm.health = lambda: {}
+llm.on_wait = [None]
+llm.stt_ready = lambda: True
+def _stt(media, timeout=0):
+    if RET["raise"]: raise RuntimeError("engine down")
+    segs = [{"text": RET["text"], "no_speech_prob": 0.0, "avg_logprob": -0.2}] if RET["text"] else [{"text": "", "no_speech_prob": 0.98}]
+    return {"text": RET["text"], "model": "whisper-large", "segments": segs}
+llm.stt_transcribe = _stt
+llm.audio_try = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no generative engine in this test"))
+llm.audio_fallback = lambda *a, **k: None
+sys.modules["llm"] = llm
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bot, store as ST, commerce as C, tq
+C._cfg["v"] = None
+ST.put("config/commerce.json", C.DEFAULT_CFG); ST.put("config/limits.json", {"per_hour": 0, "per_day": 0})
+bot.RL_MAX = 10 ** 9; bot._stats_touch = lambda c, *a, **k: None; bot.register_user = lambda m: None
+OUT = []
+bot.tg = lambda m, **k: (OUT.append((m, k)) or {"ok": True, "result": {"message_id": len(OUT)}})
+bot.sendfile = lambda *a, **k: True
+tq.make_parts = lambda raw, mime, wd: ([{"file": None, "bytes": raw, "mime": mime, "start": 0.0, "end": 20.0}], 20.0)   # one 20-second part, no ffmpeg needed
+tq.RETRY_WAIT = 0; tq.STRONG_TRIES = 1; tq.MODELS = ["engine-a"]   # no real waiting in a test
+
+def run(text, raise_it=False, dur_note=""):
+    RET["text"] = text; RET["raise"] = raise_it
+    OUT.clear()
+    n = bot._transcribe_audio(660010, b"\x00" * 4000, "audio/ogg")
+    return n, [str(k.get("text", "")) for m, k in OUT if k.get("text")]
+
+BUSY = "انشغال الخدمة"
+NOSPEECH = "مفيش كلام مسموع"
+
+# 1. the engine hears nothing at all
+n, msgs = run("")
+ok(not any(BUSY in m for m in msgs), "an empty result is not reported as a busy service", msgs)
+ok(any(NOSPEECH in m for m in msgs), "an empty result says there is no speech in the recording", msgs)
+ok(n == 0, "nothing is delivered for an empty result", n)
+
+# 2. the engine invents the classic filler line over a 20-second clip
+n, msgs = run("شكراً لكم على مشاهدة الفيديو")
+ok(not any("شكراً لكم على مشاهدة" in m for m in msgs), "an invented filler line is never delivered as a transcript", msgs)
+ok(any(NOSPEECH in m for m in msgs), "an invented filler line is answered as no speech", msgs)
+ok(n == 0, "nothing is delivered for an invented filler line", n)
+
+# 3. the same filler in Latin
+n, msgs = run("Thanks for watching!")
+ok(not any("Thanks for watching" in m for m in msgs), "the Latin filler line is never delivered", msgs)
+
+# 4. a real short recording still comes through, with no no-speech claim
+n, msgs = run("تمام يا دكتور، هبعتلك الفصل التاني بكرة الصبح")
+ok(n == 1, "a real recording is delivered", (n, msgs))
+ok(any("هبعتلك الفصل التاني" in m for m in msgs), "the real text reaches the customer unchanged", msgs)
+ok(not any(NOSPEECH in m for m in msgs), "a real recording is not called silent", msgs)
+
+# 5. a real engine failure is still reported as a failure
+n, msgs = run("", raise_it=True)
+ok(any(BUSY in m for m in msgs), "a real engine failure still says the service is busy", msgs)
+ok(not any(NOSPEECH in m for m in msgs), "a real engine failure is not called a silent recording", msgs)
+
+print()
+print("ALL AUDIO NO-SPEECH CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
+sys.exit(1 if FAIL else 0)

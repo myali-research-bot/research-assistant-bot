@@ -1811,6 +1811,13 @@ def _prep_translate(cid, spec):
     if not path: send(cid, "مقدرتش أنزّل الملف. ابعته تاني."); return False
     import filetr
     kind, n = filetr.count_units(path)
+    why = filetr.unreadable(path, kind)
+    if why:
+        # nothing to read in this file: say so before any price screen and before any hold, and charge nothing
+        send(cid, {"empty": "الملف فاضي ومفيش فيه أي محتوى أقراه، ومش هيتخصم منك حاجة. ابعت الملف الصح.",
+                   "locked": "الملف مقفول بكلمة سر ومقدرتش أفتحه، ومش هيتخصم منك حاجة. شيل كلمة السر وابعته تاني.",
+                   "broken": "الملف تالف أو مش سليم فمقدرتش أفتحه، ومش هيتخصم منك حاجة. ابعته تاني أو حوّله PDF الأول."}.get(why, "مقدرتش أفتح الملف ده، ومش هيتخصم منك حاجة."))
+        return False
     if kind == "pdf":
         import modB_convert
         if n > modB_convert.MAX_SCAN_PAGES and filetr.pdf_is_scan(path):
@@ -1945,7 +1952,7 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         if len(parts) > 1:
             cov = _resume_at if _resume_at is not None else tot    # only the part that will really be transcribed
             send(cid, f"🎙 هفرّغ حوالي {max(1, round(cov / 60))} دقيقة من التسجيل ده، مقسومة على {len(parts)} أجزاء، وكل جزء هيوصلك أول ما يخلص. الوقت المتوقع حوالي {len(parts) * 2 + 1} دقيقة، وجارٍ استخراج النص الآن.")
-    done, failed, ctx = 0, [], ""
+    done, failed, silent, ctx = 0, [], [], ""
     _eng_warned = False
     for i, part in enumerate(parts, 1):
         a = active.get(cid)
@@ -1953,7 +1960,12 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         try: txt, fl, sc, _model = tq.transcribe_part(llm, part, ctx)
         except Exception: _elog(); txt, sc, fl, _model = None, 99, {}, None
         if not txt:
-            failed.append(i); continue
+            # no speech in this part is not a broken service: the engine heard nothing, so there is nothing to write
+            if fl.get("empty") or fl.get("filler"): silent.append(i)
+            else: failed.append(i)
+            continue
+        if fl.get("filler"):     # the whole part is an engine filler line: never handed over as a transcript
+            silent.append(i); continue
         head = f"📝 الجزء {i} من {len(parts)}\n\n" if len(parts) > 1 else ""
         _stt = str(_model or "").startswith("stt:")
         if not _stt and not _eng_warned:
@@ -1968,6 +1980,9 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         for chunk in _split_msg(head + txt + note): send(cid, chunk)
         ctx = txt[-400:]; _TRALL.setdefault(cid, []).append(txt)
         done += 1
+    if silent:
+        if done: send(cid, "ℹ️ الأجزاء دي مفيهاش كلام مسموع: " + "، ".join(map(str, silent)) + " — مكتبتهاش ومش خمّنتها.")
+        else: send(cid, "🎙 مفيش كلام مسموع في التسجيل ده، ومش هخترع نص. ابعت تسجيل فيه كلام واضح، أو اكتب اللي عايزه هنا.")
     if failed:
         send(cid, "⚠️ الأجزاء دي ماتفرّغتش لانشغال الخدمة: " + "، ".join(map(str, failed)) + ". ابعت التسجيل تاني وهكمّل، أو ابعت الأجزاء دي لوحدها." if done else "⚠️ مقدرتش أفرّغ التسجيل دلوقتي بسبب انشغال الخدمة. جرّب تاني بعد دقايق.")
     return done
@@ -3027,7 +3042,9 @@ def _custom_line(job):
 def step(cid):
     """Ask the next missing piece with buttons, or start the job.
     Never asks the same question twice in a row: the second time it says what it already has and asks only the missing piece."""
-    st = state[cid]; job = st["job"]
+    st = state.get(cid)
+    if not st or not isinstance(st.get("job"), dict): return menu(cid)   # a session that is not a research job (the commerce screens keep their own state) has nothing to step
+    job = st["job"]
     if not job.get("type"): return menu(cid)
     _bad = _bad_fields(job)          # junk never drives a question or the card: drop it first
     if _bad:
@@ -3228,8 +3245,10 @@ def on_callback(cq):
     try: return _on_callback_run(cid, data, cq)
     finally:
         with _INFL_L: _INFL.discard(_ik)
+OWNER_ONLY_CB = {"o:ask", "m:stats"}   # the destinations _offer() hides from a customer: the tap itself must be refused too
 def _on_callback_run(cid, data, cq):
     EDIT[cid] = cq["message"]["message_id"]
+    if data in OWNER_ONLY_CB and cid != OWNER: return menu(cid)   # a forwarded message keeps its buttons, a stale screen keeps its data
     k, _, v = data.partition(":")
     if k == "ck": return cookies_cb(cid, v)
     if k == "cm": return CU.on_cb(cid, v)
@@ -3255,12 +3274,12 @@ def _on_callback_run(cid, data, cq):
         m_, _, t_ = v.partition(":"); return ocr_press(cid, m_, t_)
     if k == "cs":
         st = state.get(cid)
-        if not st or st.get("await") != "custom": return step(cid) if st else menu(cid)
+        if not st or not isinstance(st.get("job"), dict) or st.get("await") != "custom": return step(cid) if st else menu(cid)
         _pre = {"refs_end": "المراجع في آخر البحث", "refs_page": "مراجع في كل صفحة (حواشي)", "skip": "-"}
         st["job"]["custom"] = _pre.get(v, "-"); st["await"] = None; return step(cid)
     if k == "cf":
         st = state.get(cid); aw = (st or {}).get("await") or ""
-        if v != "skip" or not aw.startswith("cf:"): return menu(cid) if not st else step(cid)
+        if v != "skip" or not aw.startswith("cf:") or not isinstance((st or {}).get("job"), dict): return menu(cid) if not st else step(cid)
         st["job"][aw[3:]] = "-"; st["await"] = None; return step(cid)
     if k == "st": return stats_screen(cid, "" if v == "home" else v)
     if k == "crm":
@@ -3439,6 +3458,7 @@ def _on_callback_run(cid, data, cq):
         return send(cid, "اكتب القيمة الجديدة:")
     if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
     st = state.setdefault(cid, {"job": {}})
+    if not isinstance(st.get("job"), dict): st["job"] = {}   # a chat whose session is not a research job (the commerce screens keep their own) still gets a job dict instead of a KeyError
     if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
     if k == "h":
         fn, _, rest = v.partition(":")
@@ -4953,8 +4973,16 @@ def _tap_button(cid, data):
     q = {"id": "ci", "from": {"id": cid}, "message": {"chat": {"id": cid}, "message_id": MENU_MID.get(cid, 0)}, "data": data}
     return on_callback(q)
 
+_CB_LOCKS = {}
+_CB_L0 = threading.Lock()
+def _cb_lock(cid):
+    """One lock per chat, used by button handlers only. Two taps never touch the same session at once; a message
+    (a long transcription, a stop request) never waits behind a tap."""
+    with _CB_L0: return _CB_LOCKS.setdefault(cid, threading.Lock())
 def _run_then_save(fn, arg, cid):
     """Run the handler, then persist the session snapshot (unless menu() already saved it)."""
+    _lk = _cb_lock(cid) if fn is on_callback else None
+    if _lk is not None: _lk.acquire()
     _ack_done = watchdog.ack(tg, cid, arg.get("id") if fn is on_callback and isinstance(arg, dict) else None, send=send)
     _t0 = time.time()
     try:
@@ -4979,6 +5007,7 @@ def _run_then_save(fn, arg, cid):
         except Exception: pass
         if cid in _MENU_SAVED: _MENU_SAVED.discard(cid)
         else: _state_save(cid)
+        if _lk is not None: _lk.release()
 
 def dispatch(u):
     LAST_ACT[0] = time.time()
