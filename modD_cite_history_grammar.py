@@ -1490,7 +1490,12 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
         text += "\n\n" + acad.summary_ar(res)
         if lines:
             text += "\n" + "\n".join(lines)
-        problems = [l for l in lines if not l.startswith("✅")]
+        # only the references that are in the list: a held-back one is already named once above, and the
+        # same reference printed in two places reads as two separate problems
+        in_list = set(id(r) for r in keep)
+        res_listed = dict(res)
+        res_listed["records"] = [q for q in (res.get("records") or []) if id(getattr(q, "reference", None)) in in_list]
+        problems = [l for l in acad.details_ar(res_listed) if not l.startswith("✅")]
         if problems:
             _add_par(d, [("\u0641\u062d\u0635 \u0627\u0644\u0645\u0631\u0627\u062c\u0639", False)], True, size=14, bold=True, space_after=4)
             for l in problems[:20]:

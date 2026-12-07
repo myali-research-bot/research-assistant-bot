@@ -64,7 +64,10 @@ ok(c.get("verified") == 1 and c.get("rejected") == 1, "the mixed list splits int
 ok("مرفوض" in res2["text"], "the rejected reference is said out loud", res2["text"][-400:])
 ok("Doe" in res2["text"], "the rejected reference is named", res2["text"][-400:])
 t2 = docx_text(res2["files"][0]["path"])
-ok("فحص المراجع" in t2, "the docx gets the check section when something failed", t2[-400:])
+# a held-back reference is named in one place only: the section that says it was held back. Printing it
+# again in the check section made one reference look like two different defects
+ok(t2.count("Doe") == 1, "the rejected reference is named exactly once in the docx", t2.count("Doe"))
+ok("فحص المراجع" not in t2, "a failure already named above is not repeated in the check section", t2[-400:])
 
 res3 = modD.run_cite([GOOD_LINE, JUNK_LINE], "apa", tempfile.mkdtemp(), net=net_good())
 c3 = res3.get("verify") or {}
