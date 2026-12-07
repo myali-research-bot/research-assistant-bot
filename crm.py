@@ -534,6 +534,9 @@ def _finish_onboard(cid, rec):
 
 def _on_contact(cid, msg):
     """The contact share carries his phone. It is read, stored normalized, and the message itself is removed."""
+    aw = str(((getattr(B, "state", {}) or {}).get(cid) or {}).get("await") or "")
+    if aw.startswith("cm:phone:"):
+        return False       # the account signup is on its own phone step: that step reads the share, the customer file stays out
     p = PEND.get(cid) or {}
     ct = msg.get("contact") or {}
     if ct.get("user_id") != cid:
