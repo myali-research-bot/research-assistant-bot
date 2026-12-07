@@ -678,6 +678,8 @@ def home_rows(cid):
     """The front page's buttons: services, a label separating them from the account block, then the account block."""
     rows = UI.grid([(lab, d) for lab, d in HOME_SERVICES if _offer(cid, lab, d)])
     rows.append([("🗂 كل الخدمات", "m:all")])
+    if recent_kinds(cid):
+        rows.append([("🕘 آخر الخدمات", "m:recent")])
     acct = [(lab, d) for lab, d in HOME_ACCOUNT if _offer(cid, lab, d)]
     if acct:
         rows.append([("▫️ حسابك ومحفظتك", "m:noop")])   # a label, not an action: it only separates the two blocks
@@ -2242,6 +2244,35 @@ def orders_screen(cid):
     rows.append([("🏠 القائمة", "m:menu")])
     return ask(cid, UI.head("%s طلباتي" % UI.E["orders"], "\n\n".join(lines)), rows, push=False)
 
+# ---------------------------------------------------------------- the services this chat itself has used
+SVC_CB = {"research": "t:research", "master": "t:master", "phd": "t:phd", "translate": "o:trans",
+          "transcribe": "o:transcribe", "summarize": "o:sum", "grammar": "o:grammar", "rewrite": "o:rewrite",
+          "convert": "o:convert", "format": "o:format", "cite": "o:cite", "similarity": "o:sim",
+          "pptx": "o:pptx", "quiz": "o:quiz", "cv": "o:cv", "cv_build": "o:cv", "defq": "o:defq"}
+RECENT_MAX = 6
+
+def recent_kinds(cid):
+    """The services this chat itself has used, newest first. Read from this chat's own work record and nothing else: the
+    record is stored under this chat's id, and no other customer's record is read, joined or counted here."""
+    out = []
+    for x in reversed(_hist_items(cid)):
+        k = x.get("kind")
+        if k in SVC_CB and k not in out: out.append(k)
+        if len(out) >= RECENT_MAX: break
+    return out
+
+def recent_screen(cid):
+    """One tap back to the services this customer used before. Empty for a new customer, and it says so."""
+    kinds = recent_kinds(cid)
+    if not kinds:
+        return ask(cid, UI.head("%s آخر الخدمات" % UI.E["more"],
+                                "لسه مستخدمتش خدمة. أول ما تطلب حاجة هتلاقيها هنا للوصول السريع."),
+                   [[("🏠 القائمة", "m:menu")]], push=False)
+    rows = [[(STAT_FEATURES.get(k) or _hist_kind_label(k), SVC_CB[k])] for k in kinds]
+    rows.append([("🏠 القائمة", "m:menu")])
+    return ask(cid, UI.head("%s آخر الخدمات" % UI.E["more"],
+                            "الخدمات اللي استخدمتها قبل كده — دوس على أي واحدة تبدأ من جديد."), rows, push=False)
+
 def hist_resend(cid, hid):
     it = next((x for x in _hist_items(cid) if str(x["id"]) == str(hid)), None)
     if not it: return send(cid, "العمل ده مش موجود في سجلك (ممكن يكون اتشال لأن السجل بيحتفظ بآخر ١٠ بس).")
@@ -2770,6 +2801,7 @@ def _on_callback_run(cid, data, cq):
         else: send(cid, _thx)
         return menu(cid)
     if k == "m":
+        if v == "recent": return recent_screen(cid)
         if v == "resume":
             d = _state_load(cid)
             if not d: return menu(cid)
