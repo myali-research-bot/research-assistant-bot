@@ -592,12 +592,7 @@ def on_text(cid, msg, uid):
                     if rec and not rec.get("onboarded"): return _ask_consent(cid, rec["cid"])
                     B.send(cid, "تمام، تقدر تضيف رقمك بعدين من /بياناتي.")
                     return True
-                _instr = "اضغط الزرار اللي تحت الرسالة وابعت رقمك، أو اكتب \"تخطي دلوقتي\"."
-                if text and sum(ch.isdigit() for ch in text) < 6:
-                    # anything that is not a number here is most often a promo code: say so instead of repeating the phone line
-                    B.send(cid, "لو ده كود خصم، خلّص التسجيل الأول وبعدها ابعتهولي.\n\n" + _instr)
-                    return True
-                B.send(cid, _instr)
+                B.send(cid, "اضغط الزرار اللي تحت الرسالة وابعت رقمك، أو اكتب \"تخطي دلوقتي\".")
                 return True
         q = OPEND.get(cid)
         if q and cid == getattr(B, "OWNER", None):

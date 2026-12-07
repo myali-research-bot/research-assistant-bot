@@ -111,12 +111,4 @@ CU.set_role(X,"s"); CU.promo_paid(Y); chk("paid at the next approved payment onc
 clear(); bot.BOT_USER="tagropa_2026_bot"; cb(A,"cm:invite"); chk("invite link shown with the user's own id", f"https://t.me/tagropa_2026_bot?start=ref_{A}" in last(A) and "20" in last(A), last(A))
 clear(); cb(A,"cm:home"); chk("home has code + invite buttons (student)", "cm:code" in btns(A) and "cm:invite" in btns(A))
 chk("list shows usage", "WELCOME" in (lambda: (owner("/codes"), last(OWN))[1])())
-# ---- a code typed during the signup phone step is answered honestly instead of being swallowed silently
-import store as _store
-for _k in ("create","get","get_checked","put","delete","listdir"): setattr(_store,_k,getattr(F,_k))
-_store.ON=True
-NEW=909001
-clear(); msg(NEW,"السلام عليكم"); chk("fresh chat: the CRM asks for the name first", "اسمك" in last(NEW), last(NEW))
-clear(); msg(NEW,"محمد علي"); chk("then it asks for the phone", "رقمك" in last(NEW), last(NEW))
-clear(); msg(NEW,"WELCOME"); chk("a code typed at the phone step is named, not silently swallowed", "كود خصم" in last(NEW) and "خلّص التسجيل" in last(NEW), last(NEW))
 print("ALL PASS",n)
