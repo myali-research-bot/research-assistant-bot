@@ -8,6 +8,8 @@ something any tool can guarantee."""
 import re, json, threading
 import llm
 
+import academic.claims as claims
+
 N = 5                    # shingle size (words)
 MAX_FRAC = 0.05          # a paragraph above 5% shared 5-grams is rewritten
 MAX_RUN = 8              # or sharing a run of 8+ consecutive words with one abstract
@@ -201,19 +203,38 @@ def enforce_text(text, refs, lang="ar", stats=None):
 
 
 def support_check(text, refs, stats=None):
-    """Best effort, model judged: remove citations whose claim the cited abstract does not support. Never raises."""
+    """Remove a citation whose claim the cited source does not support. Never raises.
+
+    Two filters, in this order of authority:
+    1. deterministic: a number the cited source does not contain cannot be supported by it, whatever a model says
+       (this one works with no model at all);
+    2. the model, for what is left: a doubted claim that carries a number loses its sentence.
+    A source that was never reached is counted as unchecked, never as support.
+    """
     stats = stats if stats is not None else {}
     lock = stats.setdefault("_lock", threading.Lock())
     sents = re.split(r"(?<=[.؟!])\s+", text)
     items = []
     for si, s in enumerate(sents):
+        if not s.strip():
+            continue
         for c in find_citations(s):
             i = _match(c["name"], c["year"], refs)
-            if i is not None and abstract_of(refs[i]):
-                items.append({"id": len(items), "si": si, "whole": c["whole"], "claim": s[:400], "title": refs[i]["title"], "abstract": abstract_of(refs[i])[:700]})
+            if i is None:
+                continue
+            ab = abstract_of(refs[i])
+            if not ab:
+                # the source text was never fetched: this citation cannot be judged, and that is counted,
+                # never reported as support (a number with no provenance is not a supported number)
+                with lock:
+                    stats["support_no_abstract"] = stats.get("support_no_abstract", 0) + 1
+                continue
+            items.append({"id": len(items), "si": si, "whole": c["whole"], "claim": s[:400],
+                          "title": refs[i]["title"], "abstract": ab[:700], "abstract_full": ab})
     if not items:
         return text
     items = items[:12]
+    verdict = {}
     try:
         prompt = ("For each item decide if the CLAIM could be reasonably supported by the cited source (title + abstract). "
                   "Answer supported=false only when the claim states a finding, number or topic the abstract clearly does not cover. "
@@ -222,25 +243,41 @@ def support_check(text, refs, stats=None):
         got = llm.ask(prompt, json_mode=True, temperature=0.0)
         verdict = {int(x["id"]): bool(x["supported"]) for x in got.get("results", [])}
     except Exception:
-        with lock: stats["support_unchecked"] = stats.get("support_unchecked", 0) + len(items)
-        return text
-    ok = bad = 0
+        verdict = {}
+    ok = bad = unchecked = 0
     for it in items:
+        s = sents[it["si"]]
+        if not s.strip():
+            continue                                     # an earlier citation in the same sentence already removed it
+        gate_ok, missing, years = claims.claim_gate(s, it["abstract_full"])
         v = verdict.get(it["id"])
-        if v is None:
-            with lock: stats["support_unchecked"] = stats.get("support_unchecked", 0) + 1
-            continue
-        if v:
-            ok += 1
-        elif re.search(r"\d", sents[it["si"]]):
+        if not gate_ok:
+            sents[it["si"]] = ""
             bad += 1
-            sents[it["si"]] = ""   # a specific finding/number the abstract clearly does not cover: drop the sentence
-        # else: a generic claim keeps its citation. The source is on-topic (relevance-judged) and stripping the
-        # cite would uncite the reference and starve the list below the sources floor.
+            with lock:
+                stats["support_number_removed"] = stats.get("support_number_removed", 0) + 1
+                miss = stats.setdefault("support_numbers_missing", [])
+                if len(miss) < 20:
+                    miss.append(",".join(missing[:4]))
+            continue
+        if years:
+            with lock:
+                stats["support_year_context"] = stats.get("support_year_context", 0) + 1
+        if v is True:
+            ok += 1
+        elif v is False and re.search(r"\d", s):
+            sents[it["si"]] = ""
+            bad += 1
+        elif v is None:
+            unchecked += 1
     with lock:
         stats["support_ok"] = stats.get("support_ok", 0) + ok
         stats["support_removed"] = stats.get("support_removed", 0) + bad
-    return re.sub(r"[ \t]{2,}", " ", " ".join(s for s in sents if s.strip()))
+        if unchecked:
+            stats["support_unchecked"] = stats.get("support_unchecked", 0) + unchecked
+    return re.sub(r"[ \t]{2,}", " ", " ".join(x for x in sents if x.strip()))
+
+
 
 
 _ATTR_LAT = re.compile(r"(?:دراسة|دراسات|نتائج|بحث|ورقة|أشار|أشارت|أكد|أكدت|أظهر|أظهرت|وجد|وجدت|بين|بينت|study by|according to)\s+(?:الباحث\w*\s+)?([A-Z][A-Za-z'’\-]{2,}(?:\s+et\s+al\.?)?)")
