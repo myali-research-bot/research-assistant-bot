@@ -20,14 +20,16 @@ STATUS_AR = {
     "retracted": "مسحوب",
 }
 GOOD = ("verified",)
+# every flag verify.py sets has a wording here, and nothing else: a missing key printed the raw English
+# name inside an Arabic line, and a key nothing sets hid the gap (t_flags_arabic checks both directions)
 FLAG_AR = {
-    "year_differs_major": "السنة في المرجع مختلفة عن السنة المسجلة",
-    "year_differs_minor": "السنة مختلفة بسنة واحدة",
+    "year_differs": "السنة في المرجع مختلفة سنة واحدة عن السنة المسجلة",
+    "year_differs_major": "السنة في المرجع مختلفة أكتر من سنة عن السنة المسجلة",
     "doi_from_registry": "الـDOI جاي من السجل مش من المرجع",
     "redirect_mismatch": "الـDOI بيودّي على بحث تاني",
-    "title_differs": "العنوان مش مطابق تماماً",
-    "authors_differ": "المؤلفين مش مطابقين",
-    "retraction_unknown": "مش قادر أتأكد من حالة السحب",
+    "script_differs": "العنوان مطابق للسجل بعد المقارنة بالعنوان الإنجليزي",
+    "title_prefix": "العنوان في المرجع مختصر، والسجل فيه العنوان كامل",
+    "correction_or_concern": "فيه تصحيح أو بيان قلق مسجل على البحث",
 }
 SOFT = ("single_source",)
 # The registry explains a rejection in English, and that sentence used to be pasted into an Arabic line:
