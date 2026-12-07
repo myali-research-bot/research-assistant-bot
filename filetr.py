@@ -57,8 +57,18 @@ def unreadable(path, kind):
         except Exception: return "broken"
     return ""
 def _pdf_pages(path):
-    out = subprocess.run(["pdfinfo", path], capture_output=True, timeout=30).stdout.decode("utf-8", "ignore")
-    m = re.search(r"^Pages:\s+(\d+)", out, re.M); return int(m.group(1)) if m else 0
+    """Page count from pdfinfo, and from pypdf when pdfinfo is not on the box (it is an extra binary, not always there)."""
+    try:
+        out = subprocess.run(["pdfinfo", path], capture_output=True, timeout=30).stdout.decode("utf-8", "ignore")
+        m = re.search(r"^Pages:\s+(\d+)", out, re.M)
+        if m: return int(m.group(1))
+    except Exception:
+        pass
+    try:
+        from pypdf import PdfReader
+        return len(PdfReader(path).pages)
+    except Exception:
+        return 0
 def pdf_is_scan(path):
     """True when the PDF has no copyable text on its first and last page (a picture scan). Never raises."""
     try:
