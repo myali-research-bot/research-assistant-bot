@@ -2273,6 +2273,62 @@ def recent_screen(cid):
     return ask(cid, UI.head("%s آخر الخدمات" % UI.E["more"],
                             "الخدمات اللي استخدمتها قبل كده — دوس على أي واحدة تبدأ من جديد."), rows, push=False)
 
+
+# ---------------------------------------------------------------- the confirmation before a request starts
+PV = {}   # cid -> the request waiting for its confirmation: nothing starts, and nothing is charged, before «ابدأ»
+
+def _pv_file(spec):
+    """The file the customer actually attached: its name with its extension and its size. (None, None) when there is no
+    file, so the screen never invents one."""
+    msg = spec.get("msg") or {}
+    for key in ("document", "video", "audio", "voice"):
+        d = msg.get(key)
+        if isinstance(d, dict) and (d.get("file_name") or d.get("file_size")):
+            size = d.get("file_size")
+            try: mb = float(size) / 1048576.0 if size else None
+            except Exception: mb = None
+            return d.get("file_name") or "ملف", mb
+    if isinstance(msg.get("photo"), list) and msg["photo"]:
+        return "صورة", None
+    return None, None
+
+def preview_text(cid, fn, spec, label):
+    """What the bot actually knows about this request before it runs: the service, the file and its size, the subject
+    when one was given, the page count only for a service that asks for pages, and the real price. Anything unknown
+    says «مش محدد» instead of a number nobody measured."""
+    name, mb = _pv_file(spec)
+    job = spec.get("job") or {}
+    lines = ["%s نوع الخدمة: %s" % (UI.E["info"], label)]
+    if name:
+        if mb:
+            whole = abs(mb - round(mb)) < 0.05   # a whole number of megabytes reads as one number, not «٣٫٠»
+            size = " — " + (_ar(int(round(mb))) if whole else _ar("%.1f" % mb).replace(".", "٫")) + " ميجا"
+        else:
+            size = " — الحجم مش محدد"
+        lines.append("📎 الملف: %s%s" % (name, size))
+    else:
+        txt = str(spec.get("text") or "")
+        lines.append("📝 النص: %s" % ((_ar(len(txt.split())) + " كلمة") if txt.strip() else "مفيش نص مرفق"))
+    topic = str(job.get("topic") or spec.get("topic") or "").strip()
+    lines.append("🔖 الموضوع: %s" % (topic or "مش محدد"))
+    lines.append("📄 عدد الصفحات: %s" % (_ar(job["pages"]) if job.get("pages") else "مش محدد"))
+    price = CU.price_line(cid, fn, spec).strip()
+    lines.append("💲 " + (price or "التكلفة: مش محددة"))
+    return "\n".join(lines)
+
+def ask_preview(cid, fn, spec, label, aw=""):
+    """The one screen between the customer's input and a running (and charged) request."""
+    PV[cid] = {"fn": fn, "spec": spec, "label": label, "aw": aw}
+    paid = bool(CU.price_line(cid, fn, spec).strip())
+    go = "✅ ابدأ (هيتخصم من رصيدك)" if paid else "✅ ابدأ الطلب"
+    ask(cid, UI.head("%s تأكيد الطلب" % UI.E["orders"], preview_text(cid, fn, spec, label)),
+        [[(go, "pv:go")], [("✏️ تعديل", "pv:edit"), ("❌ إلغاء", "pv:no")]])
+    # A delay belongs to the order running now, not to the new one being confirmed: it goes under the card as its own
+    # line, never inside the frame where it would read as this request's state. A real reason only, never an invented one.
+    why = (active.get(cid) or {}).get("why")
+    if why: send(cid, "⏳ طلبك اللي شغال دلوقتي متأخر: " + str(why))
+
+
 def hist_resend(cid, hid):
     it = next((x for x in _hist_items(cid) if str(x["id"]) == str(hid)), None)
     if not it: return send(cid, "العمل ده مش موجود في سجلك (ممكن يكون اتشال لأن السجل بيحتفظ بآخر ١٠ بس).")
@@ -2555,7 +2611,7 @@ def step(cid):
             import multijob; return multijob.next_step(cid)
         lang = "عربي" if job["language"] == "ar" else "English"
         return ask(cid, f"تأكيد الطلب:\n{TYPES[job['type']]}\nالموضوع: {job['topic']}\nالجامعة: {job.get('university', '-')} | {job.get('faculty', '-')}{cover_lines(job)}\nالصفحات: {job['pages']} | التخصص: {job['field']} | اللغة: {lang}" + _custom_line(job) + CU.price_line(cid, "job", {"job": job}),
-                   [[("✅ ابدأ", "go:1"), ("❌ إلغاء", "m:menu")]])
+                   [[(("✅ ابدأ (هيتخصم من رصيدك)" if CU.price_line(cid, "job", {"job": job}).strip() else "✅ ابدأ الطلب"), "go:1"), ("❌ إلغاء", "m:menu")]])
     state.pop(cid, None)
     label = f"{TYPES[job['type']]}: «{job['topic']}» ({job['pages']} ص)"
     if start_or_queue(cid, "job", {"job": dict(job)}, label): return
@@ -2799,6 +2855,19 @@ def _on_callback_run(cid, data, cq):
             except Exception: _elog()
             if MENU_MID.get(cid) == _m: MENU_MID.pop(cid, None); _MM_DIRTY[0] = True
         else: send(cid, _thx)
+        return menu(cid)
+    if k == "pv":
+        p = PV.get(cid)
+        if v == "no":
+            PV.pop(cid, None); return menu(cid)
+        if not p: return menu(cid)
+        if v == "edit":
+            PV.pop(cid, None)
+            if p.get("aw"): state[cid] = {"await": p["aw"], "job": {}}
+            return ask(cid, "تمام. ابعت المحتوى تاني (أو غيّر الإعدادات من القايمة) وأنا هوضّحلك التفاصيل قبل ما يبدأ.", [[("🏠 القائمة", "m:menu")]])
+        if v == "go":
+            PV.pop(cid, None)
+            return start_or_queue(cid, p["fn"], p["spec"], p["label"])
         return menu(cid)
     if k == "m":
         if v == "recent": return recent_screen(cid)
@@ -4112,33 +4181,33 @@ def handle(msg):
                 return send(cid, "وصلنا اقتراحك وسؤالك، وسجّلناه عشان نطوّر البوت على أساسه 🙏 شكراً.")
             return send(cid, "ماشي، وصل تقييمك. شكراً 🙏")
         if aw == "other:sim":
-            state.pop(cid, None); return start_or_queue(cid, "similarity", {"msg": msg, "text": text}, "🔍 فحص التشابه")
+            state.pop(cid, None); return ask_preview(cid, "similarity", {"msg": msg, "text": text}, "🔍 فحص التشابه", aw)
         if aw == "other:trans":
-            state.pop(cid, None); return start_or_queue(cid, "translate", {"msg": msg, "text": text}, "🌐 الترجمة")
+            state.pop(cid, None); return ask_preview(cid, "translate", {"msg": msg, "text": text}, "🌐 الترجمة", aw)
         if aw == "other:rewrite":
-            st2 = state.pop(cid, {}); return start_or_queue(cid, "rewrite", {"msg": msg, "text": text, "mode": st2.get("rw_mode", "paraphrase")}, "✏️ إعادة الصياغة")
+            st2 = state.pop(cid, {}); return ask_preview(cid, "rewrite", {"msg": msg, "text": text, "mode": st2.get("rw_mode", "paraphrase")}, "✏️ إعادة الصياغة", aw)
         if aw == "other:format":
-            state.pop(cid, None); return start_or_queue(cid, "format", {"msg": msg}, "🧾 تنسيق ملف")
+            state.pop(cid, None); return ask_preview(cid, "format", {"msg": msg}, "🧾 تنسيق ملف", aw)
         if aw == "other:transcribe":
-            state.pop(cid, None); return start_or_queue(cid, "transcribe", {"msg": msg}, "🎙 تفريغ صوت/صورة")
+            state.pop(cid, None); return ask_preview(cid, "transcribe", {"msg": msg}, "🎙 تفريغ صوت/صورة", aw)
         if aw == "other:convert":   # file sent before choosing a direction: never ignore it silently
             return ask(cid, "الأول اختار اتجاه التحويل من الأزرار، وبعدها ابعت الملف:", [[("📄 من بي دي إف إلى وورد", "cv:p2w")], [("📑 من وورد إلى بي دي إف", "cv:w2p")]])
         if aw and aw.startswith("other:convert:"):
-            state.pop(cid, None); return start_or_queue(cid, "convert", {"msg": msg, "direction": aw.rsplit(":", 1)[1]}, "🔄 تحويل ملف")
+            state.pop(cid, None); return ask_preview(cid, "convert", {"msg": msg, "direction": aw.rsplit(":", 1)[1]}, "🔄 تحويل ملف", aw)
         if aw and aw.startswith("other:sum:"):
-            state.pop(cid, None); return start_or_queue(cid, "summarize", {"msg": msg, "text": text, "length": aw.rsplit(":", 1)[1]}, "📝 تلخيص")
+            state.pop(cid, None); return ask_preview(cid, "summarize", {"msg": msg, "text": text, "length": aw.rsplit(":", 1)[1]}, "📝 تلخيص", aw)
         if aw == "other:pptx":
-            state.pop(cid, None); return start_or_queue(cid, "pptx", {"msg": msg, "text": text}, "📊 عرض تقديمي")
+            state.pop(cid, None); return ask_preview(cid, "pptx", {"msg": msg, "text": text}, "📊 عرض تقديمي", aw)
         if aw == "other:quiz":
-            state.pop(cid, None); return start_or_queue(cid, "quiz", {"msg": msg, "text": text}, "🧠 أسئلة استذكار")
+            state.pop(cid, None); return ask_preview(cid, "quiz", {"msg": msg, "text": text}, "🧠 أسئلة استذكار", aw)
         if aw == "other:defq":
-            state.pop(cid, None); return start_or_queue(cid, "defq", {"msg": msg, "text": text}, "🗣 أسئلة المناقشة")
+            state.pop(cid, None); return ask_preview(cid, "defq", {"msg": msg, "text": text}, "🗣 أسئلة المناقشة", aw)
         if aw == "other:defdeck":
-            state.pop(cid, None); return start_or_queue(cid, "defdeck", {"msg": msg, "text": text}, "🎤 عرض المناقشة")
+            state.pop(cid, None); return ask_preview(cid, "defdeck", {"msg": msg, "text": text}, "🎤 عرض المناقشة", aw)
         if aw and aw.startswith("other:cite:"):
-            state.pop(cid, None); return start_or_queue(cid, "cite", {"msg": msg, "text": text, "style": aw.rsplit(":", 1)[1]}, "🔖 توثيق المراجع")
+            state.pop(cid, None); return ask_preview(cid, "cite", {"msg": msg, "text": text, "style": aw.rsplit(":", 1)[1]}, "🔖 توثيق المراجع", aw)
         if aw == "other:grammar":
-            state.pop(cid, None); return start_or_queue(cid, "grammar", {"msg": msg, "text": text}, "✅ تدقيق لغوي")
+            state.pop(cid, None); return ask_preview(cid, "grammar", {"msg": msg, "text": text}, "✅ تدقيق لغوي", aw)
         if aw == "cv":
             s = st.get("cvs")
             if not s: state.pop(cid, None); return menu(cid)
