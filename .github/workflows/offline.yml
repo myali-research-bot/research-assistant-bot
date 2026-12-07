@@ -36,7 +36,7 @@ jobs:
                    t_p2_consistency \
                    t_ci_suites \
                    t_metrics_wording \
-                   t_prod_evidence t_prod_pool t_prod_bind t_prod_section; do
+                   t_prod_evidence t_prod_pool t_prod_bind t_prod_section t_prod_litreview; do
             if [ ! -f "$t.py" ]; then echo "::error::suite $t.py is named in offline.yml but is not in the tree"; exit 1; fi
             echo "::group::$t"
             python -u "$t.py"
