@@ -611,6 +611,8 @@ def on_text(cid, msg, uid):
                 audit(rec["cid"], "self", "name_set", rec["name"])
                 _ask_phone(cid, rec["cid"]); return True
             if st == "phone":
+                aw = str(((getattr(B, "state", {}) or {}).get(cid) or {}).get("await") or "")
+                if aw: return False          # a request is waiting for this customer's answer: that answer is not the phone step's reply
                 if text in ("تخطي دلوقتي", "تخطي", "-", "skip"):
                     PEND.pop(cid, None)
                     rec = get_cid(p.get("cid"))
