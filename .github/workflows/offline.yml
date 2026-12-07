@@ -61,7 +61,7 @@ jobs:
           STORE_REPO: ""
         run: |
           set -e
-          for t in testdata/t_guard testdata/t_backup; do
+          for t in testdata/t_guard testdata/t_backup testdata/t_pptx_numbers; do
             if [ ! -f "$t.py" ]; then echo "::error::suite $t.py is named in offline.yml but is not in the tree"; exit 1; fi
             echo "::group::$t"
             python -u "$t.py"
