@@ -1,4 +1,4 @@
-# Cloudflare Workers, free plan: static screen + a small API, no domain needed (https://<name>.workers.dev/v1/).
+# Cloudflare Workers, free plan: the static screen and a small API, no domain needed (https://<name>.workers.dev/v1/).
 name = "rab-mini"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
@@ -8,12 +8,17 @@ directory = "../web"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 
+[[kv_namespaces]]
+binding = "ORDERS"
+# The namespace id is not in this file: it is passed at deploy time (wrangler deploy --kv ORDERS=<id>), so no
+# identifier from the account lives in the repository.
+id = "PUT_THE_KV_NAMESPACE_ID_HERE"
+
 [vars]
-API_VERSION = "1"
-MAX_UPLOAD_MB = "20"
+# Overwritten at deploy time with the build fingerprint, computed from the two files that were reviewed:
+#   v2-<first 7 of sha256(index.js + index.html)>
+API_VERSION = "dev"
 
 # Secrets, set by the owner in the Cloudflare dashboard (never in this file, never in the screen):
-#   BOT_TOKEN     the bot token, used only to verify Telegram initData (HMAC), never sent to the client
-#   STORE_REPO    owner/repo of the store the bot writes (same repo, same branch)
-#   STORE_TOKEN   fine-grained GitHub token: Contents read+write on that one repo only
-#   STORE_BRANCH  branch the store lives on (default main)
+#   SHARED_SECRET  a long random string. It signs the links the bot opens and gates the bot's own snapshot push.
+# There is no bot token here and no token to any repository.

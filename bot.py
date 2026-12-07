@@ -1,4 +1,4 @@
-import hmac, sys, re, os, time, json, random, threading, traceback, requests, tempfile
+import hmac, sys, re, os, time, json, random, threading, traceback, requests, tempfile, hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import llm, router, pipeline, store, tq, backup, watchdog, unitpl
 from academic import flag as engine_flag
@@ -471,7 +471,11 @@ def format_docx(src, out):
     d.save(out)
     FMT_INFO[out] = {"paras": n, "tables": nt, "cells": nc}
     return n + nc
-def kb(rows): return json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in r] for r in rows]}, ensure_ascii=False)
+def _btn(x):
+    """A button is either a (text, callback_data) pair or a ready dict (a URL or Mini App button)."""
+    return x if isinstance(x, dict) else {"text": x[0], "callback_data": x[1]}
+
+def kb(rows): return json.dumps({"inline_keyboard": [[_btn(x) for x in r] for r in rows]}, ensure_ascii=False)
 
 NAV_BACK = ("🔙 رجوع", "m:back"); NAV_MENU = ("🏠 القائمة", "m:menu")
 HIST = {}     # cid -> stack of (text, rows) screens, for 🔙 رجوع
@@ -506,14 +510,14 @@ def ask(cid, text, rows, push=True, nav=True, fresh=False, html=False):
     """Render a button screen; auto-adds 🔙 رجوع (when there is history) and 🏠 القائمة unless already present.
     html=True sends the text as Telegram HTML (the identity screens); the flag is kept with the screen so «رجوع»
     re-renders the same screen the same way instead of showing its tags."""
-    rows = [list(r) for r in (rows or [])]
+    rows = [[_btn(x) for x in r] for r in (rows or [])]
     if push:
         cur = CURRENT.get(cid)
         if cur and cur[0] != text:
             HIST.setdefault(cid, []).append((cur[0], cur[1], cur[2] if len(cur) > 2 else False))
             del HIST[cid][:-15]
     if nav:
-        flat = [d for r in rows for _t, d in r]
+        flat = [x.get("callback_data") for r in rows for x in r]
         extra = []
         if "m:back" not in flat and HIST.get(cid): extra.append(NAV_BACK)
         if "m:menu" not in flat: extra.append(NAV_MENU)
@@ -779,34 +783,71 @@ def _queue_save(cid):
         if items: store.put(f"queue/{cid}.json", {"cid": cid, "items": items})
         else: store.delete(f"queue/{cid}.json")
     except Exception: _elog()
-SNAP_MAX_BYTES = 4000          # one snapshot is a few hundred bytes; anything bigger is shortened, never written whole
+SNAP_MAX_BYTES = 4000          # one snapshot is a few hundred bytes; anything bigger is shortened, never sent whole
 SNAP_KEEP = 10                 # the last ten orders only: the snapshot is a state board, not an archive
+SNAP_ROWS = {}                 # cid -> the rows last sent, kept in memory so the store gets no write for this at all
+SNAP_LAST = {}                 # (cid, key) -> (state, why, service) as last sent, so nothing repeats
+
+def _miniapp_cfg():
+    """Where the Mini App lives and the secret it shares with us, from the private store (like config/engine.json).
+    Returns None when the Mini App is not set up yet, and then nothing is sent anywhere and no button appears."""
+    try:
+        d = store.get("config/miniapp.json") if store.ON else None
+        if not isinstance(d, dict): return None
+        url = str(d.get("url") or "").strip().rstrip("/")
+        sec = str(d.get("secret") or "").strip()
+        if not url.startswith("https://") or len(sec) < 20: return None
+        return url, sec
+    except Exception:
+        traceback.print_exc()
+        return None
+
+def _miniapp_link(cid, cfg=None):
+    """The signed link: <user_id>.<exp>.<HMAC-SHA256 of both, with the shared secret>. An hour, then the screen asks
+    the customer to open it from the bot again. Nothing else identifies the customer: no id in the path, no id in the
+    body, nothing the screen can claim about itself."""
+    cfg = cfg or _miniapp_cfg()
+    if not cfg: return None
+    url, sec = cfg[0], cfg[1]
+    exp = int(time.time()) + 3600
+    msg = "%d.%d" % (int(cid), exp)
+    sig = hmac.new(sec.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+    return "%s/?t=%s.%s" % (url, msg, sig)
+
+def _miniapp_btn(cid):
+    """The one way into the full screen, from the orders screen. None when the Mini App is not set up, so the screen
+    looks exactly the same as before on a bot that has no Mini App."""
+    link = _miniapp_link(cid)
+    if not link: return None
+    return {"text": "🖥 افتح الشاشة الكاملة", "web_app": {"url": link}}
 
 def _orders_snapshot(cid, key, label, state, why=None):
-    """Write this customer's order states to the store so the Mini App reads the same truth the bot shows. One write
-    point, called only when a state really changes, and a failure here never touches the order: the work carries on."""
+    """Send this customer's board to the Mini App, which keeps it for its screen. Only on a real change, only in a
+    private chat (the screen opens there, so the chat id is the customer's own id), and a failure here never touches
+    the order: the work carries on and the error is logged."""
     try:
-        path = "orders/%s.json" % cid
-        cur = store.get(path) or {}
-        rows = list(cur.get("orders") or [])
+        if int(cid) <= 0: return False                    # a group chat: no board of its own, the screen is a private chat
+        cfg = _miniapp_cfg()
+        if not cfg: return False                          # not set up: nothing sent anywhere
         row = {"id": str(key), "service": str(label)[:80], "state": str(state),
                "updated": _cairo(time.time()), "why": (str(why)[:160] if why else "")}
-        for i, r in enumerate(rows):
-            if str(r.get("id")) == str(key):
-                if (r.get("state") == row["state"] and r.get("why") == row["why"]
-                        and r.get("service") == row["service"]):
-                    return False                      # nothing changed: no write, no commit
-                rows[i] = row
-                break
-        else:
-            rows.append(row)
+        if SNAP_LAST.get((cid, str(key))) == (row["state"], row["why"], row["service"]):
+            return False                                  # nothing changed: nothing sent
+        rows = [r for r in SNAP_ROWS.get(cid, []) if str(r.get("id")) != row["id"]] + [row]
         rows = rows[-SNAP_KEEP:]
-        while rows and len(json.dumps({"orders": rows}, ensure_ascii=False).encode()) > SNAP_MAX_BYTES:
-            rows = rows[1:]                           # shorten from the oldest, never truncate a live state
-        store.put(path, {"orders": rows})
+        while rows and len(json.dumps({"orders": rows}, ensure_ascii=False).encode("utf-8")) > SNAP_MAX_BYTES:
+            rows = rows[1:]                               # shorten from the oldest, never truncate a live state
+        url, sec = cfg
+        r = requests.post(url + "/v1/snapshot", json={"user_id": int(cid), "orders": rows},
+                          headers={"authorization": "Bearer " + sec}, timeout=8)
+        if not r.ok:
+            print("miniapp snapshot refused: %s" % r.status_code)
+            return False
+        SNAP_LAST[(cid, str(key))] = (row["state"], row["why"], row["service"])
+        SNAP_ROWS[cid] = rows
         return True
     except Exception:
-        traceback.print_exc()                         # logged, never raised: a broken snapshot must not break an order
+        traceback.print_exc()                            # logged, never raised: a broken board must not break an order
         return False
 
 def _order_note(cid, key, label, state_key=None, reason=None, nxt=None, rows=None, text=None):
@@ -2271,8 +2312,11 @@ def orders_screen(cid):
     for x in list(reversed(_hist_items(cid)))[:ORDERS_DONE_SHOWN]:
         lines.append(UI.order_card("done", _hist_label(x)))
         rows.append([("📂 " + _hist_label(x)[:44], "hs:" + str(x["id"]))])
+    _mi = _miniapp_btn(cid)       # only when the Mini App is set up; without it the screen is exactly as it was
     if not lines:
-        return ask(cid, UI.head("%s طلباتي" % UI.E["orders"], "لسه مفيش طلبات. أي حاجة تطلبها هتظهر هنا بحالتها من أول لحظة لآخرها."), [[("🏠 القائمة", "m:menu")]], push=False)
+        _r0 = ([[_mi]] if _mi else []) + [[("🏠 القائمة", "m:menu")]]
+        return ask(cid, UI.head("%s طلباتي" % UI.E["orders"], "لسه مفيش طلبات. أي حاجة تطلبها هتظهر هنا بحالتها من أول لحظة لآخرها."), _r0, push=False)
+    if _mi: rows.append([_mi])
     rows.append([("🗂 سجل أعمالي", "o:history")])
     rows.append([("🏠 القائمة", "m:menu")])
     return ask(cid, UI.head("%s طلباتي" % UI.E["orders"], "\n\n".join(lines)), rows, push=False)

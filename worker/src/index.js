@@ -1,132 +1,125 @@
 /**
- * Mini App API for the research bot. Two rules decide everything here:
- *   1. Nothing the screen says about itself is trusted. The customer's identity comes only from a Telegram
- *      initData string verified here, on the server, with the bot token (HMAC-SHA256), and it must be fresh.
- *   2. Every read and write is keyed by the user id inside that verified initData. No id ever travels in the URL,
- *      so no request can name somebody else's data.
+ * Mini App API for the research bot. The rules, in order:
+ *
+ *   1. No bot token lives here, and no token to any repository. The bot opens the screen with
+ *      ?t=<user_id>.<exp>.<hmac>, signed with the shared secret and good for one hour. The customer's id comes out of
+ *      that signature and from nowhere else: no id in the body, none in the path, none to fall back on.
+ *   2. A missing, wrong or expired signature is refused before anything is read.
+ *   3. The routes are written down here and there are no others: GET /v1/health (public, the build fingerprint),
+ *      GET /v1/orders (one customer's own board), and POST /v1/snapshot, which only the bot can reach: a shared
+ *      secret in constant time, one closed key shape (orders:<id inside the snapshot>), a 24 KB body cap.
+ *   4. Nothing a customer sends chooses a key. The one key read is orders:<id from the verified signature>.
+ *   5. Storage is KV and only KV.
  */
 const enc = new TextEncoder();
 
-function json(body, status = 200, extra = {}) {
+function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
   });
 }
 
-async function hmac(keyBytes, msgBytes) {
+async function hmacBytes(keyBytes, msgBytes) {
   const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, msgBytes));
 }
 const toHex = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 
-/** Telegram WebApp initData -> the verified user, or null. Spec: secret = HMAC("WebAppData", bot_token). */
-export async function verifyInitData(initData, botToken, nowSec = Math.floor(Date.now() / 1000), maxAgeSec = 86400) {
-  if (!initData || !botToken) return null;
-  const params = new URLSearchParams(initData);
-  const hash = params.get("hash");
-  if (!hash) return null;
-  params.delete("hash");
-  const dcs = [...params.entries()].map(([k, v]) => `${k}=${v}`).sort().join("\n");
-  const secret = await hmac(enc.encode("WebAppData"), enc.encode(botToken));
-  const want = toHex(await hmac(secret, enc.encode(dcs)));
-  if (want.length !== hash.length) return null;
-  let diff = 0;                                  // constant-time compare, no early exit
-  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ hash.charCodeAt(i);
-  if (diff !== 0) return null;
-  const authDate = Number(params.get("auth_date") || 0);
-  if (!authDate || Math.abs(nowSec - authDate) > maxAgeSec) return null;
-  let user;
-  try { user = JSON.parse(params.get("user") || "null"); } catch { return null; }
-  if (!user || typeof user.id !== "number") return null;
-  return user;
+/** Constant-time comparison: the answer must not depend on where the two strings first differ. */
+export function secretOk(given, expected) {
+  const a = String(given || ""), b = String(expected || "");
+  if (!b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < b.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
-async function ghGet(env, path) {
-  const repo = env.STORE_REPO, branch = env.STORE_BRANCH || "main";
-  const r = await fetch(`https://api.github.com/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`, {
-    headers: { authorization: `Bearer ${env.STORE_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "rab-mini" },
-  });
-  if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`store read ${r.status}`);
-  const j = await r.json();
-  const bin = Uint8Array.from(atob((j.content || "").replace(/\n/g, "")), (c) => c.charCodeAt(0));
-  return { text: new TextDecoder().decode(bin), sha: j.sha };
+/** The link the bot opens: "<user_id>.<exp>.<hmac over the two>". Nothing else in it, nothing to parse loosely. */
+export async function signToken(uid, exp, secret) {
+  const msg = `${Number(uid)}.${Number(exp)}`;
+  return `${msg}.${toHex(await hmacBytes(enc.encode(String(secret)), enc.encode(msg)))}`;
 }
 
-/** Store raw bytes: the caller already holds base64, so it goes in as-is. Re-encoding a base64 string would save the
- *  text of the file instead of the file itself. */
-async function ghPutB64(env, path, b64, message) {
-  const repo = env.STORE_REPO, branch = env.STORE_BRANCH || "main";
-  const existing = await ghGet(env, path);
-  const body = { message, content: b64, branch };
-  if (existing) body.sha = existing.sha;
-  const r = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, {
-    method: "PUT",
-    headers: { authorization: `Bearer ${env.STORE_TOKEN}`, accept: "application/vnd.github+json",
-               "content-type": "application/json", "user-agent": "rab-mini" },
-    body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error(`store write ${r.status}`);
-  return true;
+/** The verified user id, or null. No secret, no token, a bad shape, a wrong signature or a past expiry all give null. */
+export async function verifyToken(token, secret, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!token || !secret) return null;
+  const parts = String(token).split(".");
+  if (parts.length !== 3) return null;
+  const [uidS, expS, sig] = parts;
+  if (!/^\d{1,20}$/.test(uidS) || !/^\d{1,12}$/.test(expS) || !/^[0-9a-f]{64}$/.test(sig)) return null;
+  if (Number(expS) <= nowSec) return null;
+  const want = toHex(await hmacBytes(enc.encode(String(secret)), enc.encode(`${uidS}.${expS}`)));
+  if (!secretOk(sig, want)) return null;
+  return Number(uidS);
 }
 
-async function ghPut(env, path, text, message) {
-  const repo = env.STORE_REPO, branch = env.STORE_BRANCH || "main";
-  const existing = await ghGet(env, path);
-  const body = { message, content: btoa(unescape(encodeURIComponent(text))), branch };
-  if (existing) body.sha = existing.sha;
-  const r = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, {
-    method: "PUT",
-    headers: { authorization: `Bearer ${env.STORE_TOKEN}`, accept: "application/vnd.github+json",
-               "content-type": "application/json", "user-agent": "rab-mini" },
-    body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error(`store write ${r.status}`);
-  return true;
+const RESP_MAX = 24000, BODY_MAX = 24000, SNAP_MAX = 4000, KEEP = 10;
+
+// Per-user guard on the one route a customer can reach. An isolate keeps its own counter, so the real ceiling is a
+// little higher when traffic spreads across isolates; it still stops one looping screen from draining the account.
+const RL = new Map();
+function tooFast(uid, limit) {
+  const now = Date.now(), win = 60000, k = String(uid);
+  const hits = (RL.get(k) || []).filter((t) => now - t < win);
+  hits.push(now);
+  RL.set(k, hits);
+  if (RL.size > 5000) for (const [kk, v] of RL) if (!v.length || now - v[v.length - 1] > win) RL.delete(kk);
+  return hits.length > limit;
+}
+const SLOW = "بعّدت شوية عن الشاشة. استنى دقيقة وجرّب تاني.";
+
+function cleanOrders(rows) {
+  const out = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || typeof r !== "object") continue;
+    out.push({ id: String(r.id || "").slice(0, 40), service: String(r.service || "").slice(0, 80),
+               state: String(r.state || "").slice(0, 20), updated: String(r.updated || "").slice(0, 20),
+               why: String(r.why || "").slice(0, 160) });
+  }
+  return out.slice(-KEEP);
 }
 
-const ALLOWED = [".pdf", ".docx", ".doc", ".pptx", ".txt", ".jpg", ".jpeg", ".png"];
-const MAX_BYTES = () => 20 * 1024 * 1024;
-
-/** A refusal the customer can read, in his own words, before anything is uploaded. */
-function uploadRefusal(name, size) {
-  const lower = String(name || "").toLowerCase();
-  const ext = lower.slice(lower.lastIndexOf("."));
-  if (!name) return "محتاج تختار ملف الأول.";
-  if (!ALLOWED.includes(ext)) return "الصيغة دي مش مدعومة. الصيغ المسموحة: PDF, Word, PowerPoint, صور, نص.";
-  if (!size || size <= 0) return "الملف فاضي أو مش مقروء.";
-  if (size > MAX_BYTES()) return "الملف أكبر من ٢٠ ميجا. قسّمه أو ابعته في البوت.";
-  return null;
+/** The bot's own push. Secret first, then the size, then the one key shape this Worker is allowed to write. */
+async function snapshot(request, env) {
+  const given = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!secretOk(given, env.SHARED_SECRET)) return json({ error: "forbidden" }, 403);
+  const raw = await request.text();
+  if (raw.length > BODY_MAX) return json({ error: "too_large", message: "اللقطة أكبر من الحد." }, 413);
+  let body;
+  try { body = JSON.parse(raw); } catch { return json({ error: "bad" }, 400); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "bad" }, 400);
+  const extra = Object.keys(body).filter((k) => k !== "user_id" && k !== "orders");
+  if (extra.length) return json({ error: "bad_key", message: "مفتاح غير مسموح." }, 400);
+  const uid = String(body.user_id == null ? "" : body.user_id).replace(/[^\w-]+/g, "").slice(0, 40);
+  if (!/^[0-9]{1,40}$/.test(uid)) return json({ error: "bad", message: "اللقطة لازم تحمل رقم العميل." }, 400);
+  if (tooFast("snap:" + uid, 30)) return json({ error: "rate", message: SLOW }, 429);
+  const rows = cleanOrders(body.orders);
+  let txt = JSON.stringify({ orders: rows });
+  while (rows.length && txt.length > SNAP_MAX) { rows.shift(); txt = JSON.stringify({ orders: rows }); }
+  await env.ORDERS.put(`orders:${uid}`, txt);
+  return json({ ok: true, count: rows.length });
 }
 
 async function api(request, env, url) {
   const path = url.pathname;
-  if (path === "/v1/health") return json({ v: env.API_VERSION || "1" });
 
-  const user = await verifyInitData(request.headers.get("x-init-data") || "", env.BOT_TOKEN);
-  if (!user) return json({ error: "auth", message: "الجلسة مش متأكدة. افتح الشاشة من جوه البوت تاني." }, 401);
+  // public: what the reviewer reads to know which code is live
+  if (path === "/v1/health") return json({ v: env.API_VERSION || "dev" });
 
+  // the bot's own push: not reachable by a customer, and the only way a board is ever written
+  if (path === "/v1/snapshot" && request.method === "POST") return snapshot(request, env);
+
+  // the only route a customer reaches, and the id comes from the signature alone
   if (path === "/v1/orders" && request.method === "GET") {
-    const f = await ghGet(env, `orders/${user.id}.json`);
-    const data = f ? JSON.parse(f.text) : { orders: [] };
-    return json({ user_id: user.id, orders: Array.isArray(data.orders) ? data.orders : [] });
-  }
-
-  if (path === "/v1/upload" && request.method === "POST") {
-    const body = await request.json().catch(() => null);
-    if (!body) return json({ error: "bad", message: "الطلب مش مفهوم." }, 400);
-    // A file with no order is a file nobody is waiting for: it must name an order this customer actually has.
-    const snap = await ghGet(env, `orders/${user.id}.json`);
-    const mine = snap ? (JSON.parse(snap.text).orders || []) : [];
-    if (!body.order_id || !mine.some((o) => String(o.id) === String(body.order_id)))
-      return json({ error: "no_order", message: "الملف لازم يكون مربوط بطلب من طلباتك." }, 400);
-    const refusal = uploadRefusal(body.name, body.size);
-    if (refusal) return json({ error: "refused", message: refusal }, 400);
-    const safe = String(body.name).replace(/[^\w.\u0600-\u06FF-]+/g, "_").slice(-80);
-    const key = `uploads/${user.id}/${body.order_id}/${Date.now()}-${safe}`;
-    await ghPutB64(env, key, String(body.data_b64 || ""), `upload from mini app: ${safe}`);
-    return json({ ok: true, path: key, message: "الملف وصل. هتلاقيه في البوت على طول." });
+    const uid = await verifyToken(request.headers.get("x-token") || "", env.SHARED_SECRET);
+    if (uid === null) return json({ error: "auth", message: "الرابط ده انتهت صلاحيته. افتح الشاشة من البوت تاني." }, 401);
+    if (tooFast(uid, 30)) return json({ error: "rate", message: SLOW }, 429);
+    const raw = await env.ORDERS.get(`orders:${uid}`);
+    if (raw && raw.length > RESP_MAX) return json({ user_id: uid, orders: [] });   // never hand out a huge body
+    let data = { orders: [] };
+    try { data = raw ? JSON.parse(raw) : data; } catch { data = { orders: [] }; }
+    return json({ user_id: uid, orders: Array.isArray(data.orders) ? data.orders : [] });
   }
 
   return json({ error: "not_found" }, 404);
@@ -142,6 +135,11 @@ export default {
         return json({ error: "unavailable", message: "مش قادر أوصل دلوقتي. جرّب من البوت." }, 503);
       }
     }
-    return env.ASSETS.fetch(request);          // the static screen, at /v1/index.html style paths
+    const res = await env.ASSETS.fetch(request);
+    // The page carries the fingerprint it was built with, so a cached old screen can say so instead of quietly lying.
+    const ct = res.headers.get("content-type") || "";
+    if (!ct.includes("text/html")) return res;
+    const v = String(env.API_VERSION || "dev").replace(/[^A-Za-z0-9._-]/g, "");
+    return new HTMLRewriter().on("head", { element(el) { el.append(`<meta name="app-version" content="${v}">`, { html: true }); } }).transform(res);
   },
 };

@@ -41,6 +41,12 @@
     <button class="btn ghost" id="retry" type="button">حاول تاني</button>
   </div>
 
+  <div id="expired" class="card hide">
+    <div class="label">الرابط ده انتهت صلاحيته</div>
+    <div class="why">الشاشة بتفتح من البوت وبتفضل صالحة ساعة. افتحها من البوت تاني عشان تشوف طلباتك.</div>
+    <a class="btn" id="tobot2" href="#">افتح البوت</a>
+  </div>
+
   <div id="stale" class="card hide">
     <div class="label">فيه نسخة أحدث من الشاشة</div>
     <div class="why">اقفل الشاشة وافتحها تاني من البوت.</div>
@@ -48,11 +54,13 @@
 
 <script>
 const API = "/v1";
-const MAX_MB = 20;
-const ALLOWED = [".pdf", ".docx", ".doc", ".pptx", ".txt", ".jpg", ".jpeg", ".png"];
 const $ = (id) => document.getElementById(id);
 const tg = window.Telegram && window.Telegram.WebApp;
-const initData = (tg && tg.initData) || "";
+// The link the bot opened carries a signed token good for an hour. It is read once, then taken out of the address
+// bar so it does not sit in the history or in a screenshot.
+const TOKEN = new URLSearchParams(location.search).get("t") || "";
+try { if (TOKEN && history.replaceState) history.replaceState(null, "", location.pathname); } catch (e) { /* not fatal */ }
+const BUILD = (document.querySelector('meta[name="app-version"]') || {}).content || "";
 
 const LABEL = { waiting: "في الانتظار", running: "جاري التنفيذ", review: "جاري المراجعة",
                 done: "مكتمل", failed: "متعذر", canceled: "ملغي" };
@@ -66,13 +74,8 @@ function card(o) {
   const why = o.why ? '<div class="why">' + esc(o.why) + "</div>" : "";
   // Every card shows its time, so no card looks unfinished next to the others.
   const when = '<div class="when">آخر تحديث: ' + esc(o.updated || "مش متسجل") + "</div>";
-  const canUpload = st !== "done" && st !== "canceled";
-  const up = canUpload
-    ? '<button class="btn ghost" type="button" data-order="' + esc(o.id) + '">ارفع ملف للطلب ده</button>'
-    : "";
   return '<div class="card" data-card="' + esc(o.id) + '"><div class="row"><span class="label">' + esc(o.service || "طلب") +
-         '</span><span class="state ' + (CLASS[st] || "") + '">' + esc(label) + "</span></div>" + why + when + up +
-         '<div class="note" data-msg="' + esc(o.id) + '"></div></div>';
+         '</span><span class="state ' + (CLASS[st] || "") + '">' + esc(label) + "</span></div>" + why + when + "</div>";
 }
 
 function render(orders) {
@@ -82,15 +85,16 @@ function render(orders) {
     return;
   }
   list.innerHTML = orders.map(card).join("");
-  list.querySelectorAll("button[data-order]").forEach((b) => { b.onclick = () => pick(b.getAttribute("data-order")); });
 }
 
 function offline() { $("list").innerHTML = ""; $("offline").classList.remove("hide"); }
 
 async function load() {
   $("offline").classList.add("hide");
+  $("expired").classList.add("hide");
   try {
-    const r = await fetch(API + "/orders", { headers: { "x-init-data": initData }, cache: "no-store" });
+    const r = await fetch(API + "/orders", { headers: { "x-token": TOKEN }, cache: "no-store" });
+    if (r.status === 401) { $("list").innerHTML = ""; $("expired").classList.remove("hide"); return; }
     if (!r.ok) { offline(); return; }
     const j = await r.json();
     render(j.orders);
@@ -102,41 +106,15 @@ async function checkVersion() {
   try {
     const r = await fetch(API + "/health", { cache: "no-store" });
     const j = await r.json();
-    if (String(j.v) !== "1") $("stale").classList.remove("hide");
+    // the worker stamps this page with the build it was served from; a cached older page sees the difference
+    if (BUILD && j.v && String(j.v) !== BUILD) $("stale").classList.remove("hide");
   } catch (e) { /* the offline card already covers this */ }
 }
 
 function msgFor(id) { const el = document.querySelector('[data-msg="' + id + '"]'); return el || null; }
 
-function pick(orderId) {
-  const inp = document.createElement("input");
-  inp.type = "file";
-  inp.accept = ALLOWED.join(",");
-  inp.onchange = () => send(inp.files && inp.files[0], orderId);
-  inp.click();
-}
-
-async function send(f, orderId) {
-  const box = msgFor(orderId);
-  if (!f || !box) return;
-  const ext = f.name.toLowerCase().slice(f.name.lastIndexOf("."));
-  if (!ALLOWED.includes(ext)) { box.textContent = "الصيغة دي مش مدعومة. PDF, Word, PowerPoint, صور, نص."; return; }
-  if (f.size > MAX_MB * 1024 * 1024) { box.textContent = "الملف أكبر من ٢٠ ميجا. قسّمه أو ابعته في البوت."; return; }
-  box.textContent = "برفع…";
-  const buf = new Uint8Array(await f.arrayBuffer());
-  let bin = ""; for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
-  try {
-    const r = await fetch(API + "/upload", {
-      method: "POST",
-      headers: { "x-init-data": initData, "content-type": "application/json" },
-      body: JSON.stringify({ order_id: orderId, name: f.name, size: f.size, data_b64: btoa(bin) }),
-    });
-    const j = await r.json();
-    box.textContent = j.message || (r.ok ? "وصل." : "مش قادر أرفع دلوقتي. جرّب من البوت.");
-  } catch (e) { box.textContent = "مش قادر أوصل دلوقتي. جرّب من البوت."; }
-}
-
 $("retry").onclick = load;
+$("tobot2").onclick = () => { if (tg) tg.close(); };
 $("tobot").onclick = () => { if (tg) tg.close(); };
 if (tg) { tg.ready(); tg.expand(); }
 load();
