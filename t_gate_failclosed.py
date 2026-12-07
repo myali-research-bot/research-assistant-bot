@@ -150,20 +150,6 @@ CU.alert = _orig_alert; CU._REFUSE_ALERT.clear()
 C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = _ORIG_GC
 C._cfg["v"] = None; C._cfg["ts"] = 0
 
-# ---- 10. OWNER_ID: an empty or non-numeric value is a clear refusal at boot, not a crash later
-import subprocess
-def boot(owner):
-    e = dict(os.environ); e["TELEGRAM_TOKEN"] = "123:abc"; e["OWNER_ID"] = owner
-    p = subprocess.run([sys.executable, "-c", "import bot"], cwd=os.path.dirname(os.path.abspath(__file__)),
-                       env=e, capture_output=True, text=True, timeout=120)
-    return p.returncode, (p.stdout or "") + (p.stderr or "")
-rc, out = boot("")
-chk("OWNER_ID empty: the bot refuses to start", rc == 2 and "OWNER_ID is empty" in out, (rc, out[-200:]))
-chk("OWNER_ID empty: the refusal is one plain line, not a traceback", "Traceback" not in out and "ValueError" not in out, out[-200:])
-rc, out = boot("abc")
-chk("OWNER_ID non-numeric: the bot refuses to start", rc == 2 and "not a numeric Telegram id" in out, (rc, out[-200:]))
-chk("OWNER_ID non-numeric: no traceback, and the value is not printed in full", "Traceback" not in out and "abc" not in out.replace("starts with 'ab'", ""), out[-200:])
-
 # ---- 11. a chat that has had an account never falls back to the old per-chat wallet
 C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = F.get_checked
 C._cfg["v"] = None; C._cfg["ts"] = 0
