@@ -1,5 +1,5 @@
 """QA: corrupt, empty, huge and mislabeled files through file translation. A file must either translate or return an honest message with NO files (so no charge); it must never raise or hang."""
-import sys,os,json,time,zipfile,shutil; sys.path.insert(0,'/tmp/fix'); sys.path.insert(0,'/tmp/ft')
+import sys,os,json,time,zipfile,shutil; sys.path.insert(0, (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == 'testdata' else os.path.dirname(os.path.abspath(__file__)))); sys.path.insert(0,'/tmp/ft')
 import filetr, docx
 def ask(prompt, jm=False):
     arr=json.loads(prompt[prompt.index("["):]) if jm else None

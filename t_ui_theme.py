@@ -9,7 +9,7 @@ import os, sys, json, tempfile
 os.environ["TELEGRAM_TOKEN"] = "123:abc"; os.environ["OWNER_ID"] = "1"
 os.environ["DEB_WIN"]="0"   # the button debounce has its own suite; these suites drive many buttons in a row
 os.environ["NO_SELF_UPDATE"] = "1"; os.environ["STORE_LOCAL_DIR"] = tempfile.mkdtemp()
-sys.path.insert(0, '/tmp/fix')
+sys.path.insert(0, (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == 'testdata' else os.path.dirname(os.path.abspath(__file__))))
 import bot, ui_theme as UI
 
 bot.RL_MAX = 10 ** 9   # these suites press many buttons as one user; the limiter has its own suite
@@ -82,7 +82,7 @@ chk("the services block is two buttons per row", all(len(r) == 2 for r in grid[:
 chk("no queue word on the front page", not any(w in text0 for w in ("طابور", "رقم الطلب")))
 front = [d for _t, d in btns(U)]
 chk("the account block comes after the services block", front.index("m:noop") > front.index("t:research") and front.index("cm:bal") > front.index("m:noop"), front)
-chk("the account block ends the menu", front[-7:] == ["cm:bal", "o:history", "cm:prices", "cm:invite", "cm:home", "m:report", "m:help"], front[-7:])
+chk("the account block ends the menu", front[-7:] == ["cm:bal", "o:orders", "cm:prices", "cm:invite", "cm:home", "m:report", "m:help"], front[-7:])
 chk("every old destination is one tap from «كل الخدمات»", "m:all" in front)
 chk("owner-only stats is not on a customer's menu", "m:stats" not in front)
 
@@ -119,7 +119,7 @@ bot.start_or_queue(8, "fake", {"tag": "t"}, "تلخيص ملف: محاضرة 3.p
 t_q, _pm = last_text(8)
 chk("a queued order opens with its state", "تم الاستلام" in t_q, t_q)
 chk("a queued order carries no queue number", "رقم" not in t_q and "طابور" not in t_q, t_q)
-chk("a queued order can be cancelled and can be found later", any(d.startswith("qcx:") for _t, d in btns(8)) and "o:history" in {d for _t, d in btns(8)}, btns(8))
+chk("a queued order can be cancelled and can be found later", any(d.startswith("qcx:") for _t, d in btns(8)) and "o:orders" in {d for _t, d in btns(8)}, btns(8))
 OUT.clear(); cb(8, "qlist")
 t_l, _pm = last_text(8)
 chk("the waiting list is states, not numbers", "في انتظار المعالجة" in t_l and "1." not in t_l and "طابور" not in t_l, t_l)

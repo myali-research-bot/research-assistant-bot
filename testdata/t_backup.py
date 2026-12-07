@@ -1,6 +1,6 @@
 import os, sys, json, tempfile, time
 os.environ["NO_SELF_UPDATE"]="1"; os.environ["STORE_LOCAL_DIR"]=tempfile.mkdtemp(); os.environ.pop("BACKUP_KEY",None)
-sys.path.insert(0,'/tmp/fix')
+sys.path.insert(0, (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == 'testdata' else os.path.dirname(os.path.abspath(__file__))))
 import store, backup, commerce as C
 n=0
 def chk(a,c,i=""):

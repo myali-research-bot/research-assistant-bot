@@ -1,6 +1,6 @@
 import os,sys,json,subprocess,tempfile
-sys.path.insert(0,'/tmp/fix'); os.makedirs('/tmp/ft',exist_ok=True); os.chdir('/tmp/ft')
-subprocess.run([sys.executable,'/tmp/fix/testdata_mk_samples.py'],check=True)
+sys.path.insert(0, (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == 'testdata' else os.path.dirname(os.path.abspath(__file__)))); os.makedirs('/tmp/ft',exist_ok=True); os.chdir('/tmp/ft')
+subprocess.run([sys.executable,os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testdata_mk_samples.py')],check=True)
 subprocess.run(["soffice","--headless","--convert-to","pdf","s.docx"],capture_output=True); os.replace("s.pdf","sp.pdf")
 import filetr, docx, openpyxl, modB_convert
 from pptx import Presentation

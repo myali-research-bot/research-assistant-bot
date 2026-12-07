@@ -1,5 +1,5 @@
 """Backup key: independent BACKUP_KEY env, fallback for old store-key backups, wrong key refused. Uses throwaway test keys only."""
-import os,sys,json,tempfile; sys.path.insert(0,'/tmp/fix')
+import os,sys,json,tempfile; sys.path.insert(0, (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == 'testdata' else os.path.dirname(os.path.abspath(__file__))))
 os.environ.pop("BACKUP_KEY",None)
 import backup, store
 class Fake:
