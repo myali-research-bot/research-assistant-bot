@@ -7,13 +7,17 @@ def chk(a,c,i=""):
     if not c: sys.exit(1)
 t0=time.time()-5
 a={"pct":3,"last":"ترجمة","generic":True,"pages":0}
-s=bot.status_text(a,t0,60); chk("non-research job never mentions the research wording", "البحث" not in s and "░" in s and "%" in s, s)
-chk("shows elapsed time", "مضى 0:05" in s, s)
-a.update(parts=(2,10),tw0=time.time()-40,pct=20); s=bot.status_text(a,t0,60)
+s=bot.status_text(a,t0,60)
+chk("no percentage without a measured part count", "%" not in s and "░" not in s, s)
+chk("the stage and the elapsed time are always there", "ترجمة" in s and "مضى 0:05" in s, s)
+chk("nothing pretends to estimate before anything is measured", "المتبقي" not in s, s)
+a.update(parts=(2,10),tw0=time.time()-40)
+s=bot.status_text(a,t0,60)
+chk("the percentage comes from the real parts: 2 of 10 is 20%", "20%" in s and "(2 من 10)" in s, s)
 import re; m=re.search(r"المتبقي تقريباً (\d+) د (\d+) ث",s); sec=int(m.group(1))*60+int(m.group(2)) if m else -1
-chk("ETA from real speed: 2 of 10 done in 40s -> about 160s+20 left", m and 150<=sec<=200, s)
-a.update(parts=(10,10),pct=95); s=bot.status_text(a,t0,60); chk("last part: no stale long estimate", "المتبقي تقريباً 0 د" in s or "لحظات" in s, s)
-r={"pct":3,"last":"x","pages":10}; chk("research wording unchanged for research", "البحث" in bot.status_text(r,t0,60))
-bar=lambda p: bot.status_text({"pct":p,"generic":True},time.time(),60).split("\n")[1]
-chk("bar fills with percent", bar(50).startswith("▓▓▓▓▓░░░░░") and bar(3).startswith("░░░░░░░░░░"), (bar(50),bar(3)))
+chk("ETA from real speed: 2 of 10 done in 40s -> about 160s left", m and 140<=sec<=200, s)
+a.update(parts=(10,10)); s=bot.status_text(a,t0,60)
+chk("the last part reads 100% and makes no stale estimate", "100%" in s and "لحظات" in s, s)
+chk("the clock alone never moves the number", "%" not in bot.status_text({"pct":99,"generic":True},time.time()-600,60))
+chk("the bar still fills with the measured percentage", "▓▓░░░░░░░░" in bot.status_text({"parts":(2,10),"tw0":time.time()},t0,60))
 print("ALL PASS",n)

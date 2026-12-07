@@ -23,6 +23,7 @@ sys.modules["store"] = store_mod
 
 import bot
 bot.tg = tg
+bot.send_banner = lambda cid, caption="": False   # offline suite: never upload a photo here
 
 CID = 5550669288
 FAILS = []
@@ -59,18 +60,19 @@ def release_and_idle():
 bot.start_or_queue(CID, "fake", {"tag": "first"}, "طلب أول")
 check(wait_for(lambda: RAN == [(CID, "first")]), "idle request starts immediately")
 check(CID in bot.active, "active reserved while running")
-check(not any("الطابور رقم" in t for t in texts()), "no queue notice when idle")
+check(not any("تم الاستلام" in t for t in texts()), "no queue notice when idle")
 
 # 2) second request while busy -> queued with position + cancel button, persisted
 bot.start_or_queue(CID, "fake", {"tag": "second"}, "طلب تاني")
-check(any("الطابور رقم 1" in t and "طلب تاني" in t for t in texts()), "queue position 1 notice sent")
-qmsg = [k for m, t, k in SENT if "الطابور رقم 1" in t][-1]
+check(any("تم الاستلام" in t and "طلب تاني" in t for t in texts()), "a queued request opens with its state, not a position")
+qmsg = [k for m, t, k in SENT if "تم الاستلام" in t][-1]
 check("qcx:" in json.dumps(qmsg, ensure_ascii=False), "cancel button with qcx callback present")
 check(f"queue/{CID}.json" in STORED and len(STORED[f"queue/{CID}.json"]["items"]) == 1, "queue persisted to store")
 
 # 3) third request -> position 2
 bot.start_or_queue(CID, "fake", {"tag": "third"}, "طلب تالت")
-check(any("الطابور رقم 2" in t for t in texts()), "queue position 2 notice sent")
+check(any("تم الاستلام" in t and "طلب تالت" in t for t in texts()), "the second queued request gets its own state card")
+check(not any(("طابور" in t) or ("رقم" in t) for t in texts()), "no queue number reaches the customer")
 check(len(STORED[f"queue/{CID}.json"]["items"]) == 2, "both queued items persisted")
 
 # 4) cancel the second request via callback
@@ -84,7 +86,7 @@ check(len(STORED[f"queue/{CID}.json"]["items"]) == 1, "cancel persisted")
 SENT.clear()
 GATE.set()
 check(wait_for(lambda: RAN[-1:] == [(CID, "third")]), "queued request started after finish")
-check(any("بدأت الطلب اللي كان مستني في الطابور" in t and "طلب تالت" in t for t in texts()), "pump notice sent")
+check(any("بدأت التنفيذ" in t and "طلب تالت" in t for t in texts()), "the pump notice says the order started")
 check(release_and_idle(), "chat idle after last queued job")
 check(f"queue/{CID}.json" not in STORED, "empty queue removed from store")
 
@@ -102,7 +104,7 @@ for i in range(bot.QMAX):
     bot.start_or_queue(CID, "fake", {"tag": f"f{i}"}, f"طلب {i}")
 SENT.clear()
 bot.start_or_queue(CID, "fake", {"tag": "overflow"}, "طلب زيادة")
-check(any("الطابور وصل" in t for t in texts()), "queue-full message at cap")
+check(any("مش قادر أستقبل طلب جديد" in t for t in texts()), "queue-full message at cap")
 check(len(bot.QUEUE[CID]) == bot.QMAX, "queue length capped")
 bot.QUEUE.pop(CID, None); bot._queue_save(CID); bot.active.pop(CID, None)
 

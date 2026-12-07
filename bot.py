@@ -4,6 +4,7 @@ import llm, router, pipeline, store, tq, backup, watchdog, unitpl
 from academic import flag as engine_flag
 import commerce_ui as CU
 import crm as CRM
+import ui_theme as UI
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
 if not os.environ.get("OWNER_ID", "").strip(): print("[warn] OWNER_ID not set: falling back to the built-in default owner id", flush=True)
 BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
@@ -164,6 +165,76 @@ def send_plain(cid, text):
         if store.ON: store.delete(f"kb/{cid}.json")
     except Exception: pass
     tg("sendMessage", chat_id=cid, text=text[:4000], reply_markup=json.dumps({"remove_keyboard": True}))
+def send_html(cid, text):
+    """A plain message in the identity's HTML (bold headlines): the welcome screen and the order notices."""
+    EDIT.pop(cid, None); _note_bot(cid, text)
+    _kb_mark(cid)
+    tg("sendMessage", chat_id=cid, text=text[:4000], parse_mode="HTML", reply_markup=kb_main(cid))
+
+_BANNER = {}            # the Telegram file_id once the banner is uploaded (a string from then on, not a file)
+_BANNER_DONE = set()    # chats that already got it in this process (the store is the long-lived record)
+_BANNER_TRY = [0.0]     # last upload attempt: one try every five minutes, never a retry storm
+_BANNER_V = 1
+
+def _banner_id():
+    fid = _BANNER.get("id")
+    if fid: return fid
+    try:
+        d = store.get("ui/banner.json") if store.ON else None
+        if isinstance(d, dict) and d.get("file_id") and int(d.get("v") or 0) == _BANNER_V:
+            _BANNER["id"] = d["file_id"]; return d["file_id"]
+    except Exception: pass
+    return None
+
+def _banner_upload(cid, caption):
+    """Upload the banner once and keep the file_id, so every later send is a string instead of a file."""
+    try:
+        if not os.path.exists(UI.BANNER): return False
+        if time.time() - _BANNER_TRY[0] < 300: return False
+        _BANNER_TRY[0] = time.time()
+        with open(UI.BANNER, "rb") as fh: data = fh.read()
+        r = requests.post(API + "/sendPhoto", data={"chat_id": cid, "caption": caption},
+                          files={"photo": ("banner.jpg", data, "image/jpeg")}, timeout=30).json()
+        res = (r or {}).get("result") or {}
+        fid = (((res.get("photos") or [{}])[-1]) or {}).get("file_id")
+        if not fid: return False
+        _BANNER["id"] = fid
+        try:
+            if store.ON: store.put("ui/banner.json", {"file_id": fid, "v": _BANNER_V})
+        except Exception: pass
+        _seen_mid(cid, res.get("message_id"))
+        return True
+    except Exception:
+        return False
+
+def send_banner(cid, caption=""):
+    """The identity banner above a screen: the cached file_id first, one upload if there is none, and silence if it
+    cannot be sent. A banner that fails never takes the screen behind it down."""
+    fid = _banner_id()
+    if fid:
+        try:
+            if (tg("sendPhoto", chat_id=cid, photo=fid, caption=caption) or {}).get("ok"): return True
+        except Exception: pass
+        _BANNER.pop("id", None)
+    return _banner_upload(cid, caption)
+
+def _banner_seen(cid):
+    try:
+        d = store.get(f"ui/banner/{cid}.json") if store.ON else None
+        return bool(isinstance(d, dict) and int(d.get("v") or 0) >= _BANNER_V)
+    except Exception:
+        return False
+
+def _banner_ensure(cid):
+    """Once per chat: the banner is the top of the identity, not a message on every tap."""
+    if cid in _BANNER_DONE or _banner_seen(cid): return False
+    if not send_banner(cid, UI.TAGLINE): return False
+    _BANNER_DONE.add(cid)
+    try:
+        if store.ON: store.put(f"ui/banner/{cid}.json", {"v": _BANNER_V})
+    except Exception: pass
+    return True
+
 class _DeliveryFailed(Exception): pass
 class _ThreadHout:
     """Files delivered for the job in progress (Telegram file ids only; nothing is stored by us), keyed by (chat, thread): every job runs in
@@ -236,7 +307,7 @@ def download(fid):
                 if _try == 7: raise
                 time.sleep(1)
     return requests.get(f"{FILE}/{p}", timeout=60).content
-TYPES = {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "🎓 رسالة دكتوراه"}
+TYPES = {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "📜 رسالة دكتوراه"}
 FIELDS = {"sci": "علوم", "med": "طب وصيدلة", "eng": "هندسة", "law": "قانون", "biz": "تجارة وإدارة", "art": "آداب وإنسانيات", "edu": "تربية", "cs": "حاسبات ومعلومات", "agri": "زراعة", "rel": "شريعة ودراسات إسلامية"}
 UNIS = {"cu": "جامعة القاهرة", "asu": "جامعة عين شمس", "alx": "جامعة الإسكندرية", "mans": "جامعة المنصورة", "zag": "جامعة الزقازيق", "zagn": "جامعة الزقازيق الأهلية",
         "aun": "جامعة أسيوط", "tanta": "جامعة طنطا", "minia": "جامعة المنيا", "benha": "جامعة بنها", "helwan": "جامعة حلوان", "suez": "جامعة قناة السويس",
@@ -431,13 +502,15 @@ def _menu_load():
                 try: MENU_MID[int(k)] = int(v)
                 except Exception: pass
     except Exception: _elog()
-def ask(cid, text, rows, push=True, nav=True, fresh=False):
-    """Render a button screen; auto-adds 🔙 رجوع (when there is history) and 🏠 القائمة unless already present."""
+def ask(cid, text, rows, push=True, nav=True, fresh=False, html=False):
+    """Render a button screen; auto-adds 🔙 رجوع (when there is history) and 🏠 القائمة unless already present.
+    html=True sends the text as Telegram HTML (the identity screens); the flag is kept with the screen so «رجوع»
+    re-renders the same screen the same way instead of showing its tags."""
     rows = [list(r) for r in (rows or [])]
     if push:
         cur = CURRENT.get(cid)
         if cur and cur[0] != text:
-            HIST.setdefault(cid, []).append(cur)
+            HIST.setdefault(cid, []).append((cur[0], cur[1], cur[2] if len(cur) > 2 else False))
             del HIST[cid][:-15]
     if nav:
         flat = [d for r in rows for _t, d in r]
@@ -445,20 +518,21 @@ def ask(cid, text, rows, push=True, nav=True, fresh=False):
         if "m:back" not in flat and HIST.get(cid): extra.append(NAV_BACK)
         if "m:menu" not in flat: extra.append(NAV_MENU)
         if extra: rows.append(extra)
-    CURRENT[cid] = (text, rows); _note_bot(cid, text)
-    with _ask_lock(cid): return _ask_send(cid, text, rows, fresh)
+    CURRENT[cid] = (text, rows, html); _note_bot(cid, text)
+    with _ask_lock(cid): return _ask_send(cid, text, rows, fresh, html)
 _ASK_LOCKS = {}; _ASK_L0 = threading.Lock()
 def _ask_lock(cid):
     """One screen at a time per chat: two quick taps/messages must not both see the same 'old menu' and leave two menus behind."""
     with _ASK_L0: return _ASK_LOCKS.setdefault(cid, threading.RLock())
-def _ask_send(cid, text, rows, fresh=False):
+def _ask_send(cid, text, rows, fresh=False, html=False):
     _kb_ensure(cid)          # once per chat: the reply keyboard rides on its own short message
+    _pm = {"parse_mode": "HTML"} if html else {}
     mid = EDIT.pop(cid, None)
     old = MENU_MID.get(cid)
     _last = LAST_MID.get(cid, 0)
     if mid and _last and int(mid) < _last:
         # the main menu, or a screen that is no longer the newest message: send it as the newest message and remove the old screen(s), so he never scrolls up
-        r = tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows))
+        r = tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows), **_pm)
         try: new = (r.get("result") or {}).get("message_id")
         except Exception: new = None
         if new:
@@ -469,14 +543,14 @@ def _ask_send(cid, text, rows, fresh=False):
         mid = None   # send failed: fall through to the old behavior
     elif fresh and not mid and old and False: pass
     if mid and (old is None or old == mid):   # tapped the current menu: edit it in place
-        r = tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=kb(rows))
+        r = tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=kb(rows), **_pm)
         if r.get("ok") or "not modified" in str(r.get("description", "")).lower():
             _menu_track(cid, mid); return
     elif mid:   # tapped an older menu while a newer one exists: edit it, then drop the newer one so only one stays
-        r = tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=kb(rows))
+        r = tg("editMessageText", chat_id=cid, message_id=mid, text=text, reply_markup=kb(rows), **_pm)
         if r.get("ok") or "not modified" in str(r.get("description", "")).lower():
             _menu_drop(cid, old); _menu_track(cid, mid); return
-    r = tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows))
+    r = tg("sendMessage", chat_id=cid, text=text, reply_markup=kb(rows), **_pm)
     try: new = (r.get("result") or {}).get("message_id")
     except Exception: new = None
     if new:
@@ -533,8 +607,8 @@ def help_menu(cid):
 SECTIONS = [
     (1, "📄 أبحاث ورسائل", [(TYPES["research"], "t:research"), (TYPES["master"], "t:master"), (TYPES["phd"], "t:phd")]),
     (2, "🌐 اللغة والنصوص", [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite"), ("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")]),
-    (3, "📁 الملفات والمراجع", [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format"), ("📚 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")]),
-    (4, "🎓 العروض والدراسة", [("📊 عرض تقديمي", "o:pptx"), ("❓ أسئلة استذكار", "o:quiz"), ("❓ أسئلة المناقشة", "o:defq"), ("🎤 عرض المناقشة", "o:defdeck"), ("📄 عمل سيرة ذاتية", "o:cv")]),
+    (3, "📁 الملفات والمراجع", [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format"), ("🔖 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")]),
+    (4, "🎓 العروض والدراسة", [("📊 عرض تقديمي", "o:pptx"), ("🧠 أسئلة استذكار", "o:quiz"), ("🗣 أسئلة المناقشة", "o:defq"), ("🎤 عرض المناقشة", "o:defdeck"), ("📄 عمل سيرة ذاتية", "o:cv")]),
     (5, "🛠 أدوات", [(OTHER["transcribe"][0], "o:transcribe"), ("🗂 سجل أعمالي", "o:history")]),
     (6, "👤 حسابي والمساعدة", [("💳 حسابي والدفع", "cm:home"), ("💲 الأسعار", "cm:prices"), ("ℹ️ مساعدة", "m:help"), ("🐞 الإبلاغ عن مشكلة", "m:report"), ("📊 إحصائيات البوت", "m:stats")]),
 ]
@@ -551,6 +625,82 @@ def _thesis_wa(cid):
     state.pop(cid, None)
     ask(cid, "رسائل الماجستير والدكتوراه بنتفق عليها معاك مباشرة، لأن كل رسالة ليها تفاصيلها 🎓\n"
              "كلمني على واتساب وابعتلي موضوعك وهرد عليك:\n\n" + THESIS_WA_NUMBER, [])
+# The front page: the mockup's two-column shape, mapped onto the services that really exist in this bot. A service the
+# bot cannot do is not put on the front page, and every service it can do stays one tap away in «🗂 كل الخدمات».
+HOME_SERVICES = [
+    ("📚 الأبحاث العلمية", "t:research"),
+    ("🎓 الرسائل الجامعية", "m:thesis"),
+    ("🌐 الترجمة", "o:trans"),
+    ("✍️ التدقيق اللغوي", "o:grammar"),
+    ("🎤 تفريغ الصوت", "o:transcribe"),
+    ("📄 استخراج النصوص OCR", "m:ocr"),
+    ("🔄 تحويل الملفات", "o:convert"),
+    ("📝 تلخيص", "o:sum"),
+    ("🔍 فحص التشابه", "o:sim"),
+    ("🔖 توثيق المراجع", "o:cite"),
+]
+HOME_ACCOUNT = [
+    ("💰 رصيدي ومحفظتي", "cm:bal"),
+    ("📦 طلباتي", "o:history"),
+    ("💲 الأسعار", "cm:prices"),
+    ("🎁 العروض والكود", "cm:invite"),
+    ("👤 حسابي", "cm:home"),
+    ("🎧 الدعم الفني", "m:report"),
+    ("ℹ️ المساعدة", "m:help"),
+]
+
+def _user_name(cid):
+    """The name this chat registered, for the welcome line. Read-only, never raises, empty when there is none."""
+    try:
+        u = (store.get("users.json") or {}).get(str(cid)) or {}
+        return str(u.get("name") or "").strip()
+    except Exception:
+        return ""
+
+def home_text(cid):
+    """The main menu's words: the brand, the customer's own name, and one line telling him what to do."""
+    nm = _user_name(cid)
+    hi = ("مرحبًا " + UI.esc(nm) + " 👋") if nm else "مرحبًا بيك 👋"
+    return UI.head("%s <b>%s</b>" % (UI.E["brand"], UI.BRAND), hi + "\nاختر الخدمة اللي محتاجها من القائمة 👇")
+
+def welcome_text(cid):
+    """The first screen a new customer gets: who this is, what it does, and the two ways in."""
+    nm = _user_name(cid)
+    hi = ("أهلاً بيك " + UI.esc(nm) + " 👋") if nm else "أهلاً بيك 👋"
+    return "\n\n".join([
+        UI.head("%s <b>%s</b>" % (UI.E["brand"], UI.BRAND), hi),
+        "مساعدك في الأبحاث والرسائل العلمية والترجمة والتفريغ والتوثيق: تبعت الطلب، وترجعلك ملفات جاهزة.",
+        "من القائمة تحت: <b>📚 الأبحاث العلمية</b> لطلب بحث، أو <b>🗂 كل الخدمات</b> لكل حاجة البوت بيعملها.",
+        "ولو محتاج تعرف أي خدمة بتعمل إيه بالتفصيل، اضغط <b>ℹ️ المساعدة</b>.",
+    ])
+
+def home_rows(cid):
+    """The front page's buttons: services, a label separating them from the account block, then the account block."""
+    rows = UI.grid([(lab, d) for lab, d in HOME_SERVICES if _offer(cid, lab, d)])
+    rows.append([("🗂 كل الخدمات", "m:all")])
+    acct = [(lab, d) for lab, d in HOME_ACCOUNT if _offer(cid, lab, d)]
+    if acct:
+        rows.append([("▫️ حسابك ومحفظتك", "m:noop")])   # a label, not an action: it only separates the two blocks
+        rows += UI.grid(acct)
+    return rows
+
+def all_services(cid):
+    """Every service, by section: the same destinations as before the redesign, so nothing the bot can do is lost."""
+    rows = [[(SECTIONS[0][1], "sec:1"), (SECTIONS[1][1], "sec:2")], [(SECTIONS[2][1], "sec:3"), (SECTIONS[3][1], "sec:4")], [(SECTIONS[4][1], "sec:5"), (SECTIONS[5][1], "sec:6")]]
+    ask(cid, UI.head("%s كل الخدمات" % UI.E["more"], "اختار القسم اللي فيه الخدمة اللي محتاجها:"), rows)
+
+def thesis_menu(cid):
+    """ماجستير and دكتوراه are separate requests with separate prices: one tap each, not one button hiding the other."""
+    ask(cid, UI.head("%s الرسائل الجامعية" % UI.E["brand"], "كل رسالة بتتفق تفاصيلها لوحدها، فاختار النوع:"),
+        [[("🎓 رسالة ماجستير", "t:master"), ("📜 رسالة دكتوراه", "t:phd")]])
+
+def ocr_help(cid):
+    """OCR is a real service here and its trigger is the file itself. The button says that instead of opening a
+    screen that does not exist."""
+    ask(cid, UI.info("استخراج النصوص OCR",
+                     "ابعت صورة واضحة أو ملف PDF، وأنا بطلّعلك النص اللي جواه وأرجعهولك نص في الشات أو ملف Word.",
+                     "سكانر الموبايل وصور الكتب بتشتغل عادي."), [])
+
 def menu(cid):
     try: _tr("menu", c=_ct(cid), had_state=int(bool(state.get(cid))), by=_callers(5, 2))
     except Exception: pass
@@ -560,9 +710,10 @@ def menu(cid):
     if _role is None: return CU.first_screen(cid)   # owner-test mode: first screen student / merchant
     if _role == "m" and not CU.acct_of(cid): return CU.merchant_entry(cid)   # merchants log in first
     HIST.pop(cid, None); CURRENT.pop(cid, None)
-    _rows = [[(SECTIONS[0][1], "sec:1"), (SECTIONS[1][1], "sec:2")], [(SECTIONS[2][1], "sec:3"), (SECTIONS[3][1], "sec:4")], [(SECTIONS[4][1], "sec:5"), (SECTIONS[5][1], "sec:6")]]
+    _banner_ensure(cid)   # once per chat: the identity banner rides above the first menu, not on every tap
+    _rows = home_rows(cid)
     if _state_load(cid): _rows.append([("⏪ استكمال آخر خطوة", "m:resume")])
-    ask(cid, "مكتب الأستاذ — اختار القسم:", _rows, nav=False, fresh=True)
+    ask(cid, home_text(cid), _rows, nav=False, fresh=True, html=True)
 _CB_SVC = {"o:trans": "translate", "o:rewrite": "rewrite", "o:sum": "summarize", "o:grammar": "grammar",
            "o:convert": "convert", "o:format": "format", "o:cite": "cite", "o:sim": "similarity",
            "o:pptx": "pptx", "o:quiz": "quiz", "o:cv": "cv", "o:transcribe": "transcribe",
@@ -579,14 +730,20 @@ def _priced_cb(d):
     except Exception:
         return True
 
+def _offer(cid, lab, d):
+    """Whether this chat may see this destination. The front page and the sections read the same rule, so the menu
+    never shows a button on one screen and hides it on the next."""
+    if d in ("cm:home", "cm:bal", "cm:invite") and not CU.layer_on(cid): return False
+    if d == "m:stats" and cid != OWNER: return False
+    if cid != OWNER and not _priced_cb(d): return False   # a paid service with no price row is not offered yet
+    return True
+
 def section_rows(cid, n):
     """The buttons of one main-menu section (same callbacks as before the split). Student: no thesis; account section carries payment/help/report/stats."""
     role = CU.get_role(cid) if CU.active_for(cid) else "-"
     rows = []
     for lab, d in SECTIONS[n - 1][2]:
-        if d == "cm:home" and not CU.layer_on(cid): continue
-        if d == "m:stats" and cid != OWNER: continue
-        if cid != OWNER and not _priced_cb(d): continue   # a paid service with no price row is not offered yet
+        if not _offer(cid, lab, d): continue
         if role == "s" and d in ("t:master", "t:phd") and not THESIS_WHATSAPP: continue
         rows.append((lab, d))
     return _pair(rows)
@@ -668,8 +825,8 @@ STAT_FEATURES = {
     "convert": "🔄 تحويل ملف",
     "summarize": "📝 تلخيص",
     "pptx": "📊 عرض تقديمي",
-    "quiz": "❓ أسئلة استذكار",
-    "cite": "📚 توثيق المراجع",
+    "quiz": "🧠 أسئلة استذكار",
+    "cite": "🔖 توثيق المراجع",
     "grammar": "✅ تدقيق لغوي",
     "cv_build": "📄 عمل CV",
     "cv_en": "🇬🇧 CV بالإنجليزي",
@@ -1078,7 +1235,7 @@ def _pump_queue(cid):
         else: QUEUE.pop(cid, None)
         _queue_save(cid)
         active[cid] = {}   # reserve before the thread starts
-    send(cid, f"📥 بدأت الطلب اللي كان مستني في الطابور: {item['label']}")
+    send(cid, UI.run("بدأت التنفيذ", item.get("label")))
     _start_item(cid, item)
 def start_or_queue(cid, fn_name, spec, label):
     """Run the request now if the chat is idle; otherwise enqueue it (persisted) with a position notice and a cancel button."""
@@ -1108,11 +1265,13 @@ def start_or_queue(cid, fn_name, spec, label):
                 queued = True
                 n = len(q)
     if queued == "full":
-        send(cid, f"الطابور وصل للحد الأقصى ({QMAX} طلبات). استنى لما الشغل الحالي يخلص شوية وبعدين ابعت الطلب تاني.")
+        send(cid, UI.fail("مش قادر أستقبل طلب جديد دلوقتي",
+                          "عندي عدد الطلبات اللي أقدر أشغّلها في نفس الوقت، وكلها شغالة.",
+                          "استنى شوية وابعت الطلب تاني، والطلب ده ماتسجلش."))
         return True
     if queued:
-        ask(cid, f"📥 طلبك اتسجل في الطابور رقم {n}: {label}\nهبدأه أول ما اللي قبله يخلص وهبعتلك نتيجته فوراً.",
-            [[(f"❌ إلغاء الطلب رقم {n}", f"qcx:{qid}")], [("📋 حالة الطابور", "qlist")]])
+        ask(cid, UI.order_card("received", label, nxt="هبدأ فيه أول ما الشغل اللي قبله يخلص، وهبعتلك أول ما يبدأ."),
+            [[("❌ إلغاء الطلب", "qcx:" + qid)], [("📦 طلباتي", "o:history")]])
         return True
     _start_item(cid, {"fn": fn_name, "spec": spec, "label": label})
     return False
@@ -1124,7 +1283,7 @@ def resume_queues():
             if cid and items: QUEUE[cid] = items
         for cid in list(QUEUE):
             n = len(QUEUE[cid])
-            send(cid, f"♻️ البوت اتعاد تشغيله وعندك {n} طلب محفوظ في الطابور، هكمّلهم بالترتيب واحد ورا التاني.")
+            send(cid, f"♻️ البوت اتعاد تشغيله وعندك {n} طلب محفوظ، هكمّلهم واحد ورا التاني.")
             _pump_queue(cid)
     except Exception: _elog()
 def cv_ask(cid, st):
@@ -1160,22 +1319,26 @@ def cv_polish(cid, st):
             _elog(); state.pop(cid, None); send(cid, "حصل خطأ أثناء تجهيز البيانات، جرّب تاني من القائمة.")
     threading.Thread(target=work, daemon=True).start()
 def status_text(a, t0, est):
-    el = int(time.time() - t0); p = a.get("pct", 3)
-    # blend: time-based creep inside a stage so the bar keeps moving, capped below the next stage
-    p = min(p + min(4, el // 30), 90) if p < 88 else p
-    if a.get("t88"): p = min(97, 88 + int((time.time() - a["t88"]) // 6))
-    waiting = a.get("waiting") and not a.get("t88")
-    if waiting: p = min(p, 90)   # never sit near-full while a wait is in progress
-    bar = "▓" * (p // 10) + "░" * (10 - p // 10)
-    parts = a.get("parts")
-    if waiting: eta = "المتبقي: بيتحسب مع التقدم"
-    elif parts and parts[0] > 0 and a.get("tw0"):
-        d, t = parts; left = int((time.time() - a["tw0"]) / d * (t - d) + 20 + a.get("pages", 10) * 1.5)
-        eta = f"المتبقي تقريباً {left // 60} د {left % 60:02d} ث (محسوب من سرعة التنفيذ الفعلية)"
-    elif a.get("t88"): eta = "المتبقي: ضبط الصفحات، دقيقة تقريباً"
-    elif a.get("generic"): eta = "المتبقي: بيتحسب أول ما أخلّص أول جزء" if not parts else "المتبقي: لحظات"
-    else: eta = "المتبقي: هتتحسب بدقة بعد أول أجزاء البحث"
-    return f"⏳ {a.get('last', 'بدأت')}\n{bar} {p}%\nمضى {el // 60}:{el % 60:02d} | {eta}"
+    """The one status line for a running job. A percentage appears only when the work itself reports countable parts
+    (d of t), and the estimate only from the speed those parts measured: nothing here is moved by the clock, because a
+    bar that fills on its own is a promise the bot cannot keep."""
+    el = int(time.time() - t0)
+    last = a.get("last") or "بدأت"
+    parts = a.get("parts") or ()
+    d, t = (parts[0], parts[1]) if len(parts) == 2 else (0, 0)
+    lines = [f"⏳ {last}"]
+    if t and d > 0:
+        p = 100 if d >= t else max(1, int(100 * d / t))
+        lines.append("▓" * (p // 10) + "░" * (10 - p // 10) + f" {p}%  ({d} من {t})")
+        if d >= t:
+            lines.append("المتبقي: لحظات")
+        elif a.get("tw0"):
+            left = int((time.time() - a["tw0"]) / d * (t - d))
+            lines.append(f"المتبقي تقريباً {left // 60} د {left % 60:02d} ث (محسوب من سرعة التنفيذ الفعلية)" if left >= 60 else "المتبقي: لحظات")
+    else:
+        lines.append("من غير نسبة مئوية: الخدمة دي مش بتبلّغني بأجزاء قابلة للقياس، فمش هخترعلك رقم.")
+    lines.append(f"مضى {el // 60}:{el % 60:02d}")
+    return "\n".join(lines)
 def run_job(cid, job, jid=None, cache0=None, resumed=0):
     hist_begin(cid)
     jid = jid or f"{int(time.time())}-{cid}"; cache = None
@@ -1335,7 +1498,7 @@ def run_feature(cid, title, fn, kind="", subject="", rename=True):
         for f in res.get("files") or []:
             if not sendfile(cid, f["path"], f.get("caption", "")): sent_ok = False
         if not sent_ok: raise _DeliveryFailed()
-        if mid: tg("editMessageText", chat_id=cid, message_id=mid, text="✅ تم\n" + "▓" * 10 + " 100%")
+        if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=UI.ok("تم التنفيذ", "الملفات جاهزة فوق 👆"))
         if res.get("text"): send(cid, res["text"][:3900])
         if res.get("notes"): send(cid, "ملاحظات: " + str(res["notes"])[:900])
         res_out = res
@@ -1859,7 +2022,7 @@ def _record_job(cid, job, title, pages, secs=0, wait_s=0.0, waited=False, resume
     except Exception: _elog()
 
 def _hist_kind_label(kind):
-    if kind in ("research", "master", "phd"): return {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "🎓 رسالة دكتوراه"}[kind]
+    if kind in ("research", "master", "phd"): return {"research": "📄 بحث", "master": "🎓 رسالة ماجستير", "phd": "📜 رسالة دكتوراه"}[kind]
     return STAT_FEATURES.get({"job": "job"}.get(kind, kind)) or "عمل"
 def _hist_date(ts):
     """The one user-facing time format: Africa/Cairo (DST included), 12-hour clock with ص/م, Arabic month, Arabic-Indic digits.
@@ -2434,14 +2597,15 @@ def _on_callback_run(cid, data, cq):
             else: QUEUE.pop(cid, None)
             _queue_save(cid)
             left = len(q)
-        if gone: send(cid, f"✅ اتلغى الطلب: {gone['label']}" + (f" (فاضل في الطابور {left})" if left else ""))
+        if gone: send(cid, UI.ok("اتلغى الطلب", gone.get("label"), ("وعندك %d طلب تاني مستني." % left) if left else None))
         else: send(cid, "الطلب ده مش في الطابور (يمكن بدأ بالفعل أو اتلغى قبل كده).")
         return
     if k == "qlist":
         q = QUEUE.get(cid) or []
-        if not q: return send(cid, "📋 الطابور فاضي دلوقتي.")
-        rows = [[(f"❌ إلغاء رقم {i + 1}", f"qcx:{it['qid']}")] for i, it in enumerate(q)]
-        return ask(cid, "📋 الطابور الحالي:\n" + "\n".join(f"{i + 1}. {it['label']}" for i, it in enumerate(q)), rows)
+        if not q: return send(cid, UI.info("مفيش طلبات مستنية", "كل اللي بعتّه اتنفذ. ولو فيه طلب شغال هتلاقيه في «📦 طلباتي»."))
+        rows = [[("❌ إلغاء: " + str(it["label"])[:24], "qcx:" + it["qid"])] for it in q]
+        return ask(cid, UI.head("%s طلباتك المستنية" % UI.E["orders"],
+                                "\n\n".join(UI.state("waiting") + "\n" + str(it["label"]) for it in q)), rows)
     if k == "mj":
         return _batch_drive(cid) if ((state.get(cid) or {}).get("batch") or {}).get("jobs") else menu(cid)
     if k == "mjr":
@@ -2486,16 +2650,22 @@ def _on_callback_run(cid, data, cq):
         if v == "back":
             h = HIST.get(cid) or []
             if not h: return menu(cid)
-            text0, rows0 = h.pop()
+            item = h.pop()
+            text0, rows0 = item[0], item[1]
+            _h = bool(item[2]) if len(item) > 2 else False
             rows0 = [[(t, d) for t, d in r if d not in ("m:back", "m:menu")] for r in rows0]
             rows0 = [r for r in rows0 if r]
-            return ask(cid, text0, rows0, push=False)
+            return ask(cid, text0, rows0, push=False, html=_h)
         if v == "report":
             _stats_touch(cid, feature="report")
             state[cid] = {"await": "report", "job": {}}
             return ask(cid, "🐞 اكتب المشكلة اللي واجهتك: إيه اللي كنت بتعمله وإيه اللي حصل غلط. هيوصل للمشرف وهبعتلك هنا أول ما تتصلح.", [])
         if v == "stats":
             return stats_screen(cid)
+        if v == "all": return all_services(cid)
+        if v == "thesis": return thesis_menu(cid)
+        if v == "ocr": return ocr_help(cid)
+        if v == "noop": return None        # the label that separates the services block from the account block
         if v == "help": return help_menu(cid)
         if v in HELP_TEXT:
             send(cid, HELP_TEXT[v]); return ask(cid, "تحب تشوف حاجة تانية؟", HELP_ROWS)
@@ -3726,8 +3896,8 @@ def handle(msg):
     if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")) and run_command(cid, text): return
     if text.startswith("/start") or text.startswith("/menu"):
         if text.startswith("/start"):
-            _w = _rw(cid)
-            send(cid, (_w + "\n" if _w else "أهلاً بك في مكتب الأستاذ 🎓\n") + "مساعد للأبحاث والرسائل العلمية والترجمة والتلخيص والتوثيق وغيرها. اختار من القائمة تحت، ولو محتاج شرح لأي خدمة مع أمثلة اضغط «ℹ️ مساعدة».")
+            _banner_ensure(cid)          # banner first, then the welcome words, then the menu
+            send_html(cid, welcome_text(cid))
         menu(cid)
         if cid in active: busy(cid)
         qn = len(QUEUE.get(cid) or [])
@@ -3793,13 +3963,13 @@ def handle(msg):
         if aw == "other:pptx":
             state.pop(cid, None); return start_or_queue(cid, "pptx", {"msg": msg, "text": text}, "📊 عرض تقديمي")
         if aw == "other:quiz":
-            state.pop(cid, None); return start_or_queue(cid, "quiz", {"msg": msg, "text": text}, "❓ أسئلة استذكار")
+            state.pop(cid, None); return start_or_queue(cid, "quiz", {"msg": msg, "text": text}, "🧠 أسئلة استذكار")
         if aw == "other:defq":
-            state.pop(cid, None); return start_or_queue(cid, "defq", {"msg": msg, "text": text}, "❓ أسئلة المناقشة")
+            state.pop(cid, None); return start_or_queue(cid, "defq", {"msg": msg, "text": text}, "🗣 أسئلة المناقشة")
         if aw == "other:defdeck":
             state.pop(cid, None); return start_or_queue(cid, "defdeck", {"msg": msg, "text": text}, "🎤 عرض المناقشة")
         if aw and aw.startswith("other:cite:"):
-            state.pop(cid, None); return start_or_queue(cid, "cite", {"msg": msg, "text": text, "style": aw.rsplit(":", 1)[1]}, "📚 توثيق المراجع")
+            state.pop(cid, None); return start_or_queue(cid, "cite", {"msg": msg, "text": text, "style": aw.rsplit(":", 1)[1]}, "🔖 توثيق المراجع")
         if aw == "other:grammar":
             state.pop(cid, None); return start_or_queue(cid, "grammar", {"msg": msg, "text": text}, "✅ تدقيق لغوي")
         if aw == "cv":
