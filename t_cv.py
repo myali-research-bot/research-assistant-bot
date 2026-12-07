@@ -14,6 +14,7 @@ def _ask(p, *a, **k):
     return "not json"   # forces heuristic fallback inside modE_cv.structure
 llm.ask = _ask
 llm.health = lambda: {}
+llm.on_wait = [None]   # bot._exec_item keeps the previous wait hook here, so the stub needs the slot
 pipeline = types.ModuleType("pipeline")
 pipeline.SYS_AR = "sys"; pipeline.llm = llm
 pipeline.classify = lambda t, m=None: {"text": "نص"}
@@ -54,6 +55,8 @@ def msg(text):
 
 # the menu is sectioned: the CV entry lives in the study section (4) and must be reachable from it
 bot.menu(CID)
+check(any(d == "m:all" for r in sent[-1][2] for _b, d in r), "menu offers every service (all sections) as one entry")
+cb("m:all")
 check(any(d == "sec:4" for r in sent[-1][2] for _b, d in r), "menu offers the study section")
 sent.clear(); cb("sec:4")
 check(any(d == "o:cv" for r in sent[-1][2] for _b, d in r) and any("سيرة ذاتية" in b for r in sent[-1][2] for b, _d in r), "study section has the CV entry")

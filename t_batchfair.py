@@ -114,7 +114,7 @@ reset()
 heavy(A, "A1")
 for i in range(bot.QMAX + 5): heavy(A, "x%d" % i)
 ok(len(bot.QUEUE.get(A, [])) == bot.QMAX, "a flood of heavy requests is capped at the queue limit", len(bot.QUEUE.get(A, [])))
-ok(any("الطابور وصل" in t for t in texts(A)), "and the customer is told", texts(A)[-1:])
+ok(any(("الطابور وصل" in t or "مش قادر أستقبل طلب جديد" in t) for t in texts(A)), "and the customer is told the queue is full, in the words the bot uses now", texts(A)[-1:])
 light(Cn, "C-light")
 ok(any(c == Cn for c, it in STARTED), "a third customer is unaffected by that flood")
 

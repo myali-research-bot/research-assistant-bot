@@ -42,6 +42,15 @@ def cb(cid,data):
     _MID[0]+=1; bot.on_callback({"id":None,"message":{"chat":{"id":cid},"message_id":_MID[0]},"data":data})
 def msg(cid,text="",**kw):
     m={"chat":{"id":cid},"from":{"id":cid},"message_id":50,"text":text}; m.update(kw); bot.handle(m)
+
+def logout_for_real(cid, pin="Ab12Cd34"):
+    """Log a chat out for real. An account opened automatically with no PIN is not allowed to leave (its balance would
+    be unreachable), so take the PIN step the bot offers him, then log out again."""
+    CU.do_logout(cid)
+    if CU.acct_of(cid) is None: return
+    cb(cid, "cm:setpin")
+    msg(cid, pin); msg(cid, pin)
+    CU.do_logout(cid)
 def run_started(ok=True, builder=None):
     cid,item=STARTED.pop(0)
     bot.active[cid]={}
@@ -127,7 +136,7 @@ for m in ({"chat":{"id":MAL},"from":{"id":MAL}},{"chat":{"id":MAL},"from":{"id":
 chk2("odd message shapes (no text, empty document, empty photo, bad ref payload, 1 TB file): handled", not exc, exc[:3])
 # ---- merchant not logged in cannot reach any paid feature (commerce live for everyone, not only the owner)
 F.put('config/commerce.json',{'owner_test_mode':False}); C._cfg['v']=None; C._cfg['ts']=0
-clear(); CU.do_logout(MERCH)          # the hostile-input block above opened an automatic account for this chat: detach it for real
+clear(); logout_for_real(MERCH)      # the hostile-input block above opened an automatic account for this chat: detach it for real
 CU.set_role(MERCH,'m'); bot.active.pop(MERCH,None)
 bot.state.pop(MERCH,None); CU.SESS.pop(MERCH,None); clear()
 chk2("merchant chat starts this block with no account", CU.acct_of(MERCH) is None and C.account_of_tg(MERCH) is None, CU.acct_of(MERCH))
@@ -140,7 +149,7 @@ before=snap()
 # ---- wrong PIN lockout never reaches the menu
 a,pin=C.create_account("Hacker Target",tg_id=None)
 BAD="99999999" if pin!="99999999" else "11223344"
-CU.do_logout(NEWB); CU.SESS.pop(NEWB,None)   # NEWB is on an automatic account opened by the hostile-input block: log out first
+logout_for_real(NEWB); CU.SESS.pop(NEWB,None)   # NEWB is on an automatic account opened by the hostile-input block: log out first
 CU.set_role(NEWB,"m"); clear()
 chk2("PIN block starts from a logged-out chat", CU.acct_of(NEWB) is None and C.account_of_tg(NEWB) is None, CU.acct_of(NEWB))
 for i in range(12):

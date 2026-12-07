@@ -216,7 +216,7 @@ r = C.login("محمد علي", "Aa1Bb2Cc", S)
 chk("the PIN was replaced", r[0] == "ok", r)
 chk("the old PIN no longer works", C.login("محمد علي", "Ab12Cd34", S)[0] == "bad")
 chk("the same code cannot be used twice", C.verify_reset_code(acc["no"], code) == "used", C.verify_reset_code(acc["no"], code))
-chk("after the reset he lands on the student screen", "cm:sreg" in btns(S) or "cm:login" in btns(S), btns(S))
+chk("after the reset he stays on his own account screen: he was logged in and only wanted a new PIN", "cm:logout" in btns(S) and "cm:bal" in btns(S) and str(CU.acct_of(S)) == str(acc["no"]), btns(S))
 PIN = "Aa1Bb2Cc"
 
 # =============================== 9. owner panel: see, adjust, revoke
