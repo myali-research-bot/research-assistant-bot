@@ -1363,7 +1363,8 @@ def _split_by_gate(acad, parsed, res):
     When the check itself could not run, nothing was rejected, so every reference stays and the document
     says the check did not run.
     """
-    if not res or not res.get("records"):
+    if res is None or not isinstance(res, dict):
+        # the check itself could not run: nothing was rejected, and the document says the check did not run
         return list(parsed), [], False
     status_ar = getattr(acad, "STATUS_AR", {}) or {}
     label_of = getattr(acad, "_label", None)
@@ -1394,6 +1395,24 @@ def _split_by_gate(acad, parsed, res):
         reasons = getattr(q, "reasons", None) or []
         if reasons:
             reason = "%s - %s" % (reason, str(reasons[0])[:120])
+        dropped.append((label(ref), reason))
+    # a reference whose check raised never produced a record: it was not verified, and it must be named.
+    # Leaving these out silently removed the student's reference from the file and from the counts, and if
+    # every reference raised, an empty records list used to pass the whole list through unchecked.
+    for item in (res.get("errors") or []):
+        if isinstance(item, (tuple, list)) and len(item) > 1:
+            idx, why = item[0], item[1]
+        else:
+            idx, why = None, item
+        ref = None
+        try:
+            if isinstance(idx, int) and 1 <= idx <= len(parsed):
+                ref = parsed[idx - 1]
+        except Exception:
+            ref = None
+        reason = "مقدرتش أفحصه"
+        if why:
+            reason = "%s (%s)" % (reason, str(why)[:100])
         dropped.append((label(ref), reason))
     for ref in (res.get("skipped") or []):
         dropped.append((label(ref), "ماتفحصش في الدفعة دي"))

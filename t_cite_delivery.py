@@ -102,6 +102,67 @@ try:
 except Exception as ex:
     ok(False, "when the check cannot run, the file still ships with a warning", "%s: %s" % (type(ex).__name__, ex))
 
+# a reference whose check raised never becomes a record: it must be named, counted, and never pass silently
+def check_with_error(items, net=None, progress=None, **kw):
+    good = QualityRecord(reference=GOOD, status="verified", doi="10.1/good")
+    return {"records": [good], "unparsed": [], "skipped": [], "errors": [(2, "ValueError: bad publication year")],
+            "checked": 1, "counts": {"verified": 1, "single_source": 0, "unverified": 0, "rejected": 0,
+                                     "retracted": 0, "flagged": 0, "not_checked": 1, "unparsed": 0}}
+acad.check = check_with_error
+try:
+    work = tempfile.mkdtemp()
+    out = modD.run_cite(REFS, style="apa", workdir=work)
+    paras = docx_text(body(out))
+    idx = next((i for i, t in enumerate(paras) if HEADING in t), -1)
+    after = "\n".join(paras[idx:]) if idx >= 0 else ""
+    v = out.get("verify") or {}
+    ok(idx >= 0 and BAD_TITLE in after, "a reference whose check raised is named in the held-back section", after[:300])
+    ok(v.get("in_list") == 1 and v.get("excluded_from_list") == 1,
+       "the raised reference is counted as held back, not lost", v)
+except Exception as ex:
+    ok(False, "a reference whose check raised is named", "%s: %s" % (type(ex).__name__, ex))
+
+# every reference raised: the list must be empty and every reference named, never passed through unchecked
+def check_all_error(items, net=None, progress=None, **kw):
+    return {"records": [], "unparsed": [], "skipped": [],
+            "errors": [(1, "ValueError: bad publication year"), (2, "KeyError: title")], "checked": 0,
+            "counts": {"verified": 0, "single_source": 0, "unverified": 0, "rejected": 0, "retracted": 0,
+                       "flagged": 0, "not_checked": 2, "unparsed": 0}}
+acad.check = check_all_error
+try:
+    work = tempfile.mkdtemp()
+    out = modD.run_cite(REFS, style="apa", workdir=work)
+    paras = docx_text(body(out))
+    idx = next((i for i, t in enumerate(paras) if HEADING in t), -1)
+    in_list = "\n".join(paras[:idx]) if idx >= 0 else "\n".join(paras)
+    after = "\n".join(paras[idx:]) if idx >= 0 else ""
+    v = out.get("verify") or {}
+    ok(GOOD_TITLE not in in_list and BAD_TITLE not in in_list,
+       "when every check raised, nothing is printed as a reference", in_list[:200])
+    ok(GOOD_TITLE in after and BAD_TITLE in after,
+       "when every check raised, every reference is named as unchecked", after[:300])
+    ok(v.get("in_list") == 0 and v.get("excluded_from_list") == 2,
+       "the counts say nothing entered the list and both were held back", v)
+except Exception as ex:
+    ok(False, "an all-error check result never passes the list through", "%s: %s" % (type(ex).__name__, ex))
+
+# references the engine had no room to check are named too
+def check_with_skipped(items, net=None, progress=None, **kw):
+    good = QualityRecord(reference=GOOD, status="verified", doi="10.1/good")
+    return {"records": [good], "unparsed": [], "skipped": [BAD], "errors": [], "checked": 1,
+            "counts": {"verified": 1, "single_source": 0, "unverified": 0, "rejected": 0, "retracted": 0,
+                       "flagged": 0, "not_checked": 1, "unparsed": 0}}
+acad.check = check_with_skipped
+try:
+    work = tempfile.mkdtemp()
+    out = modD.run_cite(REFS, style="apa", workdir=work)
+    paras = docx_text(body(out))
+    after = "\n".join(paras[next((i for i, t in enumerate(paras) if HEADING in t), 0):])
+    ok(BAD_TITLE in after, "a reference the engine had no room to check is named", after[:200])
+    ok((out.get("verify") or {}).get("excluded_from_list") == 1, "and it is counted", out.get("verify"))
+except Exception as ex:
+    ok(False, "an unchecked reference is named", "%s: %s" % (type(ex).__name__, ex))
+
 acad.check = _real
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
