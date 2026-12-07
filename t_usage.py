@@ -153,5 +153,27 @@ ok("usage.start()" in src, "the writer thread is started with the bot", src[:60]
 ok(usage.KEEP_DAYS >= 30, "day files are kept for at least a month", usage.KEEP_DAYS)
 ok(callable(getattr(usage, "_prune", None)), "there is a prune path")
 
+# 11. a job that names its service files its untagged calls under that service, and a tagged call keeps its own tag
+MEM.clear(); usage._PEND.clear()
+fd, logp = tempfile.mkstemp(suffix=".jsonl")
+os.close(fd)
+os.environ["ROUTER_LOG"] = logp
+router.set_job("job-2", 555, "translate")
+router.rec("groq", "openai/gpt-oss-120b", "general", 0.4, True, 500, 100)
+router.rec("groq", "openai/gpt-oss-120b", "cite", 0.4, True, 500, 100)      # its own tag wins
+rows = [json.loads(l) for l in open(logp, encoding="utf-8") if l.strip()]
+ok([r["tag"] for r in rows] == ["translate", "cite"], "an untagged call takes the job's service, a tagged one keeps its tag",
+   [r["tag"] for r in rows])
+d = usage.read_day()
+ok(d["services"].get("translate", {}).get("calls") == 1 and d["services"].get("cite", {}).get("calls") == 1,
+   "and the counter splits the two services", d["services"])
+router.set_job("job-3", 555)                                                  # no service named: the old behaviour
+router.rec("groq", "openai/gpt-oss-120b", "general", 0.4, True, 500, 100)
+ok(json.loads(open(logp, encoding="utf-8").read().strip().splitlines()[-1])["tag"] == "general",
+   "with no service named, an untagged call stays general")
+os.environ.pop("ROUTER_LOG", None)
+os.remove(logp)
+router.set_job(None, None)
+
 print("\n%s" % ("t_usage: PASS" if not FAIL else "t_usage: FAIL " + ", ".join(FAIL)))
 sys.exit(1 if FAIL else 0)

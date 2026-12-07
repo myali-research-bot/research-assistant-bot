@@ -1570,7 +1570,7 @@ def status_text(a, t0, est):
 def run_job(cid, job, jid=None, cache0=None, resumed=0):
     hist_begin(cid)
     jid = jid or f"{int(time.time())}-{cid}"; cache = None
-    try: router.set_job(jid, cid)   # every provider row from this job carries the job id and a hashed chat id
+    try: router.set_job(jid, cid, (job or {}).get("type") or "job")   # every provider row carries the job id, a hashed chat id and the service
     except Exception: pass
     try:
         _gen = WD_GEN.get(cid, 0)
@@ -1711,7 +1711,7 @@ def _rename_for_subject(files, subject, kind):
     except Exception: return files
 def run_feature(cid, title, fn, kind="", subject="", rename=True):
     """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
-    try: router.set_job("f-%d-%s" % (int(time.time()), cid), cid)   # same tagging for module jobs
+    try: router.set_job("f-%d-%s" % (int(time.time()), cid), cid, kind or "feature")   # same tagging for module jobs, with the service named
     except Exception: pass
     hist_begin(cid)
     a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=0, generic=True)

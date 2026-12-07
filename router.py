@@ -148,14 +148,17 @@ def _uhash(user):
     except Exception: return None
 
 
-def set_job(job=None, user=None):
+def set_job(job=None, user=None, service=None):
     """Tag every row written from this thread with a job id and a hashed user id. Never raises, never stores the raw id.
     The raw chat id is kept in memory only, for the consumption counter (usage.py) which is written to the private
-    store: it never reaches the log line, the ring buffer or summary()."""
+    store: it never reaches the log line, the ring buffer or summary().
+    `service` names the work (research, translate, cv...): a call that carries no tag of its own is filed under it,
+    so the counter separates a research request from a translation instead of calling everything "general"."""
     try:
         _CTX.job = (str(job)[:40] if job else None)
         _CTX.user = (_uhash(user) if user else None)
         _CTX.cid = (str(user)[:32] if user else None)
+        _CTX.service = (str(service)[:24] if service else None)
     except Exception: pass
 
 
@@ -177,6 +180,8 @@ def rec(provider, model, tag, latency, ok, tin=None, tout=None, err=None,
     kind: primary | retry | fallback | files. images/pages/audio are counts, never the content itself.
     extra carries live quota signals (Groq's remaining-requests and remaining-tokens headers)."""
     try:
+        if str(tag or "") == "general" and getattr(_CTX, "service", None):
+            tag = _CTX.service      # the job named its service: its untagged calls belong to it
         e = {"ts": round(time.time(), 2), "provider": provider, "model": model, "tag": tag, "latency_s": round(latency, 2), "ok": bool(ok),
              "kind": kind, "tokens_in": tin, "tokens_out": tout, "images": images, "pages": pages, "audio": audio,
              "neurons": _neurons(model, tin, tout) if provider == "cloudflare" else None,
