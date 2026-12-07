@@ -9,3 +9,4 @@ imageio-ffmpeg
 openpyxl
 numpy
 reportlab
+yt-dlp>=2026.10.21
