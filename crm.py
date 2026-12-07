@@ -83,6 +83,26 @@ def _hash_phone(ph):
     return hashlib.sha256(C.norm_phone(ph).encode()).hexdigest()[:40]
 
 
+def _is_request_text(text):
+    """The bot's own marker for a new request (bot._NEWREQ, the same one that keeps a request from being taken as a
+    field answer or a topic). A request is the customer's actual job: the signup questions must neither swallow it nor
+    store it as a name."""
+    t = str(text or "").strip()
+    if not t or t.startswith("/"): return False
+    try: return bool(B._NEWREQ.search(t))
+    except Exception: return False
+
+
+def _batch_command(cid, text):
+    """A go-ahead word ("رتب يلا", "كمل") said while the customer's own batch is open is a command to that batch, not a
+    name - the same rule bot.handle already applies to a topic, a page count and a cover field."""
+    try:
+        if not B._is_goahead(str(text or "")): return False
+        if B._batch_open(cid): return True
+        return bool((((B._state_load(cid) or {}).get("batch")) or {}).get("jobs"))   # the batch is only in the store (a restart)
+    except Exception: return False
+
+
 def _clean_name(x):
     nm = " ".join(str(x or "").split())
     return nm[:60]
@@ -500,7 +520,7 @@ def maybe_onboard(cid, msg):
         if getattr(B, "state", {}).get(cid): return False      # in the middle of something else
         PEND[cid] = {"step": "name", "cid": rec["cid"]}
         B.ask(cid, "أهلاً بيك في مكتب الأستاذ 👋\nقبل ما نبدأ: اكتب اسمك بالكامل (الاسم اللي نتعامل بيه في حسابك).", [], nav=False, push=False)
-        return True
+        return not _is_request_text((msg or {}).get("text"))   # a request is the customer's job: it runs now, the name waits for its answer
     except Exception:
         traceback.print_exc(); return False
 
@@ -581,6 +601,10 @@ def on_text(cid, msg, uid):
             if st == "name":
                 rec = get_cid(p.get("cid"))
                 if not rec: PEND.pop(cid, None); return False
+                aw = str(((getattr(B, "state", {}) or {}).get(cid) or {}).get("await") or "")
+                if aw: return False          # a request is waiting for this customer's answer: that answer is not the name
+                if _is_request_text(text): return False   # a repeated request is not a name; it runs, the name is asked again
+                if _batch_command(cid, text): return False   # a go-ahead to an open batch is not a name either
                 e = _good_name(_clean_name(text))
                 if e: B.send(cid, e); return True
                 rec["name"] = _clean_name(text); _save(rec)
