@@ -41,3 +41,18 @@ jobs:
             python -u "$t.py"
             echo "::endgroup::"
           done
+      - name: Guard and backup suites (local store, no network)
+        env:
+          PYTHONPATH: ${{ github.workspace }}   # the testdata/ suites import store/bot from the repo root
+          NO_SELF_UPDATE: "1"                    # store.py:6-9: the local store turns on only with this set
+          STORE_LOCAL_DIR: ${{ runner.temp }}/store_local
+          STORE_TOKEN: ""                        # CI must never be able to reach the real private store
+          STORE_REPO: ""
+        run: |
+          set -e
+          for t in testdata/t_guard testdata/t_backup; do
+            if [ ! -f "$t.py" ]; then echo "::error::suite $t.py is named in offline.yml but is not in the tree"; exit 1; fi
+            echo "::group::$t"
+            python -u "$t.py"
+            echo "::endgroup::"
+          done
