@@ -7,7 +7,9 @@
 2. the held-back heading said "not checked against the source", which is false for a rejected reference
    and for one the engine had no room to check.
 3. the single-source section kept the "•" that plain_ar removed from the other sections.
-4. offline.yml named t_academic_stats, a file that is not in the tree, so CI skipped it on every run.
+4. offline.yml named t_academic_stats, a file that is not in the tree, so CI skipped it on every run. The suite
+   now exists (academic/stats.py), and the check below holds the pair together in the other direction: a name in
+   the workflow with no file is still an error, and the suite that used to be skipped is now named and in the tree.
 """
 import io, os, re, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -69,7 +71,8 @@ names = [t for t in re.split(r"[\s\\]+", block) if t.startswith("t_")]
 ok(len(names) >= 15, "the workflow names the suites", len(names))
 missing = [t for t in names if not os.path.exists(os.path.join(HERE, t + ".py"))]
 ok(not missing, "every suite the workflow names is in the tree", missing)
-ok("t_academic_stats" not in names, "the suite that is not in the tree is gone from the list", names)
+ok("t_academic_stats" in names and os.path.exists(os.path.join(HERE, "t_academic_stats.py")),
+   "the suite that used to be named with no file is now in the tree and named", names)
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
