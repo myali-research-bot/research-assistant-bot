@@ -2,7 +2,7 @@
 One short, fast AI call maps the user's words (any dialect or language) to the REAL menu buttons.
 Never raises: any failure returns None and the caller keeps today's behavior (the menu).
 Measures its own latency (LAT) so the owner/harness can report real numbers."""
-import re, time, threading, requests, llm
+import re, time, threading, requests, llm, router
 
 LAT = []                       # (provider:model, seconds, ok)
 _CACHE = {}                    # normalized text -> (ts, result)
@@ -57,7 +57,7 @@ def gate(text, has_media=False):
 def _quick_call(prompt, timeout=7):
     """One quick try per provider in FAST_ORDER, then one quick Gemini try. Returns parsed JSON or None."""
     order = [p for p in sorted(llm.PROVIDERS, key=lambda p: FAST_ORDER.index(p["name"]) if p["name"] in FAST_ORDER else 99)
-             if llm._provider_key(p)]
+             if llm._provider_key(p) and router.allowed(p["name"])]
     for p in order:
         model = p["models"][-1] if p["name"] == "groq" else p["models"][0]
         if llm.PFAIL.get((p["name"], model), 0) > time.time(): continue

@@ -91,6 +91,14 @@ def vision_models(name):
     return list(config().get(name, {}).get("vision_models", [])) if name == "cloudflare" else []
 
 
+# Customer content (typed text or an image) may not go to a provider whose free tier trains on what it is given. Derived
+# from DENY so a newly denied provider is covered automatically; the primary model providers are never in this filter.
+NEVER_CONTENT = frozenset(DENY - {"gemini", "gemini_files", "mistral"})
+
+def allowed(name):
+    """False for a provider that must never receive a customer's own text or image. Never raises: use it as a loop filter."""
+    return name not in NEVER_CONTENT
+
 def assert_allowed(name):
     """Last line of defence at the network call: a tagged call may only be served by a FILE_PROVIDERS member."""
     if name in DENY or name not in FILE_PROVIDERS: raise PermissionError("provider %r may not serve file content" % name)
