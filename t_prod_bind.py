@@ -84,6 +84,17 @@ r = bind.bind_sentence("تناولت الدراسة التحصيل اللغوي 
 ok(r["status"] in (bind.SUPPORTED, bind.UNCHECKED), "a citation a year off still binds to the verified record", r)
 ok(any(f.startswith("year_off") for f in r["flags"]), "and the year difference is flagged", r["flags"])
 
+# ---------------------------------------------------------------- the engine's own numbers are not source claims
+r = bind.bind_sentence("كان الفرق دالاً عند 0.05 (Hassan, 2020).", S)
+ok(r["status"] == bind.UNSUPPORTED, "a number the source does not report blocks the sentence", r)
+r = bind.bind_sentence("كان الفرق دالاً عند 0.05 (Hassan, 2020).", S, engine_numbers={0.05})
+ok(r["status"] == bind.SUPPORTED, "the level the engine computed itself is not a claim about the source", r)
+r = bind.bind_sentence("كان الفرق دالاً عند 0.05 في 77 مدرسة (Hassan, 2020).", S, engine_numbers={0.05})
+ok(r["status"] == bind.UNSUPPORTED and "77" in r["missing"],
+   "and only that number is exempt: the rest still has to be in the source", r["missing"])
+ok(" ".join(bind.strip_engine_numbers("p = 0.05 and 45%", {0.05}).split()) == "p = and 45%",
+   "the exemption removes the computed number and nothing else", bind.strip_engine_numbers("p = 0.05 and 45%", {0.05}))
+
 # ---------------------------------------------------------------- policy: only two statuses reach a document
 for bad in (bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE):
     ok(not bind.deliverable({"status": bad}), "the policy refuses %s" % bad)

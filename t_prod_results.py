@@ -1,0 +1,146 @@
+# -*- coding: utf-8 -*-
+"""academic/results.py: the results section, where a p-value has to come from data that is in hand.
+
+The worst thing this engine could print is a plausible result no data produced, so these checks are about the two
+ways that could happen: a section written with no data set, and prose that carries a statistic the engine did not
+compute. Both are refused here, with the reason written where the reader can see it.
+"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from academic import bind, results, stats
+
+FAIL, N = [], [0]
+def ok(c, n, x=""):
+    N[0] += 1
+    print(("PASS  " if c else "FAIL  ") + n + (("  <- " + str(x)[:300]) if x and not c else ""))
+    if not c: FAIL.append(n)
+
+T = stats.t_test([5, 6, 7, 8, 9], [1, 2, 3, 4, 5])          # t(8) = 4.00, p = 0.004, significant
+QUIET = stats.chi2([[10, 20], [30, 40]])                     # p about .373, not significant
+SKIP = stats.chi2([[1, 1], [1, 20]])                         # expected counts under 5: cannot run
+
+SOURCES = [
+    {"id": "S1", "doi": "10.1/a", "title": "Vocabulary retention", "authors": ["Hassan, Ali"], "surname": "Hassan",
+     "year": 2020, "status": "verified",
+     "text": "The intervention raised vocabulary retention by 45% after four weeks in 3 schools."},
+    {"id": "S2", "doi": "10.1/b", "title": "Pupils in two districts", "authors": ["Okafor, Chidi"],
+     "surname": "Okafor", "year": 2019, "status": "verified",
+     "text": "A total of 250 pupils in two districts took part."},
+]
+GOOD = ("كان الفرق بين المجموعتين دالاً إحصائياً عند 0.05 (Hassan, 2020). "
+        "وشارك 250 تلميذا في الدراسة (Okafor, 2019).")
+
+
+class Writer:
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls, self.prompts = 0, []
+    def __call__(self, prompt, system=None):
+        self.calls += 1
+        self.prompts.append(prompt)
+        return self.answers.pop(0) if len(self.answers) > 1 else (self.answers[0] if self.answers else "")
+
+
+# ---------------------------------------------------------------- the section that has data
+w = Writer(GOOD)
+sec = results.produce_results_section("أثر التدخل", [T], SOURCES, w, lang="ar")
+ok(sec.deliverable() is True, "a computed result plus prose that stays inside it is deliverable",
+   (sec.counts(), sec.missing, sec.final_check))
+ok("t(8) = 4.00" in sec.text and "p = 0.004" in sec.text, "the statistics sentence is in the section", sec.text[:200])
+ok("دالاً إحصائياً" in sec.text, "and the discussion prose follows it", sec.text[-200:])
+ok(sec.counts()["computed"] == 1 and sec.counts()["significant"] == 1, "the counts say what was computed", sec.counts())
+ok("4.00" in w.prompts[0] and "p = 0.004" in w.prompts[0],
+   "the writer was given the computed numbers and told to use no other", w.prompts[0][-400:])
+ok(sec.final_check["ok"] is True, "the whole section passes the statistics gate", sec.final_check)
+
+# ---------------------------------------------------------------- no data set at all
+w_none = Writer(GOOD)
+sec_none = results.produce_results_section("أثر التدخل", [], SOURCES, w_none, lang="ar")
+ok(sec_none.deliverable() is False, "no data means no results section", sec_none.counts())
+ok(w_none.calls == 0, "and no model is asked to write results it cannot have", w_none.calls)
+ok(results.NO_DATA_AR in sec_none.text, "the section says there is no data set", sec_none.text)
+ok("p =" not in sec_none.text and "t(" not in sec_none.text, "and carries no statistic at all", sec_none.text)
+ok(any("no statistical test" in m or "مفيش اختبار" in m for m in sec_none.missing),
+   "the reason is recorded for the reply", sec_none.missing)
+ok(sec_none.final_check["ok"] is False, "and the gate refuses it", sec_none.final_check)
+
+# ---------------------------------------------------------------- a test that may not run
+w_skip = Writer(GOOD)
+sec_skip = results.produce_results_section("أثر التدخل", [SKIP], SOURCES, w_skip, lang="ar")
+ok(sec_skip.deliverable() is False, "a test that could not run is not a result", sec_skip.counts())
+ok(w_skip.calls == 0, "the writer is not asked to discuss a result that does not exist", w_skip.calls)
+ok("ماتعملش" in sec_skip.text and "below 5" in sec_skip.text, "the reason the test did not run is in the section",
+   sec_skip.text)
+ok("p =" not in sec_skip.text and "p <" not in sec_skip.text, "and no p-value is printed for it", sec_skip.text)
+ok(any("below 5" in m for m in sec_skip.missing), "the reply can say why", sec_skip.missing)
+
+# ---------------------------------------------------------------- one that ran, one that could not
+w_mix = Writer(GOOD)
+sec_mix = results.produce_results_section("أثر التدخل", [T, SKIP], SOURCES, w_mix, lang="ar")
+ok(sec_mix.deliverable() is True, "one computed result is enough to deliver, with the refusal shown next to it",
+   sec_mix.counts())
+ok("t(8) = 4.00" in sec_mix.text and "ماتعملش" in sec_mix.text, "both sentences are in the section", sec_mix.text)
+ok(sec_mix.counts()["computed"] == 1 and sec_mix.counts()["not_run"] == 1, "and the counts separate them",
+   sec_mix.counts())
+ok(any("below 5" in m for m in sec_mix.missing), "the test that did not run is still reported as missing",
+   sec_mix.missing)
+
+# ---------------------------------------------------------------- prose that outruns the results
+BAD_P = ("وكانت النتيجة دالة عند p = 0.01 (Hassan, 2020). "
+         "وشارك 250 تلميذا في الدراسة (Okafor, 2019).")
+w_bad = Writer(BAD_P)
+sec_bad = results.produce_results_section("أثر التدخل", [T], SOURCES, w_bad, lang="ar")
+ok("0.01" not in sec_bad.text, "a p-value no computation produced is not in the section", sec_bad.text)
+ok(any(d["kind"] == "sentence" and "0.01" in d["what"] for d in sec_bad.dropped),
+   "the sentence that carried it is recorded with its reason", sec_bad.dropped)
+ok(sec_bad.deliverable() is True, "the rest of the section survives", sec_bad.counts())
+ok("250 تلميذا" in sec_bad.text, "the sentence that was fine is still there", sec_bad.text)
+
+w_sig = Writer("النتيجة دالة إحصائياً (Hassan, 2020).")
+sec_sig = results.produce_results_section("أثر التدخل", [QUIET], SOURCES, w_sig, lang="ar")
+ok(sec_sig.deliverable() is True, "a non-significant result still delivers its statistics", sec_sig.counts())
+ok("دالة إحصائياً" not in sec_sig.text, "but the sentence calling it significant is refused", sec_sig.text)
+ok(any(d["kind"] == "sentence" for d in sec_sig.dropped), "and recorded", sec_sig.dropped)
+
+# ---------------------------------------------------------------- a result edited on the way in
+tampered = {"test": "t_test", "status": stats.COMPUTED,
+            "inputs": {"a": [5, 6, 7, 8, 9], "b": [1, 2, 3, 4, 5], "mu": 0.0, "paired": False},
+            "values": dict(T["values"], p=0.0001), "reason": "", "note": ""}
+w_t = Writer(GOOD)
+sec_t = results.produce_results_section("أثر التدخل", [tampered], SOURCES, w_t, lang="ar")
+ok(sec_t.deliverable() is False, "a result that does not verify is not printed", sec_t.counts())
+ok(sec_t.counts()["dropped_results"] == 1, "and it is counted as dropped", sec_t.counts())
+ok("0.0001" not in sec_t.text, "its numbers are nowhere in the section", sec_t.text)
+ok(results.UNVERIFIED_AR in sec_t.text, "the section says the supplied results did not verify", sec_t.text)
+ok(w_t.calls == 0, "and no prose is written around a result that was refused", w_t.calls)
+
+# ---------------------------------------------------------------- an invented citation in the discussion
+INVENTED = "زاد التحصيل 45% في المدارس (Hassan, 2020). وأكدت دراسة أخرى النتيجة (Zaki, 2018)."
+w_i = Writer(INVENTED)
+sec_i = results.produce_results_section("أثر التدخل", [T], SOURCES, w_i, lang="ar")
+ok("Zaki" not in sec_i.text, "a citation to a work outside the pool never reaches the section", sec_i.text)
+ok(sec_i.deliverable() is True, "the statistics still stand on their own", sec_i.counts())
+
+# ---------------------------------------------------------------- English
+sec_en = results.produce_results_section("Intervention effect", [T], SOURCES, Writer(
+    "The difference was significant at 0.05 (Hassan, 2020)."), lang="en")
+ok(sec_en.deliverable() is True, "the English section is deliverable", sec_en.counts())
+ok(sec_en.heading == "Results", "with the English heading", sec_en.heading)
+ok("t(8) = 4.00" in sec_en.text and "significant" in sec_en.text, "and the same two halves", sec_en.text)
+sec_en_none = results.produce_results_section("Intervention effect", [], SOURCES, Writer(""), lang="en")
+ok(results.NO_DATA_EN in sec_en_none.text, "and the no-data sentence in English", sec_en_none.text)
+
+# ---------------------------------------------------------------- the manifest a document is defended with
+m = sec.manifest()
+ok(m["kind"] == "results" and m["deliverable"] is True, "the manifest names the section and its verdict", m["kind"])
+ok(m["results"][0]["test"] == "t_test" and m["results"][0]["values"]["stat"] == T["values"]["stat"],
+   "it carries the result with its inputs and values", m["results"][0])
+ok(m["results"][0]["inputs"]["a"] == [5, 6, 7, 8, 9], "the data behind it is in the manifest",
+   m["results"][0]["inputs"])
+ok(m["lines"] and "t(8)" in m["lines"][0], "and the exact sentence that was printed", m["lines"])
+ok(m["narrative"]["engine"], "the discussion's own manifest is attached", m["narrative"] and m["narrative"]["engine"])
+
+print()
+print("checks: %d, failed: %d" % (N[0], len(FAIL)))
+if __name__ == "__main__":
+    sys.exit(1 if FAIL else 0)

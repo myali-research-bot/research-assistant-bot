@@ -90,8 +90,9 @@ def source_block(sources, lang="ar", evidence_chars=700):
     return "\n".join(lines)
 
 
-def build_prompt(topic, heading, sources, lang="ar", words=350):
+def build_prompt(topic, heading, sources, lang="ar", words=350, extra=""):
     block = source_block(sources, lang)
+    extra = str(extra or "")
     if str(lang).lower().startswith("en"):
         return (
             "Write the section \"%s\" of a research paper titled \"%s\", about %d words.\n"
@@ -103,7 +104,7 @@ def build_prompt(topic, heading, sources, lang="ar", words=350):
             "is not there, do not write it.\n"
             "4. The wording is entirely your own: never copy a sentence or phrase from the abstracts.\n"
             "5. No sub-headings, no markdown, no bullet lists. Plain paragraphs. Start with the prose: do not repeat "
-            "the section heading.\n\nVerified sources:\n%s" % (heading, topic, words, block))
+            "the section heading.\n\nVerified sources:\n%s" % (heading, topic, words, block) + extra)
     return (
         "اكتب مبحث «%s» في بحث عنوانه «%s» بطول حوالي %d كلمة.\n"
         "القواعد دي كلها بتتنفذ بعد الكتابة:\n"
@@ -113,12 +114,13 @@ def build_prompt(topic, heading, sources, lang="ar", words=350):
         "3. أي رقم تكتبه لازم يكون موجود حرفياً في ملخص الدراسة اللي بتستشهد بيها، ولو مش موجود متكتبهوش.\n"
         "4. الصياغة أصلية بالكامل: ممنوع نسخ جملة أو عبارة من الملخصات.\n"
         "5. بدون عناوين فرعية وبدون ماركداون ولا قوايم. فقرات نثرية بس، وابدأ بالنص مباشرة من غير ما تكتب عنوان "
-        "المبحث.\n\nالمصادر المتحققة:\n%s" % (heading, topic, words, block))
+        "المبحث.\n\nالمصادر المتحققة:\n%s" % (heading, topic, words, block) + extra)
 
 
-def build_repair_prompt(topic, heading, sources, blocked, lang="ar", words=350):
+def build_repair_prompt(topic, heading, sources, blocked, lang="ar", words=350, extra=""):
     """The second pass: the refused sentences, why each was refused, and the same verified source list."""
     block = source_block(sources, lang)
+    extra = str(extra or "")
     if str(lang).lower().startswith("en"):
         bad = "\n".join("- %s   [refused: %s]" % (r.get("text"), r.get("why")) for r in blocked[:12])
         return (
@@ -126,14 +128,14 @@ def build_repair_prompt(topic, heading, sources, blocked, lang="ar", words=350):
             "Fix each one: cite a source from the list in the form (Surname, year), and use only numbers that appear "
             "in that source's abstract. Keep the section whole and in the same order. Same rules as before: no "
             "invented reference, no uncited sentence, no markdown, no heading.\n\nVerified sources:\n%s"
-            % (heading, topic, words, bad, block))
+            % (heading, topic, words, bad, block) + extra)
     bad = "\n".join("- %s   [مرفوضة: %s]" % (r.get("text"), r.get("why")) for r in blocked[:12])
     return (
         "أعد كتابة مبحث «%s» في بحث عنوانه «%s» (حوالي %d كلمة). الجمل دي اترفضت:\n%s\n"
         "صلّح كل واحدة: استشهد بمصدر من القائمة بصيغة (اسم العائلة، السنة)، ومتكتبش أي رقم مش موجود في ملخص "
         "المصدر اللي بتستشهد بيه. سيب المبحث كامل وبنفس الترتيب. نفس القواعد السابقة: ممنوع مرجع مخترع، ممنوع "
         "جملة من غير استشهاد، ممنوع ماركداون ولا عنوان.\n\nالمصادر المتحققة:\n%s"
-        % (heading, topic, words, bad, block))
+        % (heading, topic, words, bad, block) + extra)
 
 
 @dataclass
@@ -194,7 +196,7 @@ def _public(src):
 
 
 def produce_section(topic, heading, sources, writer, lang="ar", words=350, repair=True,
-                    allow_single_source=True, key="", max_sources=10):
+                    allow_single_source=True, key="", max_sources=10, extra="", engine_numbers=None):
     """Produce one section -> Section. `writer(prompt, system)` returns the model's text; it is never trusted.
 
     One repair pass at most: the writer gets the refused sentences and the reason for each, then the engine decides
@@ -206,7 +208,7 @@ def produce_section(topic, heading, sources, writer, lang="ar", words=350, repai
         sec.writer_error = "no verified source was supplied, so nothing could be written"
         return sec
     system = SYS_EN if str(lang).lower().startswith("en") else SYS_AR
-    prompt = build_prompt(topic, heading, pool, lang, words)
+    prompt = build_prompt(topic, heading, pool, lang, words, extra)
     for attempt in (1, 2):
         try:
             raw = writer(prompt, system)
@@ -214,7 +216,7 @@ def produce_section(topic, heading, sources, writer, lang="ar", words=350, repai
             sec.writer_error = "%s: %s" % (type(ex).__name__, str(ex)[:200])
             return sec
         sec.attempts = attempt
-        res = bind.bind_text(_clean_out(raw), pool, lang)
+        res = bind.bind_text(_clean_out(raw), pool, lang, engine_numbers=engine_numbers)
         sec.text = res["text"]
         sec.counts = res["counts"]
         sec.sentences = res["sentences"]
@@ -222,7 +224,7 @@ def produce_section(topic, heading, sources, writer, lang="ar", words=350, repai
         sec.words = len(re.findall(r"\w+", sec.text))
         if res["ok"] or not repair or attempt == 2:
             return sec
-        prompt = build_repair_prompt(topic, heading, pool, res["blocked"], lang, words)
+        prompt = build_repair_prompt(topic, heading, pool, res["blocked"], lang, words, extra)
     return sec
 
 

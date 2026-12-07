@@ -148,6 +148,31 @@ def citations_in(sentence):
     return out
 
 
+def strip_engine_numbers(sentence, numbers):
+    """Take out the numbers the engine itself computed, before the source gate reads the sentence.
+
+    A sentence of a results section says two different things at once: what the study reported, and what the engine
+    computed from its own data ("the difference was significant at 0.05"). The computed numbers are not claims about
+    the cited source, so they leave the sentence first; every other number still has to appear in that source.
+    """
+    if not numbers:
+        return sentence
+    allowed = set()
+    for v in numbers:
+        try:
+            allowed.add(round(float(v), 6))
+        except Exception:
+            continue
+    if not allowed:
+        return sentence
+
+    def repl(m):
+        v = claims._value(m.group(0))
+        return " " if (v is not None and round(v, 6) in allowed) else m.group(0)
+
+    return claims.NUM_RE.sub(repl, claims.normalize_digits(sentence))
+
+
 def deliverable(record):
     return (record or {}).get("status") in DELIVERABLE
 
@@ -156,9 +181,10 @@ def why(status, lang="ar"):
     return (WHY_EN if str(lang).lower().startswith("en") else WHY_AR).get(status, status)
 
 
-def bind_sentence(sentence, sources):
+def bind_sentence(sentence, sources, engine_numbers=None):
     """One sentence -> its binding record. Nothing is assumed about a source the sentence does not cite."""
     s = str(sentence or "").strip()
+    gate_sentence = strip_engine_numbers(s, engine_numbers)
     rec = {"text": s, "status": UNCITED, "sources": [], "citations": [], "missing": [], "years": [],
            "flags": [], "why": ""}
     cites = citations_in(s)
@@ -187,7 +213,7 @@ def bind_sentence(sentence, sources):
 
     with_text = [x for x in bound if str(x.get("text") or "").strip()]
     for src in with_text:
-        ok, missing, years = claims.claim_gate(s, src.get("text"))
+        ok, missing, years = claims.claim_gate(gate_sentence, src.get("text"))
         if ok:
             rec["status"] = SUPPORTED
             rec["years"] = list(years)
@@ -204,7 +230,7 @@ def bind_sentence(sentence, sources):
 
     # no abstract anywhere for the cited work: a number with no provenance cannot pass, a claim with no number is
     # bound but unchecked, and the caller is told which of the two it has
-    asserted = claims.claim_numbers(s)
+    asserted = claims.claim_numbers(gate_sentence)
     if asserted:
         rec["status"] = UNSUPPORTED
         rec["missing"] = asserted
@@ -216,13 +242,13 @@ def bind_sentence(sentence, sources):
     return rec
 
 
-def bind_text(text, sources, lang="ar"):
+def bind_text(text, sources, lang="ar", engine_numbers=None):
     """Bind a whole section -> {sentences, counts, ok, text, blocked, checked}.
 
     `text` is what may be printed: only the sentences that are deliverable, in their original order. `ok` is True
     only when nothing was blocked and at least one sentence survived.
     """
-    recs = [bind_sentence(s, sources) for s in split_sentences(text)]
+    recs = [bind_sentence(s, sources, engine_numbers) for s in split_sentences(text)]
     counts = {k: 0 for k in STATUSES}
     for r in recs:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
