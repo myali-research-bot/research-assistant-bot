@@ -206,6 +206,10 @@ def gate(cid, fn, spec, label):
             say(cid, "الخدمة دي لسه سعرها مش متحدد عندنا، فمش هينفع أنفذها دلوقتي عشان محدش يتحاسب بالغلط.\nكلّمني وأنا أقولك السعر وأفعّلها لك.")
             return True
         if OWNER_FREE and cid == B.OWNER: return False   # the owner's own account never reaches a hold or a ledger entry
+        # a merchant without an account must log in first, even while owner-test mode keeps everyone else free:
+        # a merchant pays from a balance, so a free run for one is work given away
+        if get_role(cid) == "m" and not acct_of(cid):
+            PENDING[cid] = {"fn": fn, "spec": spec, "label": label}; merchant_entry(cid); return True
         # a merchant who paid for a balance is charged even while owner-test mode keeps everyone else free
         if not active_for(cid) and not (get_role(cid) == "m" and acct_of(cid)): return False
         if get_role(cid) == "m" and not acct_of(cid):
