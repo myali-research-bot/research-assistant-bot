@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""بوت تليجرام لتحميل الفيديوهات.
+
+التشغيل: python bot.py
+"""
+from __future__ import annotations
+
+import logging
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import tg
+from media import MediaError, TooLarge, cleanup, download
+from platforms import detect, extract_url
+from settings import load_settings
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    stream=sys.stdout,
+)
+log = logging.getLogger("bot")
+
+WELCOME = """أهلًا 👋
+ابعتلي لينك وأنا أنزّلك الفيديو أو الصور أو الصوت بأعلى جودة.
+
+بيشتغل مع يوتيوب، تيك توك (من غير واترمارك)، انستجرام، فيسبوك، إكس، ريديت، ثريدز، سناب، بنترست، وأي موقع فيه فيديو.
+
+حد تليجرام الرسمي ٥٠ ميجا. مع سيرفر Bot API المحلي الحد ٢٠٠٠ ميجا، والملف بيوصل زي ما هو.
+
+/help للأوامر."""
+
+HELP = """الأوامر:
+• ابعت اللينك لوحده — بجيب الفيديو أو الصور.
+• /audio <اللينك> — الصوت بس mp3.
+• /id — رقم محادثتك.
+• /help — الرسالة دي.
+
+لو منصة طلبت تسجيل دخول، محتاج ملف كوكيز (شرحه في README)."""
+
+
+def send_item(bot: tg.Bot, chat_id: int, item) -> None:
+    caption = item.caption()
+    try:
+        if item.kind == "photo":
+            bot.send_photo(chat_id, item.path, caption)
+        elif item.kind == "audio":
+            bot.send_audio(chat_id, item.path, caption, duration=item.duration, title=item.title)
+        elif item.kind == "video":
+            bot.send_video(chat_id, item.path, caption, width=item.width, height=item.height,
+                           duration=item.duration)
+        else:
+            bot.send_document(chat_id, item.path, caption)
+    except tg.TelegramError as error:
+        log.warning("إرسال فشل (%s): %s", item.path.name, error)
+        bot.send_message(chat_id, f"نزّلت الملف بس تليجرام رفض يستقبله: {error}")
+
+
+def handle(bot: tg.Bot, settings, message: dict) -> None:
+    chat_id = message["chat"]["id"]
+    user_id = (message.get("from") or {}).get("id")
+    text = (message.get("text") or "").strip()
+
+    if settings.allowed_users and user_id not in settings.allowed_users:
+        bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
+        return
+
+    low = text.lower()
+    if low.startswith("/start"):
+        bot.send_message(chat_id, WELCOME)
+        return
+    if low.startswith("/help"):
+        bot.send_message(chat_id, HELP)
+        return
+    if low.startswith("/id"):
+        bot.send_message(chat_id, f"chat_id: {chat_id}\nuser_id: {user_id}")
+        return
+    if not text:
+        bot.send_message(chat_id, "ابعتلي لينك في رسالة نصية.")
+        return
+
+    mode = "auto"
+    body = text
+    if low.startswith("/audio"):
+        mode, body = "audio", text[len("/audio"):]
+
+    url = extract_url(body)
+    if not url:
+        bot.send_message(chat_id, "مفيش لينك في الرسالة. ابعت اللينك لوحده.")
+        return
+
+    platform = detect(url)
+    bot.send_chat_action(chat_id, "upload_video")
+    bot.send_message(chat_id, f"بستخرج من {platform.name_ar}...")
+
+    started = time.time()
+    try:
+        items = download(url, settings, mode=mode)
+    except TooLarge as error:
+        bot.send_message(chat_id, error.user_message)
+        return
+    except MediaError as error:
+        log.warning("فشل %s: %s", url, error.detail)
+        bot.send_message(chat_id, error.user_message)
+        return
+    except Exception:  # noqa: BLE001
+        log.exception("خطأ غير متوقع على %s", url)
+        bot.send_message(chat_id, "حصل خطأ غير متوقع وأنا بنزّل اللينك. جرّب تاني.")
+        return
+
+    for item in items:
+        send_item(bot, chat_id, item)
+        if not settings.keep_files:
+            item.path.unlink(missing_ok=True)
+
+    log.info("خلصت %s في %.1f ثانية (%d ملف)", url, time.time() - started, len(items))
+
+
+def main() -> None:
+    settings = load_settings()
+    bot = tg.Bot(settings.token, api_url=settings.api_url)
+    me = bot.get_me()
+    log.info("شغال باسم @%s عبر %s", me.get("username"), settings.api_url)
+    cleanup(settings)
+
+    pool = ThreadPoolExecutor(max_workers=2)
+    offset = 0
+    while True:
+        try:
+            updates = bot.get_updates(offset=offset, timeout=50)
+        except tg.TelegramError as error:
+            log.warning("getUpdates: %s", error)
+            time.sleep(3)
+            continue
+        except KeyboardInterrupt:
+            break
+        for update in updates:
+            offset = max(offset, update["update_id"] + 1)
+            message = update.get("message") or update.get("edited_message")
+            if not message:
+                continue
+            pool.submit(handle, bot, settings, message)
+        cleanup(settings)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nقفلت.")
