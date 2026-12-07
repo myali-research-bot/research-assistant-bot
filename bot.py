@@ -2980,7 +2980,9 @@ def _custom_line(job):
 def step(cid):
     """Ask the next missing piece with buttons, or start the job.
     Never asks the same question twice in a row: the second time it says what it already has and asks only the missing piece."""
-    st = state[cid]; job = st["job"]
+    st = state.get(cid)
+    if not st or not isinstance(st.get("job"), dict): return menu(cid)   # a session that is not a research job (the commerce screens keep their own state) has nothing to step
+    job = st["job"]
     if not job.get("type"): return menu(cid)
     _bad = _bad_fields(job)          # junk never drives a question or the card: drop it first
     if _bad:
@@ -3209,12 +3211,12 @@ def _on_callback_run(cid, data, cq):
         m_, _, t_ = v.partition(":"); return ocr_press(cid, m_, t_)
     if k == "cs":
         st = state.get(cid)
-        if not st or st.get("await") != "custom": return step(cid) if st else menu(cid)
+        if not st or not isinstance(st.get("job"), dict) or st.get("await") != "custom": return step(cid) if st else menu(cid)
         _pre = {"refs_end": "المراجع في آخر البحث", "refs_page": "مراجع في كل صفحة (حواشي)", "skip": "-"}
         st["job"]["custom"] = _pre.get(v, "-"); st["await"] = None; return step(cid)
     if k == "cf":
         st = state.get(cid); aw = (st or {}).get("await") or ""
-        if v != "skip" or not aw.startswith("cf:"): return menu(cid) if not st else step(cid)
+        if v != "skip" or not aw.startswith("cf:") or not isinstance((st or {}).get("job"), dict): return menu(cid) if not st else step(cid)
         st["job"][aw[3:]] = "-"; st["await"] = None; return step(cid)
     if k == "st": return stats_screen(cid, "" if v == "home" else v)
     if k == "crm":
@@ -3393,6 +3395,7 @@ def _on_callback_run(cid, data, cq):
         return send(cid, "اكتب القيمة الجديدة:")
     if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
     st = state.setdefault(cid, {"job": {}})
+    if not isinstance(st.get("job"), dict): st["job"] = {}   # a chat whose session is not a research job (the commerce screens keep their own) still gets a job dict instead of a KeyError
     if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
     if k == "h":
         fn, _, rest = v.partition(":")
