@@ -60,12 +60,19 @@ for fn, (does, needs) in bot.SVC_HELP.items():
     chk("help for %s invents no example" % fn, "مثال" not in t, t)
     chk("help for %s carries no latin digits" % fn, not (set(t) & ASCII), t)
 
+OWNER_ONLY = getattr(bot, "OWNER_ONLY_CB", set())
 for fn, entry in bot.SVC_CB_BACK.items():
-    bot.state.pop(C, None)
+    # a service the owner keeps to himself opens from HIS chat; from a customer's chat the same tap is refused
+    cid = bot.OWNER if entry in OWNER_ONLY else C
+    bot.state.pop(cid, None)
     OUT.clear(); STARTED.clear()
-    cb(C, entry)
-    chk("the %s screen offers its help" % fn, ("h:" + fn) in btns(C), (entry, btns(C)))
+    cb(cid, entry)
+    chk("the %s screen offers its help" % fn, ("h:" + fn) in btns(cid), (entry, btns(cid)))
     chk("opening %s starts nothing" % fn, not STARTED, STARTED)
+    if entry in OWNER_ONLY:
+        bot.state.pop(C, None); OUT.clear(); STARTED.clear()
+        cb(C, entry)
+        chk("and a customer's tap on %s opens the menu instead" % fn, btns(C) and not STARTED, (entry, btns(C)))
 
 OUT.clear(); STARTED.clear()
 cb(C, "o:sum")
