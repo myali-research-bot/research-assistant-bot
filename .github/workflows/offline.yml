@@ -36,6 +36,7 @@ jobs:
                    t_p2_consistency \
                    t_ci_suites \
                    t_metrics_wording \
+                   t_llm_fallback \
                    t_gate_failclosed \
                    t_logout_guard \
                    t_gate_direct \

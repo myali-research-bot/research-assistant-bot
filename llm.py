@@ -64,16 +64,17 @@ def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=6
 
 # ---------------------------------------------------------------- free fallback providers (OpenAI-compatible chat API)
 # Used only when every Gemini model failed twice over. Order = preference. A provider is active only if its key env var is set.
-# max_chars guards per-minute token caps (Groq free: 8K TPM). Text only: requests with media never leave Gemini.
+# max_chars guards per-minute token caps (Groq free: 8K TPM). An image only ever goes to a provider the router allows
+# for file content (router.assert_allowed), and only the ones that list a vision model.
 PROVIDERS = [
     {"name": "groq", "env": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions",
      "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"], "vision": ["meta-llama/llama-4-scout-17b-16e-instruct"], "max_chars": 12000, "extra": {"reasoning_effort": "low", "max_completion_tokens": 3500}},
     {"name": "mistral", "off": True, "env": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions",
-     "models": ["mistral-large-latest", "mistral-small-latest"], "vision": ["mistral-small-latest"], "max_chars": 200000, "extra": {}},
+     "models": ["mistral-large-latest", "mistral-small-latest"], "max_chars": 200000, "extra": {}},
     {"name": "openrouter", "env": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions",
-     "models": ["nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free"], "vision": ["nvidia/nemotron-3.5-super-vl:free"], "max_chars": 60000, "extra": {}},
+     "models": ["nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free"], "max_chars": 60000, "extra": {}},
     {"name": "nvidia", "env": "NVIDIA_API_KEY", "url": "https://integrate.api.nvidia.com/v1/chat/completions",
-     "models": ["openai/gpt-oss-120b", "meta/llama-3.3-70b-instruct"], "vision": ["meta/llama-3.2-90b-vision-instruct"], "max_chars": 60000, "extra": {}},
+     "models": ["openai/gpt-oss-120b", "meta/llama-3.3-70b-instruct"], "max_chars": 60000, "extra": {}},
     {"name": "cloudflare", "env": "CF_API_TOKEN", "env2": "CF_ACCOUNT_ID", "url": "https://api.cloudflare.com/client/v4/accounts/{acct}/ai/v1/chat/completions",
      "models": ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], "vision": [], "max_chars": 30000, "extra": {}},
 ]
@@ -116,6 +117,9 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
     for p in _rot(PROVIDERS):
         key = _provider_key(p)
         if not key: continue
+        if img:
+            try: router.assert_allowed(p["name"])   # a customer's image is file content: a denied provider never sees it
+            except PermissionError: continue
         if len(prompt) + len(system or "") > p["max_chars"]: continue
         for model in (p.get("vision", []) if img else p["models"]):
             if PFAIL.get((p["name"], model), 0) > time.time(): continue

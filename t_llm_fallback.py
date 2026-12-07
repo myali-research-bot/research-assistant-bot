@@ -42,21 +42,36 @@ check(any("groq" in u for u in CALLS), "groq host called")
 r = llm.ask("give json", json_mode=True)
 check(r == {"a": 1}, "json_mode parsed from fenced fallback output")
 
-# 4) media requests never leave Gemini
-CALLS.clear(); llm.FAIL.clear()
-try: llm.ask("x", media=("image/png", b"123")); check(False, "media raises")
-except llm.LLMError: check(True, "media request raises instead of leaking to text provider")
-check(not any("groq" in u for u in CALLS), "media never sent to fallback")
+# 4) a customer's image may only reach a provider the router allows: never a DENY member
+os.environ.pop("GROQ_API_KEY", None); os.environ["OPENROUTER_API_KEY"] = "or"; os.environ["NVIDIA_API_KEY"] = "nv"
+llm.PFAIL.clear(); CALLS.clear(); llm.FAIL.clear()
+try:
+    llm.ask("x", media=("image/png", b"123")); check(False, "image with only denied providers raises")
+except llm.LLMError: check(True, "image with only denied providers raises")
+hosts = sorted({u.split("/")[2] for u in CALLS})
+check(hosts == ["generativelanguage.googleapis.com"], "image never sent to a provider on the router deny list " + str(hosts))
+check(not any("openrouter" in u or "nvidia" in u for u in CALLS), "no call to openrouter or nvidia for an image " + str(CALLS))
+# the decision itself, with no network at all
+import router as _r
+for _n in ("openrouter", "nvidia", "mistral", "gemini"):
+    try: _r.assert_allowed(_n); check(False, "assert_allowed refuses " + _n)
+    except PermissionError: check(True, "assert_allowed refuses " + _n)
+_r.assert_allowed("groq"); check(True, "assert_allowed allows groq")
+# 4b) an allowed vision provider still serves the image: nothing changed where it is allowed
+os.environ["GROQ_API_KEY"] = "k"; llm.PFAIL.clear(); CALLS.clear(); llm.FAIL.clear()
+check(llm.ask("x", media=("image/png", b"123")) == "نص بديل", "image still falls back to an allowed vision provider")
+check(any("groq" in u for u in CALLS), "groq vision called for the image")
+os.environ.pop("OPENROUTER_API_KEY", None); os.environ.pop("NVIDIA_API_KEY", None)
 
-# 5) oversize prompt skipped for groq (TPM cap) but mistral takes it
-os.environ["MISTRAL_API_KEY"] = "m"; CALLS.clear(); llm.FAIL.clear(); llm.PFAIL.clear()
+# 5) oversize prompt skipped for groq (TPM cap) but openrouter takes it (mistral is dropped: no paid plan)
+os.environ["OPENROUTER_API_KEY"] = "or"; CALLS.clear(); llm.FAIL.clear(); llm.PFAIL.clear()
 r = llm.ask("ب" * 20000)
-check(r == "نص بديل" and llm.last_provider[0].startswith("mistral:"), "oversize prompt skips groq, uses mistral")
+check(r == "نص بديل" and llm.last_provider[0].startswith("openrouter:"), "oversize prompt skips groq, uses openrouter")
 
 # 6) groq 429 -> cooldown, next provider answers; second call skips groq entirely
 MODE["groq"] = 429; CALLS.clear(); llm.FAIL.clear(); llm.PFAIL.clear()
 r = llm.ask("hi")
-check(llm.last_provider[0].startswith("mistral:"), "groq 429 -> mistral answers")
+check(llm.last_provider[0].startswith("openrouter:"), "groq 429 -> openrouter answers")
 n = sum("groq" in u for u in CALLS); CALLS.clear(); llm.FAIL.clear()
 llm.ask("hi again")
 check(not any("groq" in u for u in CALLS) and n >= 1, "groq in cooldown is not hammered")
@@ -66,7 +81,7 @@ MODE["groq"] = 401; llm.PFAIL.clear(); llm.FAIL.clear(); llm.ask("x")
 check(all(v - time.time() > 600 for (p, m), v in llm.PFAIL.items() if p == "groq"), "401/404 cooldown is long")
 
 # 8) all providers down -> LLMError
-MODE["groq"] = 503; MODE["mistral"] = 503; llm.PFAIL.clear(); llm.FAIL.clear()
+MODE["groq"] = 503; MODE["or"] = 503; llm.PFAIL.clear(); llm.FAIL.clear()
 try: llm.ask("x"); check(False, "raises when all down")
 except llm.LLMError: check(True, "raises LLMError when every provider is down")
 
@@ -78,6 +93,6 @@ def post2(url, **kw):
     return R(500)
 llm.requests.post = post2; CALLS.clear()
 check(llm.ask("x") == "gemini" and not any("groq" in u for u in CALLS), "Gemini stays first when healthy")
-check(llm.active_providers() == ["groq", "mistral"], "active_providers lists only keyed providers")
+check(llm.active_providers() == ["groq", "openrouter"], "active_providers lists only keyed providers")
 print("FAILURES:", len(FAILS)); print("ALL FALLBACK CHECKS PASSED" if not FAILS else "SOME FAILED")
 sys.exit(1 if FAILS else 0)
