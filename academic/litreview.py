@@ -80,15 +80,34 @@ def _norm(text):
     return WS_RE.sub(" ", s)
 
 
+def _denied(t, pos):
+    """True when the word at this position sits inside a denial: "was not longitudinal", "did not run a trial"."""
+    from . import stats
+    return bool(stats._negated(t, pos, "en") or stats._negated(t, pos, "ar"))
+
+
 def designs_in(text):
-    """Every design the abstract evidences, with the word that evidences it. Priority order, all of them kept."""
+    """Every design the abstract asserts, with the word that asserts it. Priority order, all of them kept.
+
+    A design the abstract names only to deny it is not a design the study used: "the study was not longitudinal" and
+    "we did not run a randomized trial" would otherwise be read as a longitudinal design and an experiment, which is
+    the opposite of what the abstract says.
+    """
     t = _norm(text)
     out = []
     for key, ar, en, words in DESIGNS:
+        hit = ""
         for w in words:
-            if w in t:
-                out.append({"key": key, "label_ar": ar, "label_en": en, "evidence": w})
+            pos = t.find(w)
+            while pos >= 0:
+                if not _denied(t, pos):
+                    hit = w
+                    break
+                pos = t.find(w, pos + 1)
+            if hit:
                 break
+        if hit:
+            out.append({"key": key, "label_ar": ar, "label_en": en, "evidence": hit})
     return out
 
 
@@ -123,6 +142,15 @@ def sample_of(text):
     first leaves the second study looking like one that reports no sample at all.
     """
     t = _norm(text)
+    counts = []
+    for m in SAMPLE_RE.finditer(t):
+        tail = re.sub(r"[^\w\u0600-\u06ff]", "", (t[m.end():m.end() + 30].split() or [""])[0]).lower()
+        if tail and _is_participant(tail):
+            n = _int_of(m.group(1))
+            if n > 0:
+                counts.append(n)
+    if len(set(counts)) > 1:
+        return {}          # "Group 1 had 25 pupils and Group 2 had 30": the study reports two samples, not one
     for m in SAMPLE_LABEL.finditer(t):
         n = _int_of(m.group(2))
         if n <= 0:
@@ -194,6 +222,7 @@ def table(sources):
 
 
 def _cites(rows, ids):
+    """The citations for these ids, or nothing at all: a printed line never carries an empty bracket."""
     by = {r["id"]: r for r in rows}
     return "; ".join(by[i]["cite"] for i in ids if i in by)
 
@@ -242,7 +271,7 @@ def comparison(rows, lang="ar"):
         lines.append({"text": text, "kind": kind, "ids": list(ids),
                       "check": {"kind": kind, "design": key, "ids": list(ids)}})
     with_sample = [r for r in rows if r["sample"]]
-    if len(rows) >= 2:
+    if len(rows) >= 2 and with_sample:
         text = ("%d of the %d studies report a sample size; the largest is %s (%s)."
                 % (len(with_sample), len(rows), with_sample and max(with_sample, key=lambda r: r["sample"])["sample_phrase"],
                    _cites(rows, [max(with_sample, key=lambda r: r["sample"])["id"]] if with_sample else []))

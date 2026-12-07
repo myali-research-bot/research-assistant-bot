@@ -355,11 +355,11 @@ def note(counts, lang="ar"):
         if n_unchecked:
             bits.append("%d could not be checked for support (no abstract)" % n_unchecked)
         if n_bad:
-            bits.append("%d refused for a number the source does not report" % n_bad)
+            bits.append("%d refused because they did not hold up against the source" % n_bad)
         return "; ".join(bits)
     bits = ["%d جملة متأكدين من مصدرها" % n_ok]
     if n_unchecked:
         bits.append("%d جملة اتستشهد بمصدر متحقق بس مفيش ملخص نراجع بيه" % n_unchecked)
     if n_bad:
-        bits.append("%d جملة اترفضت لرقم مش في المصدر" % n_bad)
+        bits.append("%d جملة اترفضت لأنها مش مطابقة للمصدر" % n_bad)
     return " · ".join(bits)

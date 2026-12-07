@@ -1135,8 +1135,8 @@ def _coverage(body, texts, lang, names=()):
         try:
             if claims.word_numbers_in(wl):
                 continue                  # a number written in words is checked as a number, not as a word
-        except Exception:
-            pass
+        except (TypeError, ValueError):
+            pass                          # not a number word: the word check below decides, and anything else raises
         if wl in pool or _ar_strip(wl) in pool:
             continue
         if any(_ar_key(p) == _ar_key(wl) for p in pool):
@@ -1181,6 +1181,18 @@ UNIT_AXIS = {
 _TOK_RE = re.compile(r"[\w\u0600-\u06ff]+%?")
 
 
+def _group_label(tok):
+    """True for the word that turns the number after it into a name: "Group 2" is not two of anything."""
+    w = str(tok or "").lower().strip(".,:;()[]\u060c")
+    return w in LABEL_NOUNS or _ar_strip(w) in LABEL_NOUNS
+
+
+def _plural_noun(tok):
+    """True for a plural noun, the shape a unit takes: "groups", "studies", "results", "pupils"."""
+    w = str(tok or "").lower().strip(".,:;()[]\u060c")
+    return len(w) >= 4 and w.endswith("s") and not w.endswith("ss") and not w.endswith("us")
+
+
 def _unit_axis(tok):
     w = str(tok or "").lower().strip(".,:;()[]\u060c")
     return UNIT_AXIS.get(w) or UNIT_AXIS.get(_ar_strip(w))
@@ -1209,19 +1221,18 @@ def _number_pairs(text):
         for v in vals:
             found.append((float(v), s0, e0, w))
     for value, start, end, tok in found:
+        before = [w for w, _s, e0 in words if e0 <= start]
+        if before and _group_label(before[-1]):
+            continue                  # "Group 2" is a name, not a count of two of anything
         unit = "pct" if norm[end:end + 1] == "%" or tok.endswith("%") else None
         if not unit:
+            # the unit a number carries is the word the source put after it, never a word it put before: in
+            # "3 schools (p < .001)" the .001 is not counting schools, and the nearest word to it is the wrong answer
             after = [w for w, s0, _e in words if s0 >= end]
-            before = [w for w, _s, e0 in words if e0 <= start]
-            near = after[:2] + before[-2:][::-1]
-            for w in near:
-                unit = _unit_axis(w)
-                if unit:
-                    break
-            if not unit and near:
-                w0 = str(near[0]).lower()
-                if w0.isalpha() and len(w0) >= 3 and w0 not in STOP_WORDS:
-                    unit = "?"       # a unit the engine does not know is not the same as no unit
+            nxt = str(after[0]).lower() if after else ""
+            unit = _unit_axis(nxt) if nxt else None
+            if not unit and nxt and _plural_noun(nxt):
+                unit = "?"       # a unit the engine does not know is not the same as no unit
         out.setdefault(round(value, 6), set())
         if unit:
             out[round(value, 6)].add(unit)
@@ -1293,64 +1304,100 @@ def _label_mentions(text):
     return out
 
 
+# the marks and words that end a comparison: two groups named on either side of one are not being compared
+CLAUSE_BREAKS = (";", ".", "!", "?", "\u061f", "\u060c", "\u061b", " but ", " however ", " whereas ", " while ",
+                 " although ")
+
+
 def _label_claims(text):
-    """(higher, "up", lower) for every pair of labelled groups the text compares."""
+    """(higher, "up", lower) for every pair of labelled groups the text actually compares.
+
+    A comparison is two groups named next to each other, in one clause, with a direction word between them. Reading
+    every pair of mentions instead let a direction word that belonged to one comparison rank a third group that was
+    only listed: "Group 1, Group 2 and Group 3 took part; Group 2 scored higher than Group 1" is a comparison between
+    Group 2 and Group 1, and says nothing about where Group 3 stands.
+    """
     toks = _label_tokens(text)
     labels = _label_mentions(text)
     out = []
-    for a in range(len(labels)):
-        for b in range(a + 1, len(labels)):
-            i, A = labels[a]
-            j, B = labels[b]
-            if A == B:
-                continue
-            kind = None
-            for k in range(i, min(len(toks), j + 1)):
-                if _matches(toks[k], "up", "en") or _matches(toks[k], "up", "ar"):
-                    kind = "up"
-                    break
-                if _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
-                    kind = "down"
-                    break
-            if not kind:
-                continue
-            out.append((A, "up", B) if kind == "up" else (B, "up", A))
-    if not out:
-        # a single labelled group with a direction still says which way it went
-        for i, A in labels:
-            for k in range(max(0, i - 4), min(len(toks), i + 5)):
-                if _matches(toks[k], "up", "en") or _matches(toks[k], "up", "ar"):
-                    out.append((A, "up", None))
-                    break
-                if _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
-                    out.append((A, "down", None))
-                    break
+    for a in range(len(labels) - 1):
+        i, A = labels[a]
+        j, B = labels[a + 1]
+        if A == B:
+            continue
+        between = " ".join(toks[i:min(len(toks), j + 1)]).lower()
+        if any(b in between for b in CLAUSE_BREAKS):
+            continue
+        kind = None
+        for k in range(i, min(len(toks), j + 1)):
+            if _matches(toks[k], "up", "en") or _matches(toks[k], "up", "ar"):
+                kind = "up"
+                break
+            if _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
+                kind = "down"
+                break
+        if not kind:
+            continue
+        out.append((A, "up", B) if kind == "up" else (B, "up", A))
+    return list(dict.fromkeys(out))
+
+
+def _label_singles(text):
+    """[(group, "up"|"down")] for a labelled group the text names with a direction and no comparator.
+
+    A group a text mentions once has no ranking of its own: the ranking is a relation between two groups, and one
+    mention cannot supply it. What such a sentence can still say is that this group went one way, and that is only
+    honest when the abstract itself ranks that group above or below another one.
+    """
+    toks = _label_tokens(text)
+    paired = set()
+    for a, _k, b in _label_claims(text):
+        paired.add(a)
+        paired.add(b)
+    out = []
+    for i, A in _label_mentions(text):
+        if A in paired:
+            continue
+        for k in range(max(0, i - 4), min(len(toks), i + 5)):
+            if _matches(toks[k], "up", "en") or _matches(toks[k], "up", "ar"):
+                out.append((A, "up"))
+                break
+            if _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
+                out.append((A, "down"))
+                break
     return list(dict.fromkeys(out))
 
 
 def _label_problems(body, texts):
-    """Labelled groups the sentence ranks differently from the abstract."""
+    """Labelled groups the sentence ranks differently from the abstract, or ranks with nothing behind them.
+
+    Only the abstract's own comparisons count. A group the abstract names once is a group it does not rank, and a
+    sentence that ranks it is refused: the ranking would be the engine's, not the study's.
+    """
     mine = _label_claims(body)
-    if not mine:
+    singles = _label_singles(body)
+    if not mine and not singles:
         return []
     theirs = set()
     for t in texts:
         theirs.update(_label_claims(t))
     out = []
     for a, k, b in mine:
-        if b is None:
-            if not any(x[0] == a and x[1] == k for x in theirs):
-                out.append(str(a))
-            continue
         if k == "up" and (a, "up", b) not in theirs:
             out.append("%s>%s" % (a, b))
         elif k == "down" and (b, "up", a) not in theirs:
             out.append("%s>%s" % (b, a))
+    for a, k in singles:
+        ranked = any(x == a for x, _k2, _y in theirs) if k == "up" else any(y == a for _x, _k2, y in theirs)
+        if not ranked:
+            out.append(str(a))
     return out
 
 
 def _no_content(body, names):
     """True when the sentence asserts nothing that can be checked: no content word of its own and no number."""
+    if _label_claims(body) or _label_singles(body):
+        return False          # a comparison between the study's own groups is the content, not the words around it
     for w, _s, _e in _words(body):
         wl = w.lower()
         if len(wl) < 4 or wl in STOP_WORDS or wl in TRANSFER_VERBS or _ar_strip(wl) in TRANSFER_VERBS or wl in names:

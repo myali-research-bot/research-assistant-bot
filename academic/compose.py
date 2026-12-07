@@ -25,7 +25,8 @@ UNIT_LABEL = {
     "year": ("سنوات", "years"), "school": ("مدارس", "schools"), "pupil": ("تلاميذ", "pupils"),
     "teacher": ("معلمين", "teachers"), "class": ("فصول", "classes"), "district": ("مناطق", "districts"),
     "session": ("جلسات", "sessions"), "hour": ("ساعات", "hours"), "minute": ("دقائق", "minutes"),
-    "score": ("درجات", "scores"),
+    "score": ("درجات", "scores"), "point": ("نقاط", "points"), "sd": ("انحراف معياري", "SD"),
+    "ci": ("فاصل ثقة", "CI"), "iqr": ("مدى ربيعي", "IQR"),
 }
 DIRECTION_LABEL = {"up": ("ارتفاع", "up"), "down": ("انخفاض", "down")}
 
@@ -91,6 +92,12 @@ def verify(rec, src):
     abstract = str((src or {}).get("text") or "")
     if not abstract.strip():
         return False
+    fields = rec.get("fields") or {}
+    design = str(fields.get("design") or "")
+    if design:
+        from . import litreview
+        if design not in [d.get("key") for d in litreview.designs_in(abstract)]:
+            return False          # the design word has to be one the abstract asserts, not one it denies
     said = stats._number_pairs(claims.strip_citations(text))
     theirs = stats._number_pairs(abstract)
     if not said:
@@ -98,7 +105,11 @@ def verify(rec, src):
     for value, axes in said.items():
         if value not in theirs:
             return False
-        if axes and theirs[value] and not (axes & theirs[value]):
+        unknown = "?" in axes          # a unit the engine could not read
+        known = set(axes) - {"?"}
+        if unknown and "?" not in theirs.get(value, set()):
+            return False
+        if known and theirs.get(value) and not (known & theirs[value]):
             return False
     for word in ("اتجاه", "دلالة", "direction", "significan"):
         if word in text.lower():

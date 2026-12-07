@@ -11,7 +11,7 @@ Every sentence here is one that reached a page in an earlier round, or one the s
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from academic import bind, compose, production, stats
+from academic import bind, compose, document, litreview, production, stats
 
 FAIL, N = [], [0]
 def ok(c, n, x=""):
@@ -367,6 +367,118 @@ for text in ("From Salem (2021): reported values 12 points; direction up.",
              "\u0645\u0646 \u062f\u0631\u0627\u0633\u0629 Salem (2021): \u0623\u0631\u0642\u0627\u0645 \u0645\u0639\u0644\u0646\u0629: 12 \u062f\u0631\u062c\u0627\u062a\u061b \u062f\u0644\u0627\u0644\u0629."):
     ok(compose.verify({"text": text}, POINTS_SRC) is False,
        "a composed sentence that carries a direction or a significance is refused: %s" % text[:40])
+
+# ================================================================ 16. the seventh review: a ranking, a design, a unit
+# 1. a group named once has no ranking: only the abstract's own comparisons may be used
+THREE = src(60, "Okafor", 2019, "Group 1, Group 2 and Group 3 took part; Group 2 scored higher than Group 1.")
+ok(stats._label_claims(THREE["text"]) == [(2, "up", 1)],
+   "the abstract ranks the two groups it compares and no others", stats._label_claims(THREE["text"]))
+ok(stats._label_singles(THREE["text"]) == [], "and a group it only lists is not ranked by a word that is not about it",
+   stats._label_singles(THREE["text"]))
+r = bind.bind_sentence("Okafor (2019) found that Group 3 scored higher than Group 1.", [THREE], lang="en")
+ok(r["status"] == bind.UNSUPPORTED and any(f.startswith("groups") for f in r["flags"]),
+   "a ranking the abstract never made is refused", r)
+ok(bind.bind_sentence("Okafor (2019) found that Group 3 scored higher.", [THREE], lang="en")["status"]
+   == bind.UNSUPPORTED, "and so is a lone group the abstract does not rank",
+   bind.bind_sentence("Okafor (2019) found that Group 3 scored higher.", [THREE], lang="en"))
+ok(bind.bind_sentence("Okafor (2019) found that Group 2 scored higher.", [THREE], lang="en")["status"]
+   == bind.SUPPORTED, "while the group the abstract does rank above another is kept")
+LISTED = src(61, "Salem", 2021, "Group 1 and Group 2 took part in the programme.")
+ok(stats._label_claims(LISTED["text"]) == [] and stats._label_singles(LISTED["text"]) == [],
+   "a list of groups with no comparison is not a ranking", (stats._label_claims(LISTED["text"]),
+                                                            stats._label_singles(LISTED["text"])))
+
+# 2. a design the abstract denies is not a design the study used
+NEG_LONG = src(62, "Salem", 2021, "The study was not longitudinal; 200 teachers were surveyed once.")
+NEG_TRIAL = src(63, "Salem", 2021, "We did not run a randomized trial.")
+ok([d["key"] for d in litreview.designs_in(NEG_LONG["text"])] == ["survey"],
+   "a denied design is not read as a design, and the asserted one is", litreview.designs_in(NEG_LONG["text"]))
+ok([d["key"] for d in litreview.designs_in(NEG_TRIAL["text"])] == [],
+   "a trial the study did not run is not an experimental design", litreview.designs_in(NEG_TRIAL["text"]))
+ok(litreview.design_of(NEG_LONG["text"]).get("key") == "survey", "so the design read off it is the survey",
+   litreview.design_of(NEG_LONG["text"]))
+ok("longitudinal" not in compose.build(NEG_LONG, "en")["text"].lower()
+   and "طول" not in compose.build(NEG_LONG, "ar")["text"],
+   "and no composed sentence calls it longitudinal", compose.build(NEG_LONG, "en")["text"])
+DESIGNED = src(64, "Salem", 2021, "A longitudinal survey of 200 teachers ran for four weeks.")
+rec_d = compose.build(DESIGNED, "en")
+ok("longitudinal" in rec_d["text"].lower(), "a design the abstract does assert is kept", rec_d["text"])
+ok(compose.verify(dict(rec_d, fields=dict(rec_d["fields"], design="experiment")), DESIGNED) is False,
+   "and a design word swapped for another one is refused by the check")
+ok(compose.verify(rec_d, DESIGNED) is True, "while the design it does assert passes")
+
+# 3. the number carries the unit the source put after it, and a group's own number is a name
+TAIL = "Scores rose 45% in 3 schools (p < .001)."
+ok(stats._number_pairs(TAIL).get(0.001) == set(),
+   "a p value at the end of a sentence is not counting the schools before it", stats._number_pairs(TAIL))
+ok(stats._number_pairs(TAIL).get(3.0) == {"school"}, "and the 3 that does count schools keeps its unit",
+   stats._number_pairs(TAIL))
+TWOGROUPS = "Group 1 had 25 pupils and Group 2 had 30 pupils."
+ok(1.0 not in stats._number_pairs(TWOGROUPS) and 2.0 not in stats._number_pairs(TWOGROUPS),
+   "the number in a group's name is not a count of anything", sorted(stats._number_pairs(TWOGROUPS)))
+ok(litreview.sample_of(TWOGROUPS) == {}, "and a study reporting two group sizes reports no single sample",
+   litreview.sample_of(TWOGROUPS))
+ok(litreview.sample_of("The sample of 250 pupils took part.") == {"n": 250, "phrase": "sample of 250"},
+   "while one reported sample is still read")
+PUPILS250 = src(65, "Hassan", 2020, "The study followed 250 pupils for 6 months.")
+for sentence in ("Hassan (2020) followed 250 groups for 6 months.", "Hassan (2020) followed 250 studies for 6 months.",
+                 "Hassan (2020) followed 250 results for 6 months."):
+    r = bind.bind_sentence(sentence, [PUPILS250], lang="en")
+    ok(r["status"] == bind.UNSUPPORTED and any(f.startswith("units") for f in r["flags"]),
+       "a number the source counts differently is refused: %s" % sentence[18:46], r)
+ok(bind.bind_sentence("Hassan (2020) followed 250 pupils for 6 months.", [PUPILS250], lang="en")["status"]
+   == bind.SUPPORTED, "and the sentence in the source's own units is kept")
+
+# 4. the units the vocabulary reads are the units the engine can write, and verify tells the two cases apart
+ok(stats._unit_axis("point") == "point" and stats._unit_axis("sd") == "sd",
+   "points and SD are units the engine reads", (stats._unit_axis("point"), stats._unit_axis("sd")))
+POINTS12 = src(66, "Salem", 2021, "Scores rose by 12 points on the scale.")
+rec_p = compose.build(POINTS12, "en")
+ok("12 points" in rec_p["text"], "so a sentence the abstract states in points keeps its points", rec_p["text"])
+ok(compose.verify(rec_p, POINTS12) is True, "and re-checks against the abstract", rec_p)
+ok(compose.verify({"text": "From Salem (2021): reported values: 12%.", "fields": {}}, POINTS12) is False,
+   "a composed sentence that turned points into percent is refused")
+ok(compose.verify({"text": "From Salem (2021): reported values: 12.", "fields": {}}, POINTS12) is True,
+   "a sentence with no unit at all is not the same as a sentence with a unit the engine cannot read")
+ok(compose.verify({"text": "From Salem (2021): reported values: 12 widgets.", "fields": {}}, POINTS12) is False,
+   "and a unit the engine cannot read is refused against an abstract that states one")
+ok("point" in stats.UNIT_AXIS and "point" in compose.UNIT_LABEL,
+   "the vocabulary the engine reads and the vocabulary it writes agree on points")
+
+# 5. no empty list and no empty citation reaches a printed line
+NOSAMPLE_A = src(67, "Hassan", 2020, "Interviews with teachers described classroom practice.")
+NOSAMPLE_B = src(68, "Salem", 2021, "A survey of school leaders described planning.")
+rows5, _rep5 = litreview.table([NOSAMPLE_A, NOSAMPLE_B])
+lines5 = [ln["text"] for ln in litreview.comparison(rows5, "en")]
+ok(lines5 and not any("[]" in t or "()" in t for t in lines5),
+   "a review of studies that report no sample prints no empty list and no empty bracket", lines5)
+ok(not any("sample size" in t for t in lines5), "and no line claims a sample the set does not report", lines5)
+ok(litreview._cites(rows5, []) == "", "the citation helper prints nothing when there is nothing to cite")
+
+# 6. a composed section that dropped refused prose tells the reader so
+SEC7 = production.produce_section("Vocabulary", "Literature review", [RETENTION],
+                                 Writer("زاد التحصيل اللغوي بنسبة 45% في 3 مدارس (Hassan, 2020)."), lang="ar",
+                                 key="lit", compose_missing=True)
+ok(SEC7.counts.get(bind.UNSUPPORTED, 0) >= 1 and SEC7.composed,
+   "the section kept the engine's sentence and dropped the writer's", SEC7.counts)
+ok(SEC7.note() and SEC7.note() in SEC7.text,
+   "and the note saying what was refused is in the section's own text, not only in the manifest", SEC7.text[-160:])
+ok(SEC7.deliverable() is True, "so the reader is not given a section that was silently cut", SEC7.counts)
+stripped = production.Section(heading="h", key="lit", lang="ar", text=SEC7.text.replace(SEC7.note(), ""),
+                              counts=dict(SEC7.counts))
+stripped.composed = list(SEC7.composed)
+ok(stripped.deliverable() is False, "and a composed section with the note taken out is not deliverable")
+
+# 7. nothing is swallowed in silence
+class _BadSection:
+    key = "bad"
+    def counts(self):
+        raise RuntimeError("boom")
+    def deliverable(self):
+        return False
+_c = document.Document(text="x", sections=[_BadSection()]).counts()
+ok(_c.get("sections_count_unread") == 1 and _c.get("count_errors"),
+   "a section whose counts cannot be read is counted as unread, with the error kept", _c)
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))

@@ -156,15 +156,22 @@ class Section:
     writer_error: str = ""
 
     def deliverable(self):
-        """A section reaches a document only when nothing in it was refused and it still says something.
+        """A section reaches a document only when nothing in it was refused, or when the reader is told what was.
 
         A section that carries the engine's own sentences for sources whose abstracts are in another language stands on
         those sentences: they are built from extracted fields and re-checked against them, and the refused prose was
-        dropped. A citation to a work outside the verified pool still blocks it, because that is a different failure.
+        dropped. Dropping it silently would leave the reader with a shorter section and no sign that anything was cut,
+        so a composed section whose prose was refused also carries the note saying so in its own text, and is not
+        deliverable without it. A citation to a work outside the verified pool still blocks the section, because that
+        is a different failure.
         """
         c = self.counts or {}
         if self.composed and str(self.text or "").strip():
-            return not any(int(c.get(k, 0)) for k in (bind.UNCITED, bind.UNKNOWN_SOURCE))
+            if any(int(c.get(k, 0)) for k in (bind.UNCITED, bind.UNKNOWN_SOURCE)):
+                return False
+            if int(c.get(bind.UNSUPPORTED, 0)) and self.note() and self.note() not in str(self.text or ""):
+                return False
+            return True
         return bool(self.text.strip()) and not any(int(c.get(k, 0)) for k in (bind.UNSUPPORTED, bind.UNCITED,
                                                                              bind.UNKNOWN_SOURCE))
 
@@ -270,6 +277,10 @@ def _compose_into(sec, pool, lang):
         sec.composed = added
         sec.counts = dict(sec.counts or {})
         sec.counts["engine_composed"] = len(added)
+        # the reader has to know the section is shorter than the writer's draft: what was refused is named in the
+        # section's own text, not only in the manifest
+        if int(sec.counts.get(bind.UNSUPPORTED, 0)) and sec.note():
+            sec.text = sec.text.rstrip() + "\n\n" + sec.note()
 
 
 def llm_writer(temperature=0.7, timeout=120):

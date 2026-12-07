@@ -196,8 +196,12 @@ class Document:
                 try:
                     for k, v in (fn() or {}).items():
                         c[k] = c.get(k, 0) + int(v) if isinstance(v, int) else v
-                except Exception:
-                    pass
+                except Exception as ex:
+                    # a section whose counts cannot be read is counted as unread, never passed over in silence: the
+                    # document totals would otherwise look complete while one section was never added
+                    c["sections_count_unread"] = int(c.get("sections_count_unread", 0)) + 1
+                    c.setdefault("count_errors", []).append("%s: %s: %s"
+                                                            % (getattr(s, "key", ""), type(ex).__name__, str(ex)[:80]))
         c["sections_not_deliverable"] = sum(1 for s in self.sections if not s.deliverable())
         return c
 
