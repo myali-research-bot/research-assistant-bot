@@ -117,6 +117,21 @@ ok(claims.word_numbers_in("one of the studies") == [] and claims.word_numbers_in
    "'one of the studies' claims no number, in either language")
 
 
+# ---------------------------------------------------------------- the Arabic numerals written as one word
+for text, want in (("\u062b\u0645\u0627\u0646\u0645\u0627\u0626\u0629 \u0637\u0627\u0644\u0628", 800.0),
+                   ("\u062e\u0645\u0633\u0645\u0627\u0626\u0629", 500.0),
+                   ("\u062b\u0644\u0627\u062b\u0645\u0627\u0626\u0629", 300.0),
+                   ("\u0623\u0631\u0628\u0639\u0645\u0627\u0626\u0629", 400.0),
+                   ("\u062a\u0633\u0639\u0645\u0627\u0626\u0629", 900.0),
+                   ("\u0646\u0635\u0641\u064a\u0646", 0.5),
+                   ("\u062b\u0644\u062b\u064a \u0627\u0644\u0637\u0644\u0627\u0628", 2.0 / 3),
+                   ("\u062b\u0644\u0627\u062b\u0629 \u0623\u0631\u0628\u0627\u0639 \u0627\u0644\u0637\u0644\u0627\u0628", 0.75)):
+    got = claims.word_numbers_in(text)
+    ok(len(got) == 1 and abs(got[0] - want) < 1e-9, "'%s' is %s" % (text, want), got)
+ok(claims.word_numbers_in("\u062b\u0644\u0627\u062b\u0629 \u0623\u0631\u0628\u0627\u0639") == [0.75],
+   "three quarters is three quarters, not three", claims.word_numbers_in("\u062b\u0644\u0627\u062b\u0629 \u0623\u0631\u0628\u0627\u0639"))
+
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":

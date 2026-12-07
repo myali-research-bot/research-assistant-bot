@@ -185,7 +185,8 @@ comp_en = litreview.comparison(rows, "en")
 ok(any("was used in 2 of the studies" in l["text"] for l in comp_en), "and so do the comparison lines",
    [l["text"] for l in comp_en])
 lr_en = litreview.review("Vocabulary retention", POOL, "en", writer=Writer(
-    "Retention rose by 45% in the schools (Hassan, 2020). A total of 120 students took part (Okafor, 2019)."))
+    "The survey found that 45% of pupils improved (Hassan, 2020). "
+    "A cross-sectional survey of 120 students took part (Okafor, 2019)."))
 ok(lr_en.deliverable() is True, "the English review is deliverable too", (lr_en.counts(), lr_en.missing))
 ok("Literature Review" == lr_en.narrative.heading, "with the English heading", lr_en.narrative.heading)
 

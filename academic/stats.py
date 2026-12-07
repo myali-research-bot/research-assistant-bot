@@ -829,6 +829,9 @@ def _dir_check(texts, body, lang):
     want = _claims_direction(body, lang)
     if not want:
         return True, None
+    verdict, why = _side_check(texts, body, lang)
+    if verdict is not None:
+        return verdict, why
     subject = [w.lower() for w, _s, _e in _words(body)
                if len(w) >= 4 and w.lower() not in STOP_WORDS
                and not (_matches(w, "up", lang) or _matches(w, "down", lang) or _matches(w, "dir", lang))]
@@ -877,6 +880,173 @@ STOP_WORDS = frozenset((
     "before", "during", "over", "into", "about", "both", "each", "other", "same", "different", "however", "therefore",
     "أيضا", "أيضاً", "بين", "على", "التي", "الذي", "كانت", "كان", "هذه", "هذا", "الدراسة", "النتائج", "النتيجة",
     "المجموعتين", "المجموعة", "بعد", "قبل", "حيث", "كما", "لكن", "فإن", "أنه", "أنها", "عند", "مع", "من", "في"))
+
+
+# a cited sentence may only use the words the cited abstract uses. These verbs carry the citation, not a claim
+TRANSFER_VERBS = frozenset((
+    "found", "find", "finds", "reported", "report", "reports", "studied", "study", "studies", "examined", "examine",
+    "examines", "showed", "show", "shows", "shown", "according",
+))
+# the words that name which group a claim is about: a sentence saying the control group did better has to be checked
+# against what the abstract says about that same group, not just against the direction word
+GROUP_SIDES = {
+    "control": "control", "comparison": "control", "ضابطه": "control", "ضابطة": "control",
+    "experimental": "treatment", "treatment": "treatment",
+    "تجريبيه": "treatment", "تجريبية": "treatment",
+    "boys": "boys", "male": "boys", "ذكور": "boys", "بنين": "boys",
+    "girls": "girls", "female": "girls", "اناث": "girls", "إناث": "girls", "بنات": "girls",
+}
+# a group is a word next to the noun for one: "the control group", "المجموعة الضابطة". The adjective on its own is not
+# a group - "after the intervention" names what was done, not who was compared - and reading it as one refused honest
+# sentences for the wrong reason
+GROUP_NOUNS = ("group", "groups", "class", "classes", "arm", "arms", "المجموعه", "مجموعه", "المجموعة", "مجموعة",
+               "الصف", "الفصل", "المجموعتين", "المجموعتان")
+OPPOSITE_SIDE = {"control": "treatment", "treatment": "control", "boys": "girls", "girls": "boys"}
+# a proportion the abstract does not state, in either language
+MOST_WORDS = frozenset(("most", "majority", "أغلبية", "الأغلبية", "غالبية", "الغالبية", "معظم", "معظمهم", "أغلب"))
+
+
+def _side_of(word):
+    w = str(word or "").lower()
+    return GROUP_SIDES.get(w) or GROUP_SIDES.get(_ar_strip(w))
+
+
+def _group_mentions(text):
+    """(position, side) for every group the text actually names."""
+    words = [w.lower() for w, _s, _e in _words(text)]
+    out = []
+    for i, w in enumerate(words):
+        side = _side_of(w)
+        if not side:
+            continue
+        near = [words[j] for j in (i - 1, i + 1) if 0 <= j < len(words)]
+        if any(n in GROUP_NOUNS for n in near):
+            out.append((i, side))
+    return out
+
+
+def _group_claims(text):
+    """(side, "up"/"down") for every group the text says is higher or lower, from the comparative it writes.
+
+    "the experimental group scored higher than the control group" says two things at once: the experimental group is
+    up and the control group is down. Reading only the direction word leaves the two sentences that swap the groups
+    looking identical.
+    """
+    words = [w.lower() for w, _s, _e in _words(text)]
+    mentions = _group_mentions(text)
+    positions = {i: sd for i, sd in mentions}
+    # a group named after "than" is the one being compared against, not the one the direction is about
+    objects = set()
+    for k, w in enumerate(words):
+        if w in ("than", "من"):
+            for m in range(k + 1, min(len(words), k + 5)):
+                if m in positions:
+                    objects.add(m)
+                    break
+    out = []
+    for i, side in mentions:
+        if i in objects:
+            continue
+        for j in range(max(0, i - 6), min(len(words), i + 7)):
+            kind = "up" if (_matches(words[j], "up", "en") or _matches(words[j], "up", "ar")) else \
+                "down" if (_matches(words[j], "down", "en") or _matches(words[j], "down", "ar")) else None
+            if not kind:
+                continue
+            if (side, kind) not in out:
+                out.append((side, kind))
+            for k in range(j + 1, min(len(words), j + 8)):
+                if words[k] in ("than", "من"):
+                    for m in range(k + 1, min(len(words), k + 5)):
+                        other = positions.get(m)
+                        if other and other != side:
+                            pair = (other, "down" if kind == "up" else "up")
+                            if pair not in out:
+                                out.append(pair)
+                            break
+                    break
+            break
+    return out
+
+
+def _side_check(texts, body, lang):
+    """The group the sentence names, against the group the abstract names -> (verdict, "contradiction") or (None, None).
+
+    None means the sentence names no group, and the direction is left to the proximity check.
+    """
+    want = _claims_direction(body, lang)
+    if not want:
+        return True, None
+    sides = [sd for sd, k in _group_claims(body) if k == want]
+    if not sides:
+        return None, None
+    side = sides[0]
+    other = OPPOSITE_SIDE.get(side)
+    against = "down" if want == "up" else "up"
+    for t in texts:
+        said = _group_claims(t)
+        if (side, want) in said:
+            return True, None
+        if (side, against) in said:
+            return False, "contradiction"
+        if other and (other, against) in said:
+            return True, None
+        if other and (other, want) in said:
+            return False, "contradiction"
+    return None, None
+
+
+def _author_words(sources):
+    """The names of the cited authors: a narrative citation leaves the name in the sentence, and it is not a claim."""
+    out = set()
+    for src in sources or []:
+        names = [str((src or {}).get("surname") or "")] + [str(x) for x in ((src or {}).get("authors") or [])]
+        for nm in names:
+            for part in re.split(r"[\s,&]+", nm):
+                if len(part) >= 2:
+                    out.add(part.lower())
+    return out
+
+
+def _coverage(body, texts, lang, names=()):
+    """The content words of a cited sentence that no cited abstract uses.
+
+    A paraphrase the abstract cannot be asked about is where a writer smuggles a claim, so every content word has to be
+    the abstract's own, or its own with the clitics taken off, or its own with an ending on it. A word that carries a
+    claim is left to the evidence rules, which check the meaning rather than the spelling, and a handful of verbs carry
+    the citation rather than a claim.
+    """
+    if all(_arabic(t) != _arabic(body) for t in texts):
+        return []          # not the same script: form cannot be compared, and the claim rules do that work instead
+    pool = set()
+    for t in texts:
+        for w, _s, _e in _words(t):
+            wl = w.lower()
+            pool.add(wl)
+            pool.add(_ar_strip(wl))
+    missing = []
+    for w, _s, _e in _words(body):
+        wl = w.lower()
+        if len(wl) < 4 or wl in STOP_WORDS or wl in TRANSFER_VERBS or wl in names:
+            continue
+        # a claim word is a claim word in either language, whatever the document says it is written in
+        if any(_matches(wl, k, lg) for k in ("sig", "up", "down", "dir") for lg in ("ar", "en")):
+            continue
+        if wl in pool or _ar_strip(wl) in pool:
+            continue
+        if len(wl) >= 5 and any(len(p) >= 5 and (p.startswith(wl) or wl.startswith(p)) for p in pool):
+            continue
+        missing.append(w)
+    return missing
+
+
+def _vague_proportions(body):
+    """The words that claim a proportion without saying which one: "most", "the majority", معظم."""
+    out = []
+    for w, _s, _e in _words(body):
+        wl = w.lower()
+        if wl in MOST_WORDS or _ar_strip(wl) in MOST_WORDS:
+            out.append(w)
+    return out
 
 
 def _word_numbers(text):
@@ -963,7 +1133,7 @@ def check_text(text, results, lang="ar", sources=None):
     allowed = allowed_numbers(results)
     own = set(_norm_sent(paragraph(r, lang)) for r in (results or []))
     unexplained, unattributed, unevidenced, fragments, unknown = [], [], [], [], []
-    compared, contradicted = [], []
+    compared, contradicted, unsupported, vague = [], [], [], []
     own_bodies = []
 
     for sent in _sentences(text):
@@ -990,11 +1160,14 @@ def check_text(text, results, lang="ar", sources=None):
             ok_dir, why = _dir_check(texts, body, lang)
             if not ok_dir:
                 if why == "contradiction":
-                    contradicted.append(_claims_direction(body, lang) or "direction")
+                    said = [w for w, _p in _asserted(body, lang, "up") + _asserted(body, lang, "down")]
+                    contradicted.append(", ".join(said[:2]) or "direction")
                 else:
                     unevidenced.extend([w for w, _pos in _asserted(body, lang, "up")
                                         + _asserted(body, lang, "down")])
             compared.extend(m for m, _pos in _agreement(body))
+            unsupported.extend(_coverage(body, texts, lang, _author_words(matched)))
+            vague.extend(_vague_proportions(body))
             if not _has_content(body):
                 fragments.append(sent.strip())
             continue
@@ -1013,11 +1186,19 @@ def check_text(text, results, lang="ar", sources=None):
         direction_bad = direction_bad or _direction_reason(b, results, lang)
 
     unevidenced = list(dict.fromkeys(unevidenced))
+    unsupported = list(dict.fromkeys(unsupported))
+    vague = list(dict.fromkeys(vague))
     compared = list(dict.fromkeys(compared))
     reasons = []
     if compared:
         reasons.append(("a cited sentence compares the study with the student's own result: %s" if en else
                         "جملة فيها استشهاد بتقارن الدراسة بنتيجة البحث نفسه: %s") % ", ".join(compared[:3]))
+    if unsupported:
+        reasons.append(("a cited sentence uses words the cited abstract does not: %s" if en else
+                        "جملة فيها استشهاد بتستخدم كلام مش موجود في الملخص المستشهد بيه: %s") % ", ".join(unsupported[:6]))
+    if vague:
+        reasons.append(("a cited sentence claims a proportion the abstract does not state: %s" if en else
+                        "جملة فيها استشهاد بتدعي نسبة والملخص مش بيقولها: %s") % ", ".join(vague[:3]))
     if contradicted:
         reasons.append(("the cited abstract reports the opposite direction: %s" if en else
                         "ملخص المصدر المستشهد بيه بيقول الاتجاه العكسي: %s") % ", ".join(contradicted[:2]))
@@ -1046,7 +1227,8 @@ def check_text(text, results, lang="ar", sources=None):
         reasons.append(direction_bad)
     return {"ok": not reasons, "unexplained": unexplained, "unattributed": unattributed,
             "unevidenced": unevidenced, "fragments": fragments, "unknown_citations": unknown,
-            "compared": compared, "contradicted": contradicted,
+            "compared": compared, "contradicted": contradicted, "unsupported_words": unsupported,
+            "vague_proportion": vague,
             "significance_claim": said_sig, "direction_claim": direction_claim, "reasons": reasons}
 
 

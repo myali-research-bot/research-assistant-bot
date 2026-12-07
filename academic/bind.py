@@ -201,6 +201,18 @@ COMPARES_WHY = {
 }
 
 
+# a cited sentence may only use the words the cited abstract uses: a paraphrase nobody can check is where a claim is
+# smuggled, and no list of forbidden phrases can name every way of writing one
+STRANGERS_WHY = {
+    "ar": "الجملة فيها استشهاد وبتستخدم كلام مش موجود في الملخص المستشهد بيه: %s",
+    "en": "a cited sentence uses words the cited abstract does not: %s",
+}
+PROPORTION_WHY = {
+    "ar": "الجملة فيها استشهاد وبتدعي نسبة والملخص مش بيقولها: %s",
+    "en": "a cited sentence claims a proportion the abstract does not state: %s",
+}
+
+
 def bind_sentence(sentence, sources, engine_numbers=None, lang="ar"):
     """One sentence -> its binding record. Nothing is assumed about a source the sentence does not cite."""
     s = str(sentence or "").strip()
@@ -210,7 +222,7 @@ def bind_sentence(sentence, sources, engine_numbers=None, lang="ar"):
     rec["citations"] = [c["raw"] for c in cites]
 
     engine_hits = engine_numbers_in(s, engine_numbers)
-    if engine_hits:
+    if engine_hits and not cites:
         rec["status"] = ENGINE_NUMBER
         rec["flags"].append("engine_numbers:" + ",".join(engine_hits[:4]))
         rec["why"] = ("the engine's own computed value(s) %s belong in the engine's own sentences, not in a sentence "
@@ -242,13 +254,41 @@ def bind_sentence(sentence, sources, engine_numbers=None, lang="ar"):
         return rec
 
     from . import stats as _stats
-    agrees = _stats._agreement(claims.strip_citations(s))
+    body = claims.strip_citations(s)
+    texts = [str(x.get("text") or "") for x in bound if str(x.get("text") or "").strip()]
+    agrees = _stats._agreement(body)
     if agrees:
         markers = [m for m, _pos in agrees[:3]]
         rec["status"] = UNSUPPORTED
         rec["flags"].append("compares:" + ",".join(markers))
         rec["why"] = COMPARES_WHY["en" if str(lang).lower().startswith("en") else "ar"] % ", ".join(markers)
         return rec
+    vague = _stats._vague_proportions(body)
+    if vague:
+        rec["status"] = UNSUPPORTED
+        rec["flags"].append("proportion:" + ",".join(vague[:3]))
+        rec["why"] = PROPORTION_WHY["en" if str(lang).lower().startswith("en") else "ar"] % ", ".join(vague[:3])
+        return rec
+    strangers = _stats._coverage(body, texts, lang, _stats._author_words(bound))
+    if strangers:
+        rec["status"] = UNSUPPORTED
+        rec["flags"].append("not_in_abstract:" + ",".join(strangers[:4]))
+        rec["why"] = STRANGERS_WHY["en" if str(lang).lower().startswith("en") else "ar"] % ", ".join(strangers[:6])
+        return rec
+
+    if engine_hits:
+        # a number the cited abstract reports itself is the source's number, not the engine's: "Hassan (2020) studied 3
+        # schools" says nothing about the engine's own mean of 3.00, and refusing it costs an honest sentence
+        own = set()
+        for src in bound:
+            own |= claims.source_values(str(src.get("text") or ""))
+        engine_hits = [h for h in engine_hits if claims._value(h) not in own]
+        if engine_hits:
+            rec["status"] = ENGINE_NUMBER
+            rec["flags"].append("engine_numbers:" + ",".join(engine_hits[:4]))
+            rec["why"] = ("the engine's own computed value(s) %s belong in the engine's own sentences, not in a "
+                          "sentence attributed to a source" % ", ".join(engine_hits[:4]))
+            return rec
 
     with_text = [x for x in bound if str(x.get("text") or "").strip()]
     for src in with_text:

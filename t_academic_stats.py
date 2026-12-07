@@ -446,6 +446,11 @@ ok(contra["ok"] is False and contra["contradicted"],
    "and an abstract that reports the opposite direction refuses the claim", contra)
 ok(stats.check_text("The control group scored lower (Okafor, 2019).", [t], "en", sources=[LOW])["ok"] is True,
    "while the direction it does report passes")
+GAP_DOWN = {"id": "S6", "doi": "10.1/f", "surname": "Salem", "authors": ["Salem, Nour"], "year": 2018,
+            "text": "The gap between the groups was smaller after the intervention."}
+gap_up = stats.check_text("The gap was larger after the intervention (Salem, 2018).", [t], "en", sources=[GAP_DOWN])
+ok(gap_up["ok"] is False and gap_up["contradicted"],
+   "an abstract that reports the opposite direction refuses the claim even when it names no group", gap_up)
 
 
 print()

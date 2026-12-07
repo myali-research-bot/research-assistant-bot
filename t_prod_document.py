@@ -26,7 +26,7 @@ SOURCES = [
 AR1 = "زاد التحصيل اللغوي بنسبة 45% في 3 مدارس بعد أربعة أسابيع من التدخل (Hassan, 2020)."
 AR2 = "شارك 250 تلميذا في الدراسة المسحية (Okafor, 2019)."
 EN1 = "Vocabulary retention rose by 45% in 3 schools after four weeks (Hassan, 2020)."
-EN2 = "A total of 250 pupils took part in the survey (Okafor, 2019)."
+EN2 = "A cross-sectional survey of 250 pupils took part (Okafor, 2019)."
 CLEAN = lambda par, abstracts: (0.0, 0, "")
 
 
