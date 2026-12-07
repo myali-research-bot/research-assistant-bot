@@ -485,6 +485,19 @@ MUT.extend([
   "    if stated and _explicit_total(t):", "    if False:", "t_prod_round5"),
 ])
 MUT.extend([
+ # --- the store's switch and the two writers behind the same door
+ ("R19 a switch that is not a boolean is not on", "academic/flag.py",
+  "    if not isinstance(val, bool):", "    if False:", "t_engine_flag"),
+ ("R19 the switch decides which writer runs", "academic/flag.py",
+  "    return build_with_engine if engine_enabled(scope, path) else build", "    return build_with_engine",
+  "t_engine_flag"),
+ ("R19 one read per request", "academic/flag.py",
+  "    if isinstance(scope, dict) and KEY in scope:", "    if False:", "t_engine_flag"),
+ ("R19 the bot asks the store, not the deploy", "bot.py",
+  "                _build = engine_flag.pick(pipeline.build, pipeline.build_with_engine)",
+  "                _build = pipeline.build", "t_engine_flag"),
+])
+MUT.extend([
  # --- eighteenth review (a writer failure is a code, not the provider's sentence)
  ("R18 writer failure carries the exception text", "academic/production.py",
   "            sec.writer_error = writer_failure(ex)",
