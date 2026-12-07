@@ -518,6 +518,8 @@ def ask(cid, text, rows, push=True, nav=True, fresh=False, html=False):
         if "m:back" not in flat and HIST.get(cid): extra.append(NAV_BACK)
         if "m:menu" not in flat: extra.append(NAV_MENU)
         if extra: rows.append(extra)
+    _hf = HELP_ONCE.pop(cid, None)
+    if _hf: rows.append([("❓ مساعدة", "h:" + _hf)])
     CURRENT[cid] = (text, rows, html); _note_bot(cid, text)
     with _ask_lock(cid): return _ask_send(cid, text, rows, fresh, html)
 _ASK_LOCKS = {}; _ASK_L0 = threading.Lock()
@@ -2329,6 +2331,66 @@ def ask_preview(cid, fn, spec, label, aw=""):
     if why: send(cid, "⏳ طلبك اللي شغال دلوقتي متأخر: " + str(why))
 
 
+# ---------------------------------------------------------------- short help inside each service
+# Two lines per service, in plain words: what the service does, and exactly what it needs from the customer. Nothing
+# here promises a speed, a quality or an example the code does not actually produce.
+SVC_HELP = {
+    "translate": ("بتترجم نص أو ملف للغة تختارها، وبترجعلك ملف لو اللي بعته ملف.",
+                  "محتاجة منك: النص أو الملف، واللغة."),
+    "rewrite": ("بتعيد صياغة النص بأسلوب تختاره، والمعنى بيفضل زي ما هو.",
+                "محتاجة منك: النص، ونوع إعادة الصياغة."),
+    "summarize": ("بتلخص النص أو الملف في النقط الأساسية اللي فيه.",
+                  "محتاجة منك: النص أو الملف، وطول الملخص."),
+    "grammar": ("بتصحح الإملاء والنحو، وبتسيب الأسلوب أسلوبك.",
+                "محتاجة منك: النص أو ملف Word/PDF."),
+    "convert": ("بتحول الملف بين بي دي إف ووورد.",
+                "محتاجة منك: اتجاه التحويل، والملف."),
+    "cite": ("بتعمل قائمة مراجع موثقة بالنمط اللي تختاره.",
+             "محتاجة منك: النص أو الملف، ونمط التوثيق."),
+    "pptx": ("بتعمل عرض PowerPoint بشرائح من المحتوى اللي بتبعته.",
+             "محتاجة منك: النص أو الملف أو الصورة."),
+    "quiz": ("بتعمل أسئلة على المحتوى اللي بتبعته، ومعاها الإجابات.",
+             "محتاجة منك: النص أو الملف اللي عايز أسئلة عليه."),
+    "transcribe": ("بتفرّغ الصوت أو الصورة لنص مكتوب.",
+                   "محتاجة منك: رسالة صوتية أو ملف صوت، أو صورة فيها نص."),
+    "similarity": ("بتقدّر نسبة التشابه بين شغلك والمصادر المفتوحة، تقدير تقريبي مش بديل Turnitin.",
+                   "محتاجة منك: ملف PDF/Word أو صورة، أو نص ٣٠ كلمة على الأقل."),
+    "format": ("بتنسّق ملف Word تنسيق أكاديمي، والكلام بيفضل زي ما هو.",
+               "محتاجة منك: ملف Word (docx)."),
+    "cv": ("بتعمل سيرة ذاتية من إجاباتك، وخطاب تقديم لو حبيت.",
+           "محتاجة منك: إجابات الأسئلة القصيرة، وتقدر تتخطى أي سؤال."),
+    "defq": ("بتجيب الأسئلة المتوقعة في المناقشة من شغلك، ومعاها نقاط إجابة كل سؤال.",
+             "محتاجة منك: نص الشغل أو ملفه."),
+    "defdeck": ("بتعمل عرض PowerPoint: شريحة لكل سؤال متوقع، ومعاها نقاط إجابته.",
+                "محتاجة منك: نص الشغل أو ملفه."),
+    "job": ("بتعمل بحث بخطة ومراجع ومقدمة ومباحث وخاتمة، وبتفحص عدد الصفحات والتوثيق قبل التسليم.",
+            "محتاجة منك: نوع الشغل، والموضوع، والتخصص، وعدد الصفحات."),
+}
+
+SVC_CB_BACK = {"translate": "o:trans", "rewrite": "o:rewrite", "summarize": "o:sum", "grammar": "o:grammar",
+               "convert": "o:convert", "cite": "o:cite", "pptx": "o:pptx", "quiz": "o:quiz",
+               "transcribe": "o:transcribe", "similarity": "o:sim", "format": "o:format", "cv": "o:cv",
+               "defq": "o:defq", "defdeck": "o:defdeck", "job": "t:research"}
+
+def help_text(cid, fn, label=None):
+    """Exactly two short lines: what this service does, and what it needs from the customer."""
+    does, needs = SVC_HELP.get(fn, ("الخدمة دي شغالة من غير شرح إضافي.", "محتاجة منك: المطلوب زي ما الشاشة بتقول."))
+    return "ℹ️ %s\n📥 %s" % (does, needs)
+
+def help_card(cid, fn, label=None):
+    """The help screen for one service: the two lines, one way back into that service, and one way home."""
+    # One way back only: the service button replaces the shared «رجوع» row, so the help screen never offers two backs
+    # that a customer cannot tell apart. nav=False keeps the shared footer off this one screen.
+    rows = ([[("↩️ رجوع للخدمة", "h:b:" + fn)]] if SVC_CB_BACK.get(fn) else []) + [[("🏠 القائمة", "m:menu")]]
+    return ask(cid, UI.head("%s مساعدة" % UI.E["help"], help_text(cid, fn, label)), rows, push=False, nav=False)
+
+HELP_ONCE = {}          # a service that opens on a wizard gets the help button on its first screen only
+
+def _svc_ask(cid, fn, text, rows, **kw):
+    """A service screen, with its help one tap away: the button rides on the service's own screen, so asking for help
+    never adds a step and never loses what the customer already sent."""
+    return ask(cid, text, list(rows) + [[("❓ مساعدة", "h:" + fn)]], **kw)
+
 def hist_resend(cid, hid):
     it = next((x for x in _hist_items(cid) if str(x["id"]) == str(hid)), None)
     if not it: return send(cid, "العمل ده مش موجود في سجلك (ممكن يكون اتشال لأن السجل بيحتفظ بآخر ١٠ بس).")
@@ -2959,7 +3021,14 @@ def _on_callback_run(cid, data, cq):
     if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
     st = state.setdefault(cid, {"job": {}})
     if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
-    if k == "t": state[cid] = {"job": {"type": v}}
+    if k == "h":
+        fn, _, rest = v.partition(":")
+        if fn == "b":
+            cbk = SVC_CB_BACK.get(rest)
+            if cbk: return _on_callback_run(cid, cbk, {"message": {"chat": {"id": cid}, "message_id": 1}})
+            return menu(cid)
+        return help_card(cid, fn)
+    if k == "t": state[cid] = {"job": {"type": v}}; HELP_ONCE[cid] = "job"
     elif k == "p": st["job"]["pages"] = v
     elif k == "f": st["job"]["field"] = FIELDS.get(v, v)
     elif k == "l": st["job"]["language"] = v
@@ -3000,39 +3069,39 @@ def _on_callback_run(cid, data, cq):
             lang = pref_get(cid, "trans_lang")
             if not lang:
                 rows = [[("🇬🇧 English", "tl:en"), ("🇪🇬 عربي", "tl:ar")], [("🇫🇷 Français", "tl:fr"), ("🇩🇪 Deutsch", "tl:de")], [("🇪🇸 Español", "tl:es"), ("🇹🇷 Türkçe", "tl:tr")], [("🇮🇹 Italiano", "tl:it")]]
-                return ask(cid, "ترجم إلى أي لغة؟ (هتتحفظ ومش هسألك تاني)", rows)
+                return _svc_ask(cid, "translate", "ترجم إلى أي لغة؟ (هتتحفظ ومش هسألك تاني)", rows)
             state[cid] = {"await": "other:trans", "job": {}}
-            return ask(cid, f"🌐 الترجمة إلى {lang}. ابعت النص أو الصوت أو الصورة.", [[("🔁 تغيير اللغة", "tl:change")]])
+            return _svc_ask(cid, "translate", f"🌐 الترجمة إلى {lang}. ابعت النص أو الصوت أو الصورة.", [[("🔁 تغيير اللغة", "tl:change")]])
         if v == "rewrite":
             rows = [[(RW_MODES[0][1], "rw:paraphrase"), (RW_MODES[1][1], "rw:formal")], [(RW_MODES[2][1], "rw:simplify"), (RW_MODES[3][1], "rw:shorten")], [(RW_MODES[4][1], "rw:expand")]]
-            return ask(cid, "اختار نوع إعادة الصياغة:", rows)
+            return _svc_ask(cid, "rewrite", "اختار نوع إعادة الصياغة:", rows)
         state[cid] = {"await": "other:" + v, "job": {}}
-        if v == "sim": return ask(cid, "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.", [])
-        if v == "format": return ask(cid, "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.", [])
-        if v == "transcribe": return ask(cid, f"🎙 تفريغ: ابعتلي رسالة صوتية أو ملف صوتي (حتى {TG_MAX_MB} ميجا) أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق. التسجيلات الطويلة بتتفرّغ على أجزاء وكل جزء بيوصلك أول ما يخلص.", [])
+        if v == "sim": return _svc_ask(cid, "similarity", "🔍 فحص التشابه: ابعتلي ملف PDF أو Word أو صورة، أو الصق النص (30 كلمة على الأقل). الفحص تقدير تقريبي مقابل مصادر مفتوحة ومش بديل Turnitin، وبياخد حوالي دقيقة.", [])
+        if v == "format": return _svc_ask(cid, "format", "🧾 تنسيق ملف: ابعتلي ملف Word (docx) وهنسقهولك تنسيق أكاديمي (خط واضح، مسافات مظبوطة، عناوين بارزة) وأرجعهولك جاهز.", [])
+        if v == "transcribe": return _svc_ask(cid, "transcribe", f"🎙 تفريغ: ابعتلي رسالة صوتية أو ملف صوتي (حتى {TG_MAX_MB} ميجا) أو صورة فيها نص، وهبعتلك النص مفرّغ من غير أي تعليق. التسجيلات الطويلة بتتفرّغ على أجزاء وكل جزء بيوصلك أول ما يخلص.", [])
         if v == "convert":
-            return ask(cid, "تحويل أي اتجاه؟", [[("📄 من بي دي إف إلى وورد", "cv:p2w")], [("📑 من وورد إلى بي دي إف", "cv:w2p")]])
+            return _svc_ask(cid, "convert", "تحويل أي اتجاه؟", [[("📄 من بي دي إف إلى وورد", "cv:p2w")], [("📑 من وورد إلى بي دي إف", "cv:w2p")]])
         if v == "sum":
-            return ask(cid, "طول الملخص؟", [[("قصير", "sum:short"), ("متوسط", "sum:medium"), ("مفصّل", "sum:long")]])
+            return _svc_ask(cid, "summarize", "طول الملخص؟", [[("قصير", "sum:short"), ("متوسط", "sum:medium"), ("مفصّل", "sum:long")]])
         if v == "cite":
-            return ask(cid, "اختار نمط التوثيق:", [[("APA 7", "cite:apa"), ("MLA 9", "cite:mla")], [("Harvard", "cite:harvard"), ("IEEE", "cite:ieee")], [("Chicago", "cite:chicago")]])
+            return _svc_ask(cid, "cite", "اختار نمط التوثيق:", [[("APA 7", "cite:apa"), ("MLA 9", "cite:mla")], [("Harvard", "cite:harvard"), ("IEEE", "cite:ieee")], [("Chicago", "cite:chicago")]])
         if v == "pptx":
             state[cid] = {"await": "other:pptx", "job": {}}
-            return send(cid, "📊 عرض تقديمي: ابعتلي النص أو ملف PDF/Word (أو صورة)، وهطلعلك ملف PowerPoint جاهز بشرائح ونقط.")
+            return _svc_ask(cid, "pptx", "📊 عرض تقديمي: ابعتلي النص أو ملف PDF/Word (أو صورة)، وهطلعلك ملف PowerPoint جاهز بشرائح ونقط.", [])
         if v == "quiz":
             state[cid] = {"await": "other:quiz", "job": {}}
-            return send(cid, "❓ أسئلة استذكار: ابعتلي النص أو الملف اللي عايز أسئلة عليه (اختيار من متعدد + صح وخطأ مع الإجابات).")
+            return _svc_ask(cid, "quiz", "❓ أسئلة استذكار: ابعتلي النص أو الملف اللي عايز أسئلة عليه (اختيار من متعدد + صح وخطأ مع الإجابات).", [])
         if v == "defq":
             state[cid] = {"await": "other:defq", "job": {}}
-            return send(cid, "❓ أسئلة المناقشة: ابعتلي نص الرسالة أو البحث (أو ملفه)، وهطلعلك أسئلة يتوقعها الممتحنون مع نقاط إجابة كل سؤال من شغلك.")
+            return _svc_ask(cid, "defq", "❓ أسئلة المناقشة: ابعتلي نص الرسالة أو البحث (أو ملفه)، وهطلعلك أسئلة يتوقعها الممتحنون مع نقاط إجابة كل سؤال من شغلك.", [])
         if v == "defdeck":
             state[cid] = {"await": "other:defdeck", "job": {}}
-            return send(cid, "🎤 عرض المناقشة: ابعتلي نص الشغل (أو ملفه)، وهطلعلك عرض PowerPoint: شريحة لكل سؤال متوقع مع نقاط إجابته.")
+            return _svc_ask(cid, "defdeck", "🎤 عرض المناقشة: ابعتلي نص الشغل (أو ملفه)، وهطلعلك عرض PowerPoint: شريحة لكل سؤال متوقع مع نقاط إجابته.", [])
         if v == "grammar":
             state[cid] = {"await": "other:grammar", "job": {}}
-            return send(cid, "✅ تدقيق لغوي: ابعتلي النص أو ملف Word/PDF، وهصحح الأخطاء الإملائية والنحوية وأرجعلك النسخة المصححة.")
+            return _svc_ask(cid, "grammar", "✅ تدقيق لغوي: ابعتلي النص أو ملف Word/PDF، وهصحح الأخطاء الإملائية والنحوية وأرجعلك النسخة المصححة.", [])
         if v == "cv":
-            return ask(cid, "📄 عمل CV (سيرة ذاتية Word + PDF، مع خطاب تقديم لو حبيت). اختر اللغة:", [[("عربي", "cvl:ar"), ("English", "cvl:en")]])
+            return _svc_ask(cid, "cv", "📄 عمل CV (سيرة ذاتية Word + PDF، مع خطاب تقديم لو حبيت). اختر اللغة:", [[("عربي", "cvl:ar"), ("English", "cvl:en")]])
         if v == "history": return do_history(cid)
         if v == "orders": return orders_screen(cid)
         if v not in OTHER: return menu(cid)
