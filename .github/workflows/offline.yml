@@ -28,7 +28,8 @@ jobs:
                    t_integrity t_integrity_process t_refs_find t_engine_client \
                    t_crm t_payhard t_stt t_ocr_engine t_cite_delivery t_academic_scope t_crm_requests t_academic_sources \
                    t_cite_single_source t_cite_arabic_reasons \
-                   t_cite_all_categories; do
+                   t_cite_all_categories \
+                   t_refs_venue; do
             if [ ! -f "$t.py" ]; then echo "skip $t: not in this tree"; continue; fi
             echo "::group::$t"
             python -u "$t.py"

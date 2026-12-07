@@ -93,7 +93,10 @@ def _tail_fields(tail, ref):
         if y:
             ref["year"] = int(y.group(1))
     tail = re.sub(r"\b(?:vol|no|pp?)\.?\s*\d+\s*(?:\([\w\-]{1,8}\))?", " ", tail, flags=re.I)
-    tail = re.sub(r"\b(?:vol|no|pp?)\.?", " ", tail, flags=re.I)
+    # a marker that lost its number is removed only when it really is a marker: the dot has to be there,
+    # and a number, a separator or the end has to follow. Without that, this line ate the first letter of
+    # every word starting with p, no or vol: PLOS ONE became LOS ONE, Public Health became ublic Health.
+    tail = re.sub(r"\b(?:vol|no|pp?)\.(?=\s*(?:\d|[,;:\u060c]|$))", " ", tail, flags=re.I)
     tail = re.sub(r"\b\d{1,4}\s*\([\w\-]{1,8}\)", " ", tail)
     if ref.get("year"):
         tail = re.sub(r"\b%d\b" % int(ref["year"]), " ", tail)
