@@ -30,7 +30,7 @@ class Fake:
     def listdir(s, prefix): return [json.loads(v) for k, v in sorted(s.f.items()) if k.startswith(prefix + "/")]
 
 
-F = Fake(); C.S = F; CU.store = F; C._cfg["v"] = None
+F = Fake(); C.S = F; CU.store = F; crm.store = F; C._cfg["v"] = None
 bot.store = F
 F.put("config/limits.json", {"per_hour": 0, "per_day": 0})   # this suite presses dozens of requests as one customer; the usage cap has its own suite
 bot.RL_MAX = 10 ** 9
