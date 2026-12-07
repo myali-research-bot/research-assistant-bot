@@ -153,6 +153,11 @@ def send(cid, text):
     EDIT.pop(cid, None); _note_bot(cid, text)
     _kb_mark(cid)
     tg("sendMessage", chat_id=cid, text=text[:4000], reply_markup=kb_main(cid))
+def send_plain(cid, text):
+    """A message that must carry no reply keyboard at all: the suspension notice. A banned account gets no menu,
+    because every button on it would be refused; the text is the only thing it should see."""
+    EDIT.pop(cid, None); _note_bot(cid, text)
+    tg("sendMessage", chat_id=cid, text=text[:4000])
 class _DeliveryFailed(Exception): pass
 class _ThreadHout:
     """Files delivered for the job in progress (Telegram file ids only; nothing is stored by us), keyed by (chat, thread): every job runs in
@@ -2965,7 +2970,7 @@ def guard(cid, uid=None):
     if cid == OWNER or uid == OWNER: return None
     if is_banned(cid):
         if time.time() - _RL_NOTE.get(("b", cid), 0) > 600:
-            _RL_NOTE[("b", cid)] = time.time(); send(cid, "حسابك موقوف حاليًا. لو شايف إن ده غلط تواصل مع صاحب البوت.")
+            _RL_NOTE[("b", cid)] = time.time(); send_plain(cid, "حسابك موقوف حاليًا. لو شايف إن ده غلط تواصل مع صاحب البوت.")
         return "banned"
     now = time.time()
     with _BLOCK:
