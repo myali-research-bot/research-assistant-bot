@@ -37,7 +37,9 @@ export function secretOk(given, expected) {
 
 /** The link the bot opens: "<user_id>.<exp>.<hmac over the two>". Nothing else in it, nothing to parse loosely. */
 export async function signToken(uid, exp, secret) {
-  const msg = `${Number(uid)}.${Number(exp)}`;
+  const uidS = String(Number(uid));
+  if (!/^\d{1,20}$/.test(uidS)) throw new Error("a user id must be a number");
+  const msg = `${uidS}.${Number(exp)}`;
   return `${msg}.${toHex(await hmacBytes(enc.encode(String(secret)), enc.encode(msg)))}`;
 }
 
@@ -49,9 +51,11 @@ export async function verifyToken(token, secret, nowSec = Math.floor(Date.now() 
   const [uidS, expS, sig] = parts;
   if (!/^\d{1,20}$/.test(uidS) || !/^\d{1,12}$/.test(expS) || !/^[0-9a-f]{64}$/.test(sig)) return null;
   if (Number(expS) <= nowSec) return null;
-  const want = toHex(await hmacBytes(enc.encode(String(secret)), enc.encode(`${uidS}.${expS}`)));
+  // the same canonical form the signer used, so "042" and "42" can never be two different customers
+  const canon = String(Number(uidS));
+  const want = toHex(await hmacBytes(enc.encode(String(secret)), enc.encode(`${canon}.${expS}`)));
   if (!secretOk(sig, want)) return null;
-  return Number(uidS);
+  return Number(canon);
 }
 
 const RESP_MAX = 24000, BODY_MAX = 24000, SNAP_MAX = 4000, KEEP = 10;
@@ -137,9 +141,18 @@ export default {
     }
     const res = await env.ASSETS.fetch(request);
     // The page carries the fingerprint it was built with, so a cached old screen can say so instead of quietly lying.
+    // The stamp is written into the html here, by hand: this only runs because wrangler.toml asks for the worker to
+    // run first on "/", otherwise the assets layer answers and no stamp is ever added.
     const ct = res.headers.get("content-type") || "";
     if (!ct.includes("text/html")) return res;
     const v = String(env.API_VERSION || "dev").replace(/[^A-Za-z0-9._-]/g, "");
-    return new HTMLRewriter().on("head", { element(el) { el.append(`<meta name="app-version" content="${v}">`, { html: true }); } }).transform(res);
+    const html = await res.text();
+    const stamped = html.includes("</head>")
+      ? html.replace("</head>", `<meta name="app-version" content="${v}"></head>`)
+      : html;
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    headers.set("cache-control", "no-store");
+    return new Response(stamped, { status: res.status, headers });
   },
 };
