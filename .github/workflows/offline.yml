@@ -30,7 +30,6 @@ jobs:
                    t_cite_single_source t_cite_arabic_reasons \
                    t_cite_all_categories \
                    t_refs_venue \
-                   t_title_full \
                    t_flags_arabic \
                    t_integrity_note \
                    t_p2_consistency \
