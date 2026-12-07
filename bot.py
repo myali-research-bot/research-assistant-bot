@@ -1944,7 +1944,7 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         if len(parts) > 1:
             cov = _resume_at if _resume_at is not None else tot    # only the part that will really be transcribed
             send(cid, f"🎙 هفرّغ حوالي {max(1, round(cov / 60))} دقيقة من التسجيل ده، مقسومة على {len(parts)} أجزاء، وكل جزء هيوصلك أول ما يخلص. الوقت المتوقع حوالي {len(parts) * 2 + 1} دقيقة، وجارٍ استخراج النص الآن.")
-    done, failed, ctx = 0, [], ""
+    done, failed, silent, ctx = 0, [], [], ""
     _eng_warned = False
     for i, part in enumerate(parts, 1):
         a = active.get(cid)
@@ -1952,7 +1952,12 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         try: txt, fl, sc, _model = tq.transcribe_part(llm, part, ctx)
         except Exception: _elog(); txt, sc, fl, _model = None, 99, {}, None
         if not txt:
-            failed.append(i); continue
+            # no speech in this part is not a broken service: the engine heard nothing, so there is nothing to write
+            if fl.get("empty") or fl.get("filler"): silent.append(i)
+            else: failed.append(i)
+            continue
+        if fl.get("filler"):     # the whole part is an engine filler line: never handed over as a transcript
+            silent.append(i); continue
         head = f"📝 الجزء {i} من {len(parts)}\n\n" if len(parts) > 1 else ""
         _stt = str(_model or "").startswith("stt:")
         if not _stt and not _eng_warned:
@@ -1967,6 +1972,9 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         for chunk in _split_msg(head + txt + note): send(cid, chunk)
         ctx = txt[-400:]; _TRALL.setdefault(cid, []).append(txt)
         done += 1
+    if silent:
+        if done: send(cid, "ℹ️ الأجزاء دي مفيهاش كلام مسموع: " + "، ".join(map(str, silent)) + " — مكتبتهاش ومش خمّنتها.")
+        else: send(cid, "🎙 مفيش كلام مسموع في التسجيل ده، ومش هخترع نص. ابعت تسجيل فيه كلام واضح، أو اكتب اللي عايزه هنا.")
     if failed:
         send(cid, "⚠️ الأجزاء دي ماتفرّغتش لانشغال الخدمة: " + "، ".join(map(str, failed)) + ". ابعت التسجيل تاني وهكمّل، أو ابعت الأجزاء دي لوحدها." if done else "⚠️ مقدرتش أفرّغ التسجيل دلوقتي بسبب انشغال الخدمة. جرّب تاني بعد دقايق.")
     return done
@@ -3166,8 +3174,10 @@ def on_callback(cq):
     try: return _on_callback_run(cid, data, cq)
     finally:
         with _INFL_L: _INFL.discard(_ik)
+OWNER_ONLY_CB = {"o:ask", "m:stats"}   # the destinations _offer() hides from a customer: the tap itself must be refused too
 def _on_callback_run(cid, data, cq):
     EDIT[cid] = cq["message"]["message_id"]
+    if data in OWNER_ONLY_CB and cid != OWNER: return menu(cid)   # a forwarded message keeps its buttons, a stale screen keeps its data
     k, _, v = data.partition(":")
     if k == "cm": return CU.on_cb(cid, v)
     if k == "sec": return section_screen(cid, v)

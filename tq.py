@@ -136,16 +136,36 @@ def _words(t):
     return re.findall(r"[\u0600-\u06FFA-Za-z0-9]+", t or "")
 
 
+_FILLER_TXT = {
+    "شكرا لكم على مشاهدة الفيديو", "شكرا على المشاهدة", "شكرا للمشاهدة", "شكرا لمشاهدة الفيديو", "شكرا لكم",
+    "اشتركوا في القناة", "لا تنسوا الاشتراك في القناة", "اشترك في القناة", "الموسيقى", "موسيقى",
+    "thanks for watching", "thank you for watching", "subscribe to the channel", "please subscribe",
+    "字幕", "ご視聴ありがとうございました", "ありがとうございました",
+}
+def _norm_filler(t):
+    s = (t or "").strip().lower()
+    s = re.sub(r"[\u064B-\u0652\u0670\u0640]", "", s)
+    s = s.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه").replace("ى", "ي")
+    s = re.sub(r"[^\w\u0600-\u06FF ]+", " ", s)
+    return " ".join(s.split())
+_FILLER_NORM = {_norm_filler(x) for x in _FILLER_TXT}
+def is_filler(t):
+    """The whole text is one of the lines speech engines write when there is no speech in the audio. Never a transcript."""
+    n = _norm_filler(t)
+    if not n or len(n.split()) > 8: return False
+    return n in _FILLER_NORM
 def check(txt, dur):
     """Honest quality flags for one transcribed part. score 0 = nothing suspicious."""
     t = txt or ""
     fl = {}
     if not t.strip(): return {"empty": 1}, 99
+    if is_filler(t): return {"filler": 1}, 99
     f = len(_foreign_chars(t))
     if f: fl["foreign"] = f
     u = t.count("[غير واضح]")
     if u >= 2: fl["unclear"] = u
     w = _words(t)
+    if dur and dur >= 12 and len(w) <= 2: fl["sparse"] = len(w)     # a long clip with one or two words: usually engine filler
     if dur and dur >= 25:
         wps = len(w) / dur
         if wps < 0.5 or wps > 7: fl["rate"] = round(wps, 2)
@@ -159,7 +179,7 @@ def check(txt, dur):
             if (n == 1 and best >= 7) or (n == 3 and best >= 8): fl["loop"] = best
     tl = len(_TRANSLIT.findall(t))
     if tl >= 2: fl["translit"] = tl
-    score = (min(tl, 5) * 2 if tl >= 2 else 0) + fl.get("foreign", 0) * 3 + (2 * fl.get("unclear", 0)) + (5 if "loop" in fl else 0) + (3 if "rate" in fl else 0)
+    score = (min(tl, 5) * 2 if tl >= 2 else 0) + fl.get("foreign", 0) * 3 + (2 * fl.get("unclear", 0)) + (5 if "loop" in fl else 0) + (3 if "rate" in fl else 0) + (2 if "sparse" in fl else 0)
     return fl, score
 
 
@@ -240,10 +260,12 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
     if raw is None: raw = open(part["file"], "rb").read()
     dur = part["end"] - part["start"]
     prompt = PROMPT + (CTX.format(ctx=ctx[-400:]) if ctx else "")
+    stt_answered, stt_model = False, ""
     # A dedicated speech model first: it writes what it hears and never fills a gap with a guess.
     if hasattr(llm, "stt_transcribe") and getattr(llm, "stt_ready", lambda: False)():
         try: res = llm.stt_transcribe((part["mime"], raw), timeout=timeout)
         except Exception: res = None
+        if res: stt_answered, stt_model = True, str(res.get("model") or "")
         if res and (res.get("text") or "").strip():
             txt, fl, sc = stt_text(res, dur)
             if txt:
@@ -273,6 +295,9 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
         if ftxt:
             ftxt = _strip_repeat(ftxt, ctx); fl, sc = check(ftxt, dur); best = (cleanup(ftxt), fl, sc, "fallback")
     txt, fl, sc, m = best
+    if not txt and stt_answered:
+        # the speech engine answered and had nothing to write: that is a recording with no speech, not a broken service
+        return "", {"empty": 1}, 99, "stt:" + stt_model
     if txt and ("translit" in fl or _low_latin(txt)):
         new, repl = relatinize(llm, txt)
         if new:
