@@ -1003,6 +1003,27 @@ ok(litreview.sample_of("Sample 2 included 40.") == {},
 ok(litreview.sample_of("The sample of 3 schools was drawn.") == {},
    "a labelled count of schools is not a sample of people", litreview.sample_of("The sample of 3 schools was drawn."))
 
+# ================================================================ 24. the second half of the thirteenth review
+print()
+print("24. the review, the word-number, the honest verify")
+
+REVIEW = "This systematic literature review examined school-based programmes across 12 countries."
+ok((litreview.design_of(REVIEW) or {}).get("key") == "meta", "a literature review is a review, not an empty design",
+   litreview.design_of(REVIEW))
+ok((litreview.design_of("We conducted a scoping review of the literature.") or {}).get("key") == "meta",
+   "a scoping review is a review", litreview.design_of("We conducted a scoping review of the literature."))
+ok((litreview.sample_of("Seventy-seven third-year pupils took part.") or {}).get("n") == 77,
+   "a count written in words is a count", litreview.sample_of("Seventy-seven third-year pupils took part."))
+ok((litreview.sample_of("Twenty participants were interviewed.") or {}).get("n") == 20,
+   "a tens word before a participant word is a count", litreview.sample_of("Twenty participants were interviewed."))
+ok(litreview.sample_of("One of the studies reported a difference.") == {},
+   "a bare one is a pronoun, not a sample", litreview.sample_of("One of the studies reported a difference."))
+ok("not checked" in (compose.verify.__doc__ or ""),
+   "verify says in its own docstring which half of it is not a check")
+FUTURE = "More rigorous designs, such as randomized controlled trials, are needed to establish causality."
+ok((litreview.design_of(FUTURE) or {}).get("key") is None,
+   "a trial the abstract says is still needed is not the study's design", litreview.design_of(FUTURE))
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":

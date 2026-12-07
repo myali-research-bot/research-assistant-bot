@@ -423,6 +423,19 @@ MUT = [
  ("R13 the clause is read only up to its first known verb", "academic/stats.py",
   "        if VERB_SHAPE.match(w):\n            # the whole clause is read",
   "        if VERB_SHAPE.match(w):\n            return asserted\n            # the whole clause is read", "t_prod_round5"),
+ # --- thirteenth review (second half)
+ ("R13 a literature review is not a review", "academic/litreview.py",
+  '"scoping review", "narrative review", "review of the literature", ',
+  '', "t_prod_round5"),
+ ("R13 a count written in words is not a count", "academic/litreview.py",
+  "    m = WORD_NUM_RE.match(t, pos)",
+  "    m = None", "t_prod_round5"),
+ ("R13 verify calls the design a check", "academic/compose.py",
+  "    design is re-read, not checked.",
+  "    design is checked.", "t_prod_round5"),
+ ("R13 a design the abstract says is still needed is the design", "academic/litreview.py",
+  "    if any(w in FUTURE_WORDS for w in after[:6]):",
+  "    if False:", "t_prod_round5"),
 ]
 only = sys.argv[1:] or None
 bad = 0

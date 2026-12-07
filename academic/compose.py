@@ -89,7 +89,16 @@ def build(src, lang="ar"):
 
 
 def verify(rec, src):
-    """The sentence still says exactly what the source's fields say, re-read from the abstract."""
+    """The sentence still says exactly what the source's fields say, re-read from the abstract.
+
+    Half of this is a check and half of it is a comparison of a value with itself. The numbers are a check: every
+    number in the sentence has to be a number the abstract carries. The design is not: the record's design comes from
+    litreview.designs_in, and this compares it with litreview.designs_in on the same abstract, so a wrong design that
+    both readings agree on passes. An independent design check would need a second design reader that does not share
+    the first one's rules; two readers built from the same word list would agree by construction, and two that
+    disagree would need an arbiter the engine does not have. So the design half is stated here as what it is: the
+    design is re-read, not checked.
+    """
     if not isinstance(rec, dict) or not str(rec.get("text") or "").strip():
         return False
     text = str(rec.get("text") or "")

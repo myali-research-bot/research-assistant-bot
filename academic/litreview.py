@@ -21,7 +21,9 @@ from .verify import norm_arabic
 # the priority: a systematic review of randomized trials is a review first, and that is what the comparison counts.
 DESIGNS = (
     ("meta", "تحليل بعدي أو مراجعة منهجية", "meta-analysis or systematic review",
-     ("meta-analysis", "meta analysis", "systematic review", "تحليل بعدي", "مراجعة منهجية")),
+     ("meta-analysis", "meta analysis", "systematic review", "systematic literature", "literature review",
+      "scoping review", "narrative review", "review of the literature", "تحليل بعدي", "مراجعة منهجية",
+      "مراجعة الأدبيات")),
     ("experiment", "تصميم تجريبي", "experimental design",
      ("randomized", "randomised", "randomly assigned", "controlled trial", "experimental group", "cluster trial",
       "cluster randomised", "cluster randomized", "randomised controlled trial", "randomized controlled trial",
@@ -110,6 +112,8 @@ DESIGN_NOUNS = ("design", "study", "studies", "survey", "approach", "method", "m
 DESIGN_VERBS = ("was", "were", "is", "are", "remained", "being", "be", "used", "use", "using", "employed", "employ",
                 "adopted", "adopt", "conducted", "conduct", "applied", "followed", "designed", "carried", "chose")
 PREPOSITIONS = ("in", "of", "for", "about", "on", "with", "from", "by", "into", "within", "at", "to")
+# a design named in a sentence about what research still needs is not the design this study used
+FUTURE_WORDS = ("needed", "required", "should", "warranted", "recommended", "future", "ought", "must")
 SMALL_BEFORE = ("not", "only", "also", "still", "mainly", "primarily", "essentially", "clearly", "no", "longer",
                 "a", "an", "the", "of", "as", "and")
 
@@ -124,6 +128,8 @@ def _design_position(t, pos, word):
     """
     after = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[pos + len(word):pos + len(word) + 40].split()]
     after = [w for w in after if w]
+    if any(w in FUTURE_WORDS for w in after[:6]):
+        return False                  # "randomized controlled trials are needed": the study is not that trial
     head = next((j for j, w in enumerate(after[:3]) if w in DESIGN_NOUNS), None)
     if head is not None and "and" not in after[:head]:
         # "This randomized controlled experimental study was conducted": the word modifies the study noun, with only
@@ -188,6 +194,32 @@ def _is_participant(word):
     if word in PARTICIPANT_WORDS:
         return True
     return any(len(w) >= 3 and word.startswith(w) for w in PARTICIPANT_WORDS)
+
+
+WORD_UNITS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+             "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+             "seventeen": 17, "eighteen": 18, "nineteen": 19}
+WORD_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80,
+             "ninety": 90}
+WORD_NUM_RE = re.compile(r"\b((?:" + "|".join(WORD_TENS) + r")(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?"
+                         r"|(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen))\b")
+
+
+def _word_number(t, pos):
+    """A count written in words, read only in the shapes that cannot be anything else.
+
+    "Seventy-seven third-year pupils" is a sample of 77. A bare "one" or "second" is left alone: it is a pronoun or an
+    ordinal far more often than a count, and reading it as a number would put a sample in studies that report none.
+    """
+    m = WORD_NUM_RE.match(t, pos)
+    if not m:
+        return 0
+    parts = m.group(1).replace("-", " ").split()
+    if len(parts) == 2 and parts[0] in WORD_TENS:
+        return WORD_TENS[parts[0]] + WORD_UNITS.get(parts[1], 0)
+    if parts[0] in WORD_TENS:
+        return WORD_TENS[parts[0]]
+    return WORD_UNITS.get(parts[0], 0) if WORD_UNITS.get(parts[0], 0) >= 10 else 0
 
 
 def _int_of(tok):
@@ -315,6 +347,21 @@ def sample_of(text):
     if stated:
         return {"n": stated, "phrase": _phrase_at(t, stated)}
     counts = []
+    for m in WORD_NUM_RE.finditer(t):
+        n = _word_number(t, m.start())
+        if not n:
+            continue
+        # "Seventy-seven third-year (S3; 14-15 years) ... pupils who vaped": the participant word can sit a few words
+        # after the count, so the lookahead reads up to eight words and stops at another number
+        ahead = []
+        for w in t[m.end():m.end() + 140].split():
+            if w.endswith("."):
+                break
+            ahead.append(re.sub(r"[^\w\u0600-\u06ff]", "", w).lower())
+        ahead = [w for w in ahead if w][:20]
+        tail = next((w for w in ahead if _is_participant(w) and w not in SITE_WORDS_NORM), "")
+        if tail and not _group_count(t, m.start(), m.group(0)):
+            counts.append((n, m.group(0) + " " + tail, m.start()))
     for m in SAMPLE_RE.finditer(t):
         tail = re.sub(r"[^\w\u0600-\u06ff]", "", (t[m.end():m.end() + 30].split() or [""])[0]).lower()
         if tail and _is_participant(tail) and tail not in SITE_WORDS_NORM and not _group_count(
