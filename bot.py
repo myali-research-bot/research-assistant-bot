@@ -764,6 +764,7 @@ def section_screen(cid, n):
     ask(cid, SECTIONS[n - 1][1] + " — اختار الخدمة:", section_rows(cid, n))
 active = {}
 QUEUE = {}
+ORDER_MSG = {}   # (cid, qid) -> the one card message that walks with the order: received, running, done or failed
 QLOCK = threading.Lock()
 QMAX = 10
 def _queue_save(cid):
@@ -773,6 +774,21 @@ def _queue_save(cid):
         if items: store.put(f"queue/{cid}.json", {"cid": cid, "items": items})
         else: store.delete(f"queue/{cid}.json")
     except Exception: _elog()
+def _order_note(cid, key, label, state_key=None, reason=None, nxt=None, rows=None, text=None):
+    """One card per order, edited in place as the order moves: received, then running, then done or failed. A new
+    message per stage would be noise in the chat, and two cards for one order leave the customer guessing which one is
+    true. An edit keeps the order's own card as the one place that says where it stands now."""
+    body = text or UI.order_card(state_key, label, reason=reason, nxt=nxt)
+    mid = ORDER_MSG.get((cid, key))
+    if mid:
+        r = tg("editMessageText", chat_id=cid, message_id=mid, text=body[:4000], reply_markup=kb(rows or []))
+        if r.get("ok"): return mid
+        ORDER_MSG.pop((cid, key), None)   # the card is gone (deleted, too old): a fresh one beats losing the notice
+    r = tg("sendMessage", chat_id=cid, text=body[:4000], reply_markup=kb(rows or []))
+    mid = (r.get("result") or {}).get("message_id")
+    if mid: ORDER_MSG[(cid, key)] = mid
+    return mid
+
 HEAVY_FNS = {"job"}          # research/master/phd builds: the expensive jobs
 HEAVY_MAX = 1                # one heavy build at a time, first come first served across users (others queue)
 HEAVY_ACT = [0]
@@ -1199,10 +1215,14 @@ def _exec_item(cid, item):
         BUILDERS[item["fn"]](cid, item.get("spec") or {})
         if W["dead"]: CU.OUTCOME.pop(cid, None)   # the watchdog already failed and released this request: never charge it
         elif paid and item["fn"] != "job": CU.finish(cid, paid, CU.OUTCOME.pop(cid, False))
+        if not W["dead"] and item.get("qid"):
+            _order_note(cid, item["qid"], item.get("label") or "", "done", nxt="الملفات وصلتك في رسالة لوحدها.")
     except Exception:
         if W["dead"]: return
         _elog(); active.pop(cid, None)
-        _order_fail(cid, item.get("label"), "مشكلة مؤقتة عندي في التخزين، مش في ملفك" if type(sys.exc_info()[1]).__name__ == "StoreError" else "خطأ داخلي وأنا بنفّذ الطلب")
+        _why = "مشكلة مؤقتة عندي في التخزين، مش في ملفك" if type(sys.exc_info()[1]).__name__ == "StoreError" else "خطأ داخلي وأنا بنفّذ الطلب"
+        _order_fail(cid, item.get("label"), _why)
+        if item.get("qid"): _order_note(cid, item["qid"], item.get("label") or "", "failed", reason=_why)
         if paid and item["fn"] != "job": CU.finish(cid, paid, False)
         if type(sys.exc_info()[1]).__name__ == "StoreError":   # not the user's file: say it is temporary instead of asking for a resend
             send(cid, _err_text(sys.exc_info()[1])); _pump_queue(cid); return
@@ -1236,7 +1256,10 @@ def _pump_queue(cid):
         else: QUEUE.pop(cid, None)
         _queue_save(cid)
         active[cid] = {}   # reserve before the thread starts
-    send(cid, UI.run("بدأت التنفيذ", item.get("label")))
+    if item.get("qid"):
+        _order_note(cid, item["qid"], item.get("label") or "", "running", nxt="هبعتلك الملفات في رسالة لوحدها أول ما تخلص.")
+    else:
+        send(cid, UI.run("بدأت التنفيذ", item.get("label")))
     _start_item(cid, item)
 def start_or_queue(cid, fn_name, spec, label):
     """Run the request now if the chat is idle; otherwise enqueue it (persisted) with a position notice and a cancel button."""
@@ -1271,8 +1294,8 @@ def start_or_queue(cid, fn_name, spec, label):
                           "استنى شوية وابعت الطلب تاني، والطلب ده ماتسجلش."))
         return True
     if queued:
-        ask(cid, UI.order_card("received", label, nxt="هبدأ فيه أول ما الشغل اللي قبله يخلص، وهبعتلك أول ما يبدأ."),
-            [[("❌ إلغاء الطلب", "qcx:" + qid)], [("📦 طلباتي", "o:orders")]])
+        _order_note(cid, qid, label, "received", nxt="هبدأ فيه أول ما الشغل اللي قبله يخلص، وهبعتلك أول ما يبدأ.",
+                    rows=[[("❌ إلغاء الطلب", "qcx:" + qid)], [("📦 طلباتي", "o:orders")]])
         return True
     _start_item(cid, {"fn": fn_name, "spec": spec, "label": label})
     return False
@@ -2662,7 +2685,10 @@ def _on_callback_run(cid, data, cq):
             else: QUEUE.pop(cid, None)
             _queue_save(cid)
             left = len(q)
-        if gone: send(cid, UI.ok("اتلغى الطلب", gone.get("label"), ("وعندك %d طلب تاني مستني." % left) if left else None))
+        if gone:
+            _msg = UI.ok("اتلغى الطلب", gone.get("label"), ("وعندك %d طلب تاني مستني." % left) if left else None)
+            if gone.get("qid"): _order_note(cid, gone["qid"], gone.get("label") or "", text=_msg)
+            else: send(cid, _msg)
         else: send(cid, "الطلب ده مش في الطابور (يمكن بدأ بالفعل أو اتلغى قبل كده).")
         return
     if k == "qlist":

@@ -86,7 +86,7 @@ check(len(STORED[f"queue/{CID}.json"]["items"]) == 1, "cancel persisted")
 SENT.clear()
 GATE.set()
 check(wait_for(lambda: RAN[-1:] == [(CID, "third")]), "queued request started after finish")
-check(any("بدأت التنفيذ" in t and "طلب تالت" in t for t in texts()), "the pump notice says the order started")
+check(any("جاري التنفيذ" in t and "طلب تالت" in t for t in texts()), "the order's own card moves to «جاري التنفيذ» when it starts, no second message")
 check(release_and_idle(), "chat idle after last queued job")
 check(f"queue/{CID}.json" not in STORED, "empty queue removed from store")
 
