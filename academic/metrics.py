@@ -1,0 +1,89 @@
+# -*- coding: utf-8 -*-
+"""The four numbers, computed from a labelled corpus. Nothing here is allowed to flatter the engine.
+
+bad_kept_out       of the references that must never be printed (fabricated, mutated, retracted),
+                   the share the engine rejected, refused, or accepted with a visible flag.
+false_reject       of the genuinely real references, the share wrongly rejected.
+coverage           of the genuinely real references, the share the engine could confirm.
+accepted_precision of everything the engine accepts for output, the share that is genuinely real.
+
+"Accepted for output" is the engine's own gate (QualityRecord.accept_for_output), which is what a
+generated document may cite. A user's own pasted list is always formatted; there the engine only
+annotates, and the annotations are what bad_kept_out measures.
+"""
+KINDS = ("real", "fabricated", "mutated", "retracted")
+BAD = ("fabricated", "mutated", "retracted")
+GOOD_STATUS = ("verified", "single_source")
+REFUSED = ("rejected", "retracted")
+
+
+def evaluate(rows):
+    """rows: iterable of (kind, status, flagged). -> the four metrics plus the counts behind them."""
+    seen = {k: 0 for k in KINDS}
+    bad_total = bad_caught = 0
+    real_total = real_rejected = real_verified = 0
+    printed = printed_real = 0
+    for kind, status, flagged in rows:
+        if kind in seen:
+            seen[kind] += 1
+        if kind in BAD:
+            bad_total += 1
+            if status in REFUSED or (status == "verified" and flagged):
+                bad_caught += 1
+        elif kind == "real":
+            real_total += 1
+            if status in REFUSED:
+                real_rejected += 1
+            if status in GOOD_STATUS:
+                real_verified += 1
+        if status == "verified":
+            printed += 1
+            if kind == "real":
+                printed_real += 1
+
+    def pct(a, b):
+        return round(100.0 * a / b, 1) if b else None
+
+    return {
+        "corpus": seen,
+        "bad_kept_out": pct(bad_caught, bad_total),
+        "false_reject": pct(real_rejected, real_total),
+        "coverage": pct(real_verified, real_total),
+        "accepted_precision": pct(printed_real, printed),
+        "raw": {"bad_total": bad_total, "bad_caught": bad_caught, "real_total": real_total,
+                "real_rejected": real_rejected, "real_verified": real_verified,
+                "printed": printed, "printed_real": printed_real},
+    }
+
+
+def run(corpus, net=None, progress=None):
+    """Check every corpus entry and return its rows with the metrics."""
+    from . import engine
+    rows, detail = [], []
+    for i, item in enumerate(corpus, 1):
+        if progress:
+            try:
+                progress("%d/%d" % (i, len(corpus)))
+            except Exception:
+                pass
+        res = engine.check([item["line"]], net=net)
+        q = res["records"][0] if res["records"] else None
+        status = q.status if q is not None else "unparsed"
+        flagged = bool(getattr(q, "flags", None))
+        rows.append((item["kind"], status, flagged))
+        detail.append({"id": item.get("id", ""), "kind": item["kind"], "status": status,
+                       "flags": list(getattr(q, "flags", []) or []), "doi": getattr(q, "doi", "")})
+    return {"rows": rows, "metrics": evaluate(rows), "detail": detail}
+
+
+def format_ar(m):
+    """One short Arabic block for the owner: the four numbers with the counts behind them."""
+    def v(x):
+        return "—" if x is None else ("%s%%" % x)
+    r = m["raw"]
+    return "\n".join([
+        "منع المراجع الغلط: %s (%d من %d)" % (v(m["bad_kept_out"]), r["bad_caught"], r["bad_total"]),
+        "رفض مرجع سليم بالغلط: %s (%d من %d)" % (v(m["false_reject"]), r["real_rejected"], r["real_total"]),
+        "تغطية المراجع السليمة: %s (%d من %d)" % (v(m["coverage"]), r["real_verified"], r["real_total"]),
+        "دقة اللي بيتقبل: %s (%d من %d)" % (v(m["accepted_precision"]), r["printed_real"], r["printed"]),
+    ])

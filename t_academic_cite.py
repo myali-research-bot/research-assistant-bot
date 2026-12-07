@@ -125,6 +125,21 @@ ok(len(refs_) == 1 and len(bad_) == 1, "empty lines are skipped and only real ju
 r_ = normalise([GOOD_LINE, {"title": "T", "doi": "10.1/x"}])[0]
 ok(len(r_) == 2, "strings and dicts can be mixed in one list", len(r_))
 
+# ---------------------------------------------------------------- a verified reference with a difference is shown, not swallowed
+class _Q:
+    def __init__(self, status, flags, reasons=None):
+        self.status, self.flags, self.reasons = status, list(flags), list(reasons or [])
+        self.reference = {"authors": ["Hassan, M."], "year": 2020, "title": "T"}
+        self.doi = "10.1234/x"
+res9 = {"records": [_Q("verified", ["year_differs_major"], ["R10: the year differs by more than one"])],
+        "unparsed": [], "counts": {"verified": 1, "single_source": 0, "unverified": 0, "rejected": 0,
+                                   "retracted": 0, "flagged": 1, "not_checked": 0, "unparsed": 0},
+        "skipped": [], "errors": [], "checked": 1}
+lines9 = acad.details_ar(res9)
+ok(lines9 and lines9[0].startswith("⚠️"), "a verified reference with a difference is not shown as a plain tick", lines9)
+ok("السنة" in lines9[0], "the difference is named in Arabic", lines9[0])
+ok("اختلاف" in acad.summary_ar(res9), "the summary counts the difference", acad.summary_ar(res9))
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 for f in FAIL:

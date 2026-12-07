@@ -20,6 +20,15 @@ STATUS_AR = {
     "retracted": "مسحوب",
 }
 GOOD = ("verified",)
+FLAG_AR = {
+    "year_differs_major": "السنة في المرجع مختلفة عن السنة المسجلة",
+    "year_differs_minor": "السنة مختلفة بسنة واحدة",
+    "doi_from_registry": "الـDOI جاي من السجل مش من المرجع",
+    "redirect_mismatch": "الـDOI بيودّي على بحث تاني",
+    "title_differs": "العنوان مش مطابق تماماً",
+    "authors_differ": "المؤلفين مش مطابقين",
+    "retraction_unknown": "مش قادر أتأكد من حالة السحب",
+}
 SOFT = ("single_source",)
 DEFAULT_LIMIT = 25
 DEFAULT_DEADLINE = 90.0
@@ -59,9 +68,11 @@ def check(items, net=None, progress=None, limit=DEFAULT_LIMIT, deadline=DEFAULT_
         except Exception as ex:                      # one bad reference never kills the list
             errors.append((i, "%s: %s" % (type(ex).__name__, str(ex)[:120])))
     counts = {"verified": 0, "single_source": 0, "unverified": 0, "rejected": 0, "retracted": 0,
-              "not_checked": len(skipped) + len(errors), "unparsed": len(unparsed)}
+              "flagged": 0, "not_checked": len(skipped) + len(errors), "unparsed": len(unparsed)}
     for q in records:
         counts[q.status] = counts.get(q.status, 0) + 1
+        if getattr(q, "flags", None):
+            counts["flagged"] += 1
     return {"records": records, "unparsed": unparsed, "counts": counts,
             "skipped": skipped, "errors": errors, "checked": len(records)}
 
@@ -74,6 +85,8 @@ def summary_ar(res):
         return "📚 مفيش مراجع اتفحصت."
     head = "📚 فحص المراجع: %d من %d متحقق" % (c["verified"], total)
     bits = []
+    if c.get("flagged"):
+        bits.append("فيه اختلاف %d" % c["flagged"])
     if c["single_source"]:
         bits.append("مصدر واحد %d" % c["single_source"])
     if c["unverified"]:
@@ -94,8 +107,14 @@ def details_ar(res, max_lines=12):
     out = []
     for q in res["records"]:
         ref = q.reference or {}
-        if q.status in GOOD:
+        if q.status in GOOD and not getattr(q, "flags", None):
             out.append("✅ %s — متحقق (%s)" % (_label(ref), q.doi or "من غير DOI"))
+            continue
+        if q.status in GOOD:
+            # verified, but not identical: the difference is the whole point, so it is shown, never swallowed
+            why = "; ".join(FLAG_AR.get(f, f) for f in q.flags)
+            extra = (" | " + "; ".join(q.reasons)[:120]) if q.reasons else ""
+            out.append("⚠️ %s — متحقق بس فيه اختلاف: %s%s" % (_label(ref), why, extra))
             continue
         why = "; ".join(q.reasons)[:160] if q.reasons else "من غير سبب مسجل"
         if q.status in SOFT:

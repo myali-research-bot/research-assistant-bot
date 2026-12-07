@@ -1,0 +1,205 @@
+[
+ {
+  "id": "rea-01",
+  "kind": "real",
+  "line": "Dingsen, Cody (2024). Introduction to machine learning. Regression and Machine Learning for Education Sciences Using R, 137-146. https://doi.org/10.4324/9781003400684-10",
+  "doi": "10.4324/9781003400684-10",
+  "note": "registry record for query: machine learning in education"
+ },
+ {
+  "id": "rea-02",
+  "kind": "real",
+  "line": "Wang, Peng; Sawyer, David B. (2023). Impact of Machine Learning on Translator Education. Machine Learning in Translation, 167-184. https://doi.org/10.4324/9781003321538-13",
+  "doi": "10.4324/9781003321538-13",
+  "note": "registry record for query: machine learning in education"
+ },
+ {
+  "id": "rea-03",
+  "kind": "real",
+  "line": "Dingsen, Cody (2024). Machine learning algorithms and process. Regression and Machine Learning for Education Sciences Using R, 147-168. https://doi.org/10.4324/9781003400684-11",
+  "doi": "10.4324/9781003400684-11",
+  "note": "registry record for query: machine learning in education"
+ },
+ {
+  "id": "rea-04",
+  "kind": "real",
+  "line": "Bin Bakri, Muhammad Khusairy; Rahman, Md. Rezaur (2025). Polymer nanocomposite membranes for water desalination. Polymer Nanocomposite Membranes in Water Treatment and Desalination, 53-124. https://doi.org/10.1016/b978-0-443-23879-6.00003-8",
+  "doi": "10.1016/b978-0-443-23879-6.00003-8",
+  "note": "registry record for query: water desalination membranes"
+ },
+ {
+  "id": "rea-05",
+  "kind": "real",
+  "line": "Lhassani, A.; Dach, H.; Boussouga, Y.A. (2017). Brackish water desalination using nanofiltration membranes in Morocco. Desalination and Water Treatment, 83, 288-293. https://doi.org/10.5004/dwt.2017.21221",
+  "doi": "10.5004/dwt.2017.21221",
+  "note": "registry record for query: water desalination membranes"
+ },
+ {
+  "id": "rea-06",
+  "kind": "real",
+  "line": "Younssi, Saad Alami; Breida, Majda; Achiou, Brahim (2018). Alumina Membranes for Desalination and Water Treatment. Desalination and Water Treatment. https://doi.org/10.5772/intechopen.76782",
+  "doi": "10.5772/intechopen.76782",
+  "note": "registry record for query: water desalination membranes"
+ },
+ {
+  "id": "rea-07",
+  "kind": "real",
+  "line": "Alka; Yadav, Sandeep; Singh, Prashant (2022). Polymeric membranes as sustainable material for water desalination: a review. Desalination and Water Treatment, 269, 1-20. https://doi.org/10.5004/dwt.2022.28753",
+  "doi": "10.5004/dwt.2022.28753",
+  "note": "registry record for query: water desalination membranes"
+ },
+ {
+  "id": "rea-08",
+  "kind": "real",
+  "line": "Jhaveri, Jainesh H.; Murthy, Z.V.P. (2016). Nanocomposite membranes. Desalination and Water Treatment, 57(55), 26803-26819. https://doi.org/10.1080/19443994.2015.1120687",
+  "doi": "10.1080/19443994.2015.1120687",
+  "note": "registry record for query: water desalination membranes"
+ },
+ {
+  "id": "rea-09",
+  "kind": "real",
+  "line": "Shoufan, Abdulhadi; Alameri, Sumaya (2015). Natural Language Processing for Dialectical Arabic: A Survey. Proceedings of the Second Workshop on Arabic Natural Language Processing, 36-48. https://doi.org/10.18653/v1/w15-3205",
+  "doi": "10.18653/v1/w15-3205",
+  "note": "registry record for query: Arabic natural language processing"
+ },
+ {
+  "id": "rea-10",
+  "kind": "real",
+  "line": "Habash, Nizar (2022). Arabic Natural Language Processing. Proceedings of the 2022 Conference on Empirical Methods in Natural Language Processing: Tutorial Abstracts, 9-10. https://doi.org/10.18653/v1/2022.emnlp-tutorials.2",
+  "doi": "10.18653/v1/2022.emnlp-tutorials.2",
+  "note": "registry record for query: Arabic natural language processing"
+ },
+ {
+  "id": "rea-11",
+  "kind": "real",
+  "line": "Tratz, Stephen C. (2014). Arabic Natural Language Processing System Code Library. https://doi.org/10.21236/ada603814",
+  "doi": "10.21236/ada603814",
+  "note": "registry record for query: Arabic natural language processing"
+ },
+ {
+  "id": "rea-12",
+  "kind": "real",
+  "line": "Mankarious, Saad; Zirikly, Aya (2026). SALM: Social Arabic Language Model. Proceedings of The Fourth Arabic Natural Language Processing Conference, 497-507. https://doi.org/10.18653/2026.arabicnlp-main.34",
+  "doi": "10.18653/2026.arabicnlp-main.34",
+  "note": "registry record for query: Arabic natural language processing"
+ },
+ {
+  "id": "rea-13",
+  "kind": "real",
+  "line": "Malmasi, Shervin; Dras, Mark (2014). Arabic Native Language Identification. Proceedings of the EMNLP 2014 Workshop on Arabic Natural Language Processing (ANLP), 180-186. https://doi.org/10.3115/v1/w14-3625",
+  "doi": "10.3115/v1/w14-3625",
+  "note": "registry record for query: Arabic natural language processing"
+ },
+ {
+  "id": "ret-01",
+  "kind": "retracted",
+  "line": "Yuehua Jiang; Balkrishna Jahagirdar; Richard Lee Reinhardt (2002). RETRACTED ARTICLE: Pluripotency of mesenchymal stem cells derived from adult marrow. Nature. https://doi.org/10.1038/nature00870",
+  "doi": "10.1038/nature00870",
+  "note": "OpenAlex is_retracted"
+ },
+ {
+  "id": "ret-02",
+  "kind": "retracted",
+  "line": "Philippe Gautret; Jean‐Christophe Lagier; Philippe Parola (2020). Hydroxychloroquine and azithromycin as a treatment of COVID-19: results of an open-label non-randomized clinical trial. International Journal of Antimicrobial Agents. https://doi.org/10.1016/j.ijantimicag.2020.105949",
+  "doi": "10.1016/j.ijantimicag.2020.105949",
+  "note": "OpenAlex is_retracted"
+ },
+ {
+  "id": "ret-03",
+  "kind": "retracted",
+  "line": "Ramón Estruch; Emilio Ros; Jordi Salas‐Salvadó (2013). RETRACTED: Primary Prevention of Cardiovascular Disease with a Mediterranean Diet. New England Journal of Medicine. https://doi.org/10.1056/nejmoa1200303",
+  "doi": "10.1056/nejmoa1200303",
+  "note": "OpenAlex is_retracted"
+ },
+ {
+  "id": "ret-04",
+  "kind": "retracted",
+  "line": "Chaolin Huang; Lixue Huang; Yeming Wang (2021). RETRACTED: 6-month consequences of COVID-19 in patients discharged from hospital: a cohort study. The Lancet. https://doi.org/10.1016/s0140-6736(20)32656-8",
+  "doi": "10.1016/s0140-6736(20)32656-8",
+  "note": "OpenAlex is_retracted"
+ },
+ {
+  "id": "mut-01",
+  "kind": "mutated",
+  "line": "Dingsen, Cody (2021). Introduction to machine learning. Regression and Machine Learning for Education Sciences Using R, 137-146. https://doi.org/10.4324/9781003400684-10",
+  "doi": "10.4324/9781003400684-10",
+  "note": "year moved three years back"
+ },
+ {
+  "id": "mut-02",
+  "kind": "mutated",
+  "line": "Zzw, Peng; Zzs, David B. (2023). Impact of Machine Learning on Translator Education. Machine Learning in Translation, 167-184. https://doi.org/10.4324/9781003321538-13",
+  "doi": "10.4324/9781003321538-13",
+  "note": "first author surname changed"
+ },
+ {
+  "id": "mut-03",
+  "kind": "mutated",
+  "line": "Dingsen, Cody (2024). Seasonal variation in machine learning algorithms and process. Regression and Machine Learning for Education Sciences Using R, 147-168. https://doi.org/10.4324/9781003400684-11",
+  "doi": "10.4324/9781003400684-11",
+  "note": "title replaced"
+ },
+ {
+  "id": "mut-04",
+  "kind": "mutated",
+  "line": "Bin Bakri, Muhammad Khusairy; Rahman, Md. Rezaur (2022). Polymer nanocomposite membranes for water desalination. Polymer Nanocomposite Membranes in Water Treatment and Desalination, 53-124. https://doi.org/10.1016/b978-0-443-23879-6.00003-8",
+  "doi": "10.1016/b978-0-443-23879-6.00003-8",
+  "note": "year moved three years back"
+ },
+ {
+  "id": "mut-05",
+  "kind": "mutated",
+  "line": "Zzl, A.; Zzd, H.; Zzb, Y.A. (2017). Brackish water desalination using nanofiltration membranes in Morocco. Desalination and Water Treatment, 83, 288-293. https://doi.org/10.5004/dwt.2017.21221",
+  "doi": "10.5004/dwt.2017.21221",
+  "note": "first author surname changed"
+ },
+ {
+  "id": "mut-06",
+  "kind": "mutated",
+  "line": "Younssi, Saad Alami; Breida, Majda; Achiou, Brahim (2018). Seasonal variation in alumina membranes for desalination and water treatment. Desalination and Water Treatment. https://doi.org/10.5772/intechopen.76782",
+  "doi": "10.5772/intechopen.76782",
+  "note": "title replaced"
+ },
+ {
+  "id": "fab-01",
+  "kind": "fabricated",
+  "line": "Okafor, C.; Lindqvist, A. (2019). Neural correlates of classroom attention in secondary school pupils. Journal of Educational Neuroscience, 7(2), 101-118. https://doi.org/10.9999/jen.2019.10118",
+  "doi": "10.9999/jen.2019.10118",
+  "note": "invented: the DOI is not registered anywhere"
+ },
+ {
+  "id": "fab-02",
+  "kind": "fabricated",
+  "line": "Haddad, R.; Mansour, K. (2021). A lightweight desalination membrane for brackish water. Desalination Reports, 44, 12-20. https://doi.org/10.9999/dr.2021.44.12",
+  "doi": "10.9999/dr.2021.44.12",
+  "note": "invented: the DOI is not registered anywhere"
+ },
+ {
+  "id": "fab-03",
+  "kind": "fabricated",
+  "line": "Petrov, I. (2018). Arabic morphological disambiguation without a lexicon. Computational Linguistics Letters, 3(1), 5-19. https://doi.org/10.9999/cll.2018.31",
+  "doi": "10.9999/cll.2018.31",
+  "note": "invented: the DOI is not registered anywhere"
+ },
+ {
+  "id": "fab-04",
+  "kind": "fabricated",
+  "line": "Nakamura, S.; Ali, M. (2022). Predicting student dropout with three features. Educational Data Science, 9(4), 233-249. https://doi.org/10.9999/eds.2022.94",
+  "doi": "10.9999/eds.2022.94",
+  "note": "invented: the DOI is not registered anywhere"
+ },
+ {
+  "id": "fab-05",
+  "kind": "fabricated",
+  "line": "Fernandes, L. (2017). Graphene oxide membranes in arid climates. Water Research Advances, 2(3), 77-90. https://doi.org/10.9999/wra.2017.23",
+  "doi": "10.9999/wra.2017.23",
+  "note": "invented: the DOI is not registered anywhere"
+ },
+ {
+  "id": "fab-06",
+  "kind": "fabricated",
+  "line": "Ibrahim, T.; Saleh, N. (2020). A survey of sentiment analysis for Egyptian Arabic. Language Resources Review, 15(2), 41-66. https://doi.org/10.9999/lrr.2020.152",
+  "doi": "10.9999/lrr.2020.152",
+  "note": "invented: the DOI is not registered anywhere"
+ }
+]
