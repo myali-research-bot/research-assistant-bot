@@ -5,9 +5,11 @@ Live checking is slow on purpose (per-host rate limits), so the runner appends o
 entry to a file and a separate call prints the metrics. Nothing is inferred: every row is a real
 result from the real sources, and a slice that did not finish leaves its entries out and says so.
 
+  python3 -m academic.run_metrics reset    # clear recorded rows, so a printed result is one clean run
   python3 -m academic.run_metrics 0 15     # check entries 0..14
-  python3 -m academic.run_metrics report   # print the four numbers over everything recorded
+  python3 -m academic.run_metrics report   # print the four numbers over everything recorded, with the time
 """
+import datetime
 import json
 import os
 import sys
@@ -51,6 +53,12 @@ def check_slice(a, b):
         out.close()
 
 
+def reset():
+    if os.path.exists(ROWS):
+        os.remove(ROWS)
+    print("recorded rows cleared:", ROWS)
+
+
 def report():
     rows = []
     if os.path.exists(ROWS):
@@ -60,7 +68,16 @@ def report():
                 if line:
                     rows.append(json.loads(line))
     m = metrics.evaluate([(r["kind"], r["status"], bool(r["flags"])) for r in rows])
-    print("entries recorded:", len(rows), "of", len(load_corpus()))
+    corpus = load_corpus()
+    by_kind = {}
+    for r in rows:
+        by_kind.setdefault(r["kind"], {}).setdefault(r["status"], 0)
+        by_kind[r["kind"]][r["status"]] += 1
+    print("corpus:", CORPUS)
+    print("corpus size:", len(corpus), "| entries recorded:", len(rows))
+    print("printed at:", datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
+    print("per kind:", json.dumps(by_kind, ensure_ascii=False, sort_keys=True))
+    print()
     print(metrics.format_ar(m))
     print()
     for r in rows:
@@ -73,7 +90,9 @@ def report():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "report":
+    if len(sys.argv) > 1 and sys.argv[1] == "reset":
+        reset()
+    elif len(sys.argv) > 1 and sys.argv[1] == "report":
         report()
     else:
         check_slice(int(sys.argv[1]), int(sys.argv[2]))

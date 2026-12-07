@@ -140,6 +140,25 @@ ok(lines9 and lines9[0].startswith("⚠️"), "a verified reference with a diffe
 ok("السنة" in lines9[0], "the difference is named in Arabic", lines9[0])
 ok("اختلاف" in acad.summary_ar(res9), "the summary counts the difference", acad.summary_ar(res9))
 
+# ---------------------------------------------------------------- the file itself is checked before it is handed over
+import ooxml_check
+res10 = modD.run_cite([GOOD_LINE], "apa", tempfile.mkdtemp(), net=net_good())
+ok(res10["files"] and ooxml_check.check_docx(res10["files"][0]["path"]) == [],
+   "the reference file is structurally clean (checked, not assumed)", ooxml_check.check_docx(res10["files"][0]["path"]) if res10["files"] else res10)
+
+_real_check = ooxml_check.check_docx
+ooxml_check.check_docx = lambda path: ["word/document.xml: broken on purpose"]
+res11 = modD.run_cite([GOOD_LINE], "apa", tempfile.mkdtemp(), net=net_good())
+ok(res11["files"] == [], "a file that stays broken is not sent", res11.get("files"))
+ok("مش هبعتلك ملف بايظ" in res11["text"], "and the user is told plainly", res11["text"][:80])
+
+def _boom(path):
+    raise RuntimeError("checker down")
+ooxml_check.check_docx = _boom
+res12 = modD.run_cite([GOOD_LINE], "apa", tempfile.mkdtemp(), net=net_good())
+ok(bool(res12["files"]), "a checker that cannot run never holds the file back", res12.get("files"))
+ooxml_check.check_docx = _real_check
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 for f in FAIL:

@@ -1412,6 +1412,23 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
         notes = "\u0627\u0644\u0645\u0631\u0627\u062c\u0639 \u0645\u0646\u0633\u0642\u0629\u060c \u0644\u0643\u0646 \u0627\u0644\u0641\u062d\u0635 \u0639\u0644\u0649 \u0627\u0644\u0645\u0635\u0627\u062f\u0631 \u0645\u0634 \u0645\u062a\u0627\u062d \u062f\u0644\u0648\u0642\u062a\u064a\u060c \u0641\u062a\u0623\u0643\u062f \u0645\u0646 \u0628\u064a\u0627\u0646\u0627\u062a\u0647\u0627 \u0628\u0646\u0641\u0633\u0643."
     path = os.path.join(workdir, "references_%s.docx" % style)
     d.save(path)
+    # the file itself is checked before it is handed over: a file Word would refuse is worse than a slow reply
+    try:
+        import ooxml_check
+        bad = ooxml_check.check_docx(path)
+        if bad:
+            try:
+                import ooxml_fix
+                ooxml_fix.fix_docx(path)
+            except Exception:
+                pass
+            left = ooxml_check.check_docx(path)
+            if left:
+                return {"files": [], "verify": (res or {}).get("counts"),
+                        "text": "مقدرتش أطلع ملف الـWord سليم النهاردة، فمش هبعتلك ملف بايظ. جرّب تاني بعد شوية.",
+                        "notes": "فحص الملف نفسه لقى مشكلة: " + "; ".join(sorted(set(left)))[:200]}
+    except Exception:
+        pass                                    # a checker that cannot run never holds the file back
     return {"files": [{"path": path, "caption": "Word"}],
             "text": text[:3500],
             "notes": notes,
