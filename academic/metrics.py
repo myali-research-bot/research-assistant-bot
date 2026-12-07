@@ -23,13 +23,18 @@ def evaluate(rows):
     bad_total = bad_caught = 0
     real_total = real_rejected = real_verified = 0
     printed = printed_real = 0
+    bad_blocked = bad_flagged = 0
     for kind, status, flagged in rows:
         if kind in seen:
             seen[kind] += 1
         if kind in BAD:
             bad_total += 1
-            if status in REFUSED or (status == "verified" and flagged):
+            if status in REFUSED or (status in GOOD_STATUS and flagged):
                 bad_caught += 1
+            if status not in GOOD_STATUS:
+                bad_blocked += 1          # never reaches the list
+            elif flagged:
+                bad_flagged += 1          # reaches the list, and the reader is told why it is suspect
         elif kind == "real":
             real_total += 1
             if status in REFUSED:
@@ -52,7 +57,8 @@ def evaluate(rows):
         "accepted_precision": pct(printed_real, printed),
         "raw": {"bad_total": bad_total, "bad_caught": bad_caught, "real_total": real_total,
                 "real_rejected": real_rejected, "real_verified": real_verified,
-                "printed": printed, "printed_real": printed_real},
+                "printed": printed, "printed_real": printed_real,
+                "bad_blocked": bad_blocked, "bad_flagged": bad_flagged},
     }
 
 
@@ -82,7 +88,8 @@ def format_ar(m):
         return "—" if x is None else ("%s%%" % x)
     r = m["raw"]
     return "\n".join([
-        "منع المراجع الغلط: %s (%d من %d)" % (v(m["bad_kept_out"]), r["bad_caught"], r["bad_total"]),
+        "المراجع الغلط المحجوبة (مش في القائمة): %d من %d" % (r.get("bad_blocked", 0), r["bad_total"]),
+        "المراجع الغلط اللي دخلت القائمة بفلاج ظاهر: %d من %d" % (r.get("bad_flagged", 0), r["bad_total"]),
         "رفض مرجع سليم بالغلط: %s (%d من %d)" % (v(m["false_reject"]), r["real_rejected"], r["real_total"]),
         "تغطية المراجع السليمة: %s (%d من %d)" % (v(m["coverage"]), r["real_verified"], r["real_total"]),
         "دقة اللي بيتقبل: %s (%d من %d)" % (v(m["accepted_precision"]), r["printed_real"], r["printed"]),

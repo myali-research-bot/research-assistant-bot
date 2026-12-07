@@ -40,7 +40,7 @@ m = metrics.evaluate([])
 ok(all(m[k] is None for k in ("bad_kept_out", "false_reject", "coverage", "accepted_precision")),
    "an empty corpus gives no numbers instead of zeros", m)
 txt = metrics.format_ar(metrics.evaluate(perfect))
-ok("100.0%" in txt and "منع المراجع الغلط" in txt, "the Arabic summary carries the numbers", txt)
+ok("100.0%" in txt and "المحجوبة" in txt, "the Arabic summary carries the numbers", txt)
 
 m = metrics.evaluate([("real", "unparsed", False)])
 ok(m["false_reject"] == 0.0 and m["coverage"] == 0.0, "an unreadable line is not counted as rejected", m)

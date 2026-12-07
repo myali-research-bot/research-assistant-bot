@@ -33,7 +33,8 @@ jobs:
                    t_flags_arabic \
                    t_integrity_note \
                    t_p2_consistency \
-                   t_ci_suites; do
+                   t_ci_suites \
+                   t_metrics_wording; do
             if [ ! -f "$t.py" ]; then echo "::error::suite $t.py is named in offline.yml but is not in the tree"; exit 1; fi
             echo "::group::$t"
             python -u "$t.py"
