@@ -1354,18 +1354,65 @@ def run_grammar(text, lang="auto", workdir=".", progress=lambda msg: None):
     return {"files": files, "text": msg[:3500], "corrected": r["corrected"], "notes": " ".join(r["notes"])}
 
 
-def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None):
+def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None):
+    """Format a reference list and check every reference against the open registries.
+
+    `refs` may be dicts (the internal shape) or plain strings, one reference per line, which is
+    what the bot actually receives from a user. Every reference is checked before it is handed
+    back, and anything that could not be verified is said out loud instead of being formatted as
+    if it were confirmed.
+    """
     os.makedirs(workdir, exist_ok=True)
     progress("📚 أنسق المراجع...")
     names = {"apa": "APA 7", "mla": "MLA 9", "harvard": "Harvard", "ieee": "IEEE", "chicago": "Chicago"}
+    style = _style(style)
+    try:
+        import academic.engine as acad
+    except Exception:
+        acad = None
+    if acad is not None:
+        parsed, unparsed = acad.normalise(refs)
+    else:
+        parsed = [r for r in (refs or []) if isinstance(r, dict)]
+        unparsed = [(i, str(r)) for i, r in enumerate(refs or [], 1) if not isinstance(r, dict)]
+    if not parsed:
+        return {"files": [], "verify": {"unparsed": len(unparsed)},
+                "text": "\u0645\u0642\u062f\u0631\u062a\u0634 \u0623\u0642\u0631\u0627 \u0648\u0644\u0627 \u0645\u0631\u062c\u0639 \u0641\u064a \u0627\u0644\u0644\u064a \u0628\u0639\u062a\u0651\u0647. \u0627\u0643\u062a\u0628 \u0643\u0644 \u0645\u0631\u062c\u0639 \u0641\u064a \u0633\u0637\u0631 \u0644\u0648\u062d\u062f\u0647\u060c \u0648\u0641\u064a\u0647 \u0627\u0644\u0639\u0646\u0648\u0627\u0646 \u0648\u0627\u0644\u0633\u0646\u0629 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644.",
+                "notes": ""}
     d = _new_doc()
-    rtl = any(_prep(r).ar for r in refs) if refs else True
-    _add_par(d, [("المراجع - " + names[_style(style)], False)], True, size=18, bold=True, center=True)
-    for segs, ar in format_refs_rich(refs, style):
+    rtl = any(_prep(r).ar for r in parsed)
+    _add_par(d, [("المراجع - " + names[style], False)], True, size=18, bold=True, center=True)
+    for segs, ar in format_refs_rich(parsed, style):
         _add_par(d, segs, ar)
+    res = None
+    if acad is not None:
+        progress("🔎 \u0628\u0641\u062d\u0635 \u0627\u0644\u0645\u0631\u0627\u062c\u0639 \u0641\u064a \u0627\u0644\u0645\u0635\u0627\u062f\u0631 \u0627\u0644\u0645\u0641\u062a\u0648\u062d\u0629...")
+        try:
+            res = acad.check(parsed, net=net, progress=progress)
+            if unparsed:
+                res["unparsed"] = list(res.get("unparsed") or []) + list(unparsed)
+                res["counts"]["unparsed"] = len(res["unparsed"])
+        except Exception:
+            res = None
+    lst = format_refs(parsed, style)
+    text = ("📚 \u0627\u0644\u0645\u0631\u0627\u062c\u0639 \u0628\u0646\u0645\u0637 %s:\n\n" % names[style] + "\n\n".join(lst))
+    if res is not None:
+        lines = acad.details_ar(res)
+        text += "\n\n" + acad.summary_ar(res)
+        if lines:
+            text += "\n" + "\n".join(lines)
+        problems = [l for l in lines if not l.startswith("✅")]
+        if problems:
+            _add_par(d, [("\u0641\u062d\u0635 \u0627\u0644\u0645\u0631\u0627\u062c\u0639", False)], True, size=14, bold=True, space_after=4)
+            for l in problems[:20]:
+                _add_par(d, [(l, False)], True, size=10, space_after=2)
+        notes = ("\u0627\u0644\u0645\u0631\u0627\u062c\u0639 \u0627\u062a\u0641\u062d\u0635\u062a \u0639\u0644\u0649 \u0627\u0644\u0645\u0635\u0627\u062f\u0631 \u0627\u0644\u0645\u0641\u062a\u0648\u062d\u0629: doi.org \u0648 Crossref \u0648 OpenAlex. "
+                 "\u0627\u0644\u0645\u062a\u062d\u0642\u0642 \u0645\u0639\u0646\u0627\u0647 \u0623\u0646 \u0627\u0644\u0645\u0635\u062f\u0631 \u0644\u0642\u0649 \u0646\u0641\u0633 \u0627\u0644\u0628\u062d\u062b \u0628\u0628\u064a\u0627\u0646\u0627\u062a\u0647\u061b \u0645\u0634 \u0645\u0639\u0646\u0627\u0647 \u0623\u0646 \u0627\u0644\u0628\u062d\u062b \u0646\u0641\u0633\u0647 \u0635\u062d\u064a\u062d \u0623\u0648 \u0645\u0646\u0627\u0633\u0628 \u0644\u0645\u0648\u0636\u0648\u0639\u0643.")
+    else:
+        notes = "\u0627\u0644\u0645\u0631\u0627\u062c\u0639 \u0645\u0646\u0633\u0642\u0629\u060c \u0644\u0643\u0646 \u0627\u0644\u0641\u062d\u0635 \u0639\u0644\u0649 \u0627\u0644\u0645\u0635\u0627\u062f\u0631 \u0645\u0634 \u0645\u062a\u0627\u062d \u062f\u0644\u0648\u0642\u062a\u064a\u060c \u0641\u062a\u0623\u0643\u062f \u0645\u0646 \u0628\u064a\u0627\u0646\u0627\u062a\u0647\u0627 \u0628\u0646\u0641\u0633\u0643."
     path = os.path.join(workdir, "references_%s.docx" % style)
     d.save(path)
-    lst = format_refs(refs, style)
     return {"files": [{"path": path, "caption": "Word"}],
-            "text": ("📚 المراجع بنمط %s:\n\n" % names[style] + "\n\n".join(lst))[:3500],
-            "notes": "المراجع من واجهات مفتوحة؛ تأكد من بيانات المرجع الناقصة (سنة/مجلة) قبل التسليم."}
+            "text": text[:3500],
+            "notes": notes,
+            "verify": (res or {}).get("counts")}

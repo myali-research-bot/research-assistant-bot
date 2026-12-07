@@ -1,0 +1,203 @@
+# -*- coding: utf-8 -*-
+"""Turn the lines a user pastes into reference dicts.
+
+The rest of the engine speaks one shape: {title, authors[], year, venue, volume,
+issue, pages, doi, url, ar}. This module is the only place that guesses, so every
+guess is visible and testable. It never invents a value: anything it cannot read
+stays empty, and a line with neither a title nor a DOI is handed back as unparsed
+so the user hears about it instead of losing it.
+"""
+import re
+
+AR_RE = re.compile(r"[\u0600-\u06FF]")
+NUM_PREFIX = re.compile(r"^\s*(?:\[\s*\d+\s*\]|\(\s*\d+\s*\)|\d+\s*[.)]\s+|[\u0660-\u0669]+\s*[.)]\s+)\s*")
+DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s\"'<>]+", re.I)
+DOI_URL_RE = re.compile(r"(?:https?://)?(?:dx\.)?doi\.org/\S+", re.I)
+YEAR_PAREN = re.compile(r"[\(\[]\s*((?:1[5-9]|20)\d{2})[a-z]?\s*[\)\]]")
+YEAR_ANY = re.compile(r"\b((?:1[5-9]|20)\d{2})\b")
+QUOTED = re.compile(r"[\"\u201c\u201d\u00ab\u00bb]([^\"\u201c\u201d\u00ab\u00bb]{6,300})[\"\u201c\u201d\u00ab\u00bb]")
+VOL_ISSUE = re.compile(r"(?:^|[,;:،]\s*)(?:vol\.?\s*)?(\d{1,4})\s*(?:\(\s*([\w\-]{1,8})\s*\))?")
+PAGES = re.compile(r"(?:pp?\.?\s*|[:،]\s*|[,;]\s*|\s)(\d{1,6})\s*[-\u2013\u2014]\s*(\d{1,6})")
+
+
+def is_ar(s):
+    return bool(AR_RE.search(s or ""))
+
+
+def clean(s):
+    s = re.sub(r"<[^>]+>", "", str(s or ""))
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _strip_edges(s):
+    return clean(s).strip(" .,;:،؛")
+
+
+def clean_doi(d):
+    d = str(d or "").strip()
+    d = DOI_URL_RE.sub(lambda m: m.group(0), d)
+    d = re.sub(r"^(?:https?://)?(?:dx\.)?doi\.org/", "", d, flags=re.I)
+    d = re.sub(r"^doi:\s*", "", d, flags=re.I)
+    d = d.strip().strip(".,;:)]}>\"'\u201d\u00bb")
+    return d
+
+
+def parse_authors(chunk):
+    """-> list of 'Surname, First' / 'Surname' strings. Order kept, nothing invented."""
+    chunk = clean(chunk).strip(" .;\u060c")
+    if not chunk:
+        return []
+    if is_ar(chunk):
+        out = []
+        for p in [x for x in re.split(r"[\u061b;]", chunk) if x.strip(" .\u060c")]:
+            p = clean(p.strip(" .\u060c"))
+            out.append(p.replace("\u060c", ", ") if "\u060c" in p else p)
+        return out
+    chunk = re.sub(r"\bet\s+al\b\.?", "", chunk, flags=re.I).strip(" .,")
+    first_tok = re.split(r"[,;]", chunk)[0].strip()
+    if re.match(r"^(?:[A-Z]\.\s*)+[A-Z]", first_tok):          # initials first (IEEE)
+        out = []
+        for piece in [x for x in re.split(r"[,;]|\band\b|&", chunk) if x.strip(" .")]:
+            piece = piece.strip(" .")
+            m = re.match(r"^((?:[A-Z]\.\s*)+)\s*(.+)$", piece)
+            if m:
+                out.append("%s, %s" % (m.group(2).strip(), clean(m.group(1))))
+            elif piece:
+                out.append(piece)
+        return [a for a in out if a]
+    pairs = re.findall(r"([A-Z][\w'\u2019\-]+(?:\s+[A-Z][\w'\u2019\-]+)*)\s*,\s*((?:[A-Z]\.(?:\s*[A-Z]\.)*)|[A-Z][a-z]+|[A-Z])", chunk)
+    if pairs:
+        return ["%s, %s" % (clean(a), clean(b).rstrip(".")) for a, b in pairs]
+    out = []
+    for piece in [x for x in re.split(r"[,;]|\band\b|&", chunk) if x.strip(" .")]:
+        out.append(clean(piece.strip(" .")))
+    return [a for a in out if a]
+
+
+def _tail_fields(tail, ref):
+    """volume(issue), pages, year, venue out of whatever follows the title."""
+    tail = clean(tail)
+    tail = re.sub(r"^https?:\s*$", "", tail)
+    m = PAGES.search(tail)
+    if m:
+        ref["pages"] = "%s-%s" % (m.group(1), m.group(2))
+        tail = tail[:m.start()] + " " + tail[m.end():]
+    m = VOL_ISSUE.search(tail)
+    if m:
+        ref["volume"] = m.group(1)
+        if m.group(2):
+            ref["issue"] = m.group(2)
+        tail = (tail[:m.start()] + " " + tail[m.end():])
+    if not ref.get("year"):
+        y = YEAR_ANY.search(tail)
+        if y:
+            ref["year"] = int(y.group(1))
+    tail = re.sub(r"\b(?:vol|no|pp?)\.?\s*\d+\s*(?:\([\w\-]{1,8}\))?", " ", tail, flags=re.I)
+    tail = re.sub(r"\b(?:vol|no|pp?)\.?", " ", tail, flags=re.I)
+    tail = re.sub(r"\b\d{1,4}\s*\([\w\-]{1,8}\)", " ", tail)
+    if ref.get("year"):
+        tail = re.sub(r"\b%d\b" % int(ref["year"]), " ", tail)
+    tail = re.sub(r"(?:\s*[,;:\u060c]\s*)+", ", ", tail)
+    venue = _strip_edges(tail)
+    venue = re.sub(r"[\s,;:\u060c]+$", "", venue)
+    venue = clean(venue)
+    if venue and len(venue) > 1 and not re.fullmatch(r"[\d\s,;:\-]+", venue):
+        ref["venue"] = venue
+    return ref
+
+
+def parse_line(line):
+    """One reference line -> dict, or None when there is neither a title nor a DOI to go on."""
+    raw = clean(line)
+    if not raw:
+        return None
+    s = raw if DOI_RE.match(raw) else NUM_PREFIX.sub("", raw).strip()
+    ref = {"authors": [], "title": "", "venue": "", "year": 0, "volume": "", "issue": "",
+           "pages": "", "doi": "", "url": "", "ar": is_ar(s), "raw": raw}
+
+    m = DOI_URL_RE.search(s)
+    if m:
+        ref["url"] = m.group(0).strip(" .,;")
+        ref["doi"] = clean_doi(m.group(0))
+        s = (s[:m.start()] + " " + s[m.end():])
+    else:
+        m = DOI_RE.search(s)
+        if m:
+            ref["doi"] = clean_doi(m.group(0))
+            s = (s[:m.start()] + " " + s[m.end():])
+    s = clean(s)
+
+    q = QUOTED.search(s)
+    if q:
+        # IEEE / MLA / Chicago: authors, "Title," rest
+        ref["title"] = _strip_edges(q.group(1))
+        before, after = s[:q.start()], s[q.end():]
+        ref["authors"] = parse_authors(before)
+        _tail_fields(after, ref)
+    else:
+        y = YEAR_PAREN.search(s)
+        if y:
+            before, after = s[:y.start()], s[y.end():]
+            ref["year"] = int(y.group(1))
+            ref["authors"] = parse_authors(before)
+            after = re.sub(r"^[\s.,;:،]*", "", after)
+            parts = re.split(r"(?<=[.!?\u061F])\s+", after, maxsplit=1)
+            ref["title"] = _strip_edges(parts[0]) if parts else ""
+            if len(parts) > 1:
+                _tail_fields(parts[1], ref)
+        else:
+            # no year and no quotes: authors up to the first sentence end, then title
+            parts = re.split(r"(?<=[.!?\u061F])\s+", s, maxsplit=1)
+            head = parts[0]
+            if "," in head and len(head) < 80:
+                ref["authors"] = parse_authors(head)
+                ref["title"] = _strip_edges(parts[1]) if len(parts) > 1 else ""
+            else:
+                ref["title"] = _strip_edges(head)
+            if len(parts) > 1 and ref["title"]:
+                _tail_fields(parts[1], ref)
+    if not ref["title"] and not ref["doi"]:
+        return None
+    if not ref["authors"] and not ref["year"] and not ref["doi"]:
+        return None
+    if not ref["authors"] and ref.get("title") and ref["title"] != raw:
+        pass
+    return ref
+
+
+def parse_lines(lines):
+    """-> (refs, unparsed). unparsed is [(1-based index, raw line)]; nothing is dropped silently."""
+    refs, bad = [], []
+    for i, line in enumerate(lines or [], 1):
+        if not str(line or "").strip():
+            continue
+        r = parse_line(line)
+        if r is None:
+            bad.append((i, clean(line)))
+        else:
+            refs.append(r)
+    return refs, bad
+
+
+def normalise(items):
+    """Accept strings or dicts (both shapes the bot already produces) -> (refs, unparsed)."""
+    refs, bad = [], []
+    for i, it in enumerate(items or [], 1):
+        if isinstance(it, dict):
+            r = dict(it)
+            r.setdefault("authors", [])
+            r.setdefault("title", "")
+            r.setdefault("year", 0)
+            r.setdefault("doi", clean_doi(r.get("doi") or ""))
+            r.setdefault("ar", is_ar(r.get("title") or ""))
+            if not r.get("title") and not r.get("doi"):
+                bad.append((i, str(it)))
+            else:
+                refs.append(r)
+        else:
+            r = parse_line(it)
+            if r is None:
+                bad.append((i, clean(it)))
+            else:
+                refs.append(r)
+    return refs, bad

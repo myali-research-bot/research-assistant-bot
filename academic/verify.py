@@ -1,0 +1,223 @@
+"""The verification pipeline and its decision table (brief, section 4.2, rules R1 to R14).
+
+A reference is `verified` only when the DOI is registered, the registering agency returns a matching record, and at
+least one independent source agrees. Everything else is named for what it is. No model ever supplies a DOI, a year or
+a page number here: values come from the reference text or from a database record.
+"""
+import difflib, re, time
+
+from . import http
+from .models import FieldCheck, QualityRecord
+from .sources import crossref, datacite, doi as doisrc, openalex
+
+TITLE_MIN = 0.90
+_DIAC = dict.fromkeys(map(ord, "\u064b\u064c\u064d\u064e\u064f\u0650\u0651\u0652\u0640"), None)
+
+
+def norm_arabic(s):
+    """Arabic normalization: no diacritics, no tatweel, unified alef/ya/ta-marbuta (brief, R14)."""
+    s = str(s or "").translate(_DIAC)
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ى", "ي"), ("ة", "ه")):
+        s = s.replace(a, b)
+    return s
+
+
+def _norm(s):
+    s = str(s or "").lower()
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\u0600-\u06ff]+", " ", s)).strip()
+
+
+def title_sim(a, b):
+    """Similarity in both directions, so a script difference alone is never a rejection (R14)."""
+    na, nb = _norm(a), _norm(b)
+    if not na or not nb:
+        return 0.0
+    plain = difflib.SequenceMatcher(None, na, nb).ratio()
+    ar = difflib.SequenceMatcher(None, _norm(norm_arabic(na)), _norm(norm_arabic(nb))).ratio()
+    return round(max(plain, ar), 4)
+
+
+def surnames(names):
+    out = set()
+    for n in names or []:
+        n = str(n or "").strip()
+        if not n:
+            continue
+        fam = n.split(",")[0] if "," in n else n.split()[-1]
+        fam = _norm(norm_arabic(fam))
+        if fam:
+            out.add(fam)
+    return out
+
+
+def _overlap(a, b):
+    return surnames(a) & surnames(b)
+
+
+def _cmp(field, ref_v, rec_v, sim=None):
+    if not str(ref_v or "").strip():
+        return FieldCheck(field, "unknown", "", str(rec_v or ""))
+    if not str(rec_v or "").strip():
+        return FieldCheck(field, "unknown", str(ref_v), "")
+    if sim is not None:
+        ok = sim >= TITLE_MIN
+    else:
+        ok = _norm(norm_arabic(ref_v)) == _norm(norm_arabic(rec_v)) or _norm(ref_v) in _norm(rec_v) or _norm(rec_v) in _norm(ref_v)
+    return FieldCheck(field, "match" if ok else "mismatch", str(ref_v)[:200], str(rec_v)[:200])
+
+
+def _responded(net, host):
+    """Did this host answer at all? A host that failed is unavailable, never evidence against the reference."""
+    if host not in getattr(net, "checked", []):
+        return False
+    return not any(h == host for h, _ in getattr(net, "errors", []))
+
+
+def _reject(q, reason):
+    q.status = "rejected"
+    q.why(reason)
+    return q
+
+
+def verify_reference(ref, net=None, now=None):
+    """Verify one reference. `ref` needs at least title, and preferably doi/authors/year/venue."""
+    net = net or http.Net()
+    ref = dict(ref or {})
+    q = QualityRecord(reference=ref, verified_at=now or time.time())
+    doi = str(ref.get("doi") or "").strip().lower()
+    title = str(ref.get("title") or "").strip()
+    authors = list(ref.get("authors") or [])
+    year = 0
+    try:
+        year = int(ref.get("year") or 0)
+    except Exception:
+        year = 0
+
+    # ---- R1/R13: is the DOI registered, and does it point at itself
+    if doi:
+        st, landing = doisrc.registered(doi, net)
+        if st == "not_found":
+            return _reject(q, "R1: DOI is not registered at doi.org")
+        if st == "ok":
+            found = re.search(r"10\.\d{4,9}/[^\s\"'<>]+", landing or "")
+            if found and found.group(0).lower().rstrip("/") != doi.rstrip("/"):
+                q.flag("redirect_mismatch")
+                q.status = "unverified"
+                q.why("R13: the DOI resolves to a different DOI")
+                return q
+        agency = doisrc.agency(doi, net) if st != "unknown" else ""
+        q.registration_agency = agency
+        rec = None
+        if agency == "crossref":
+            rec = crossref.lookup(doi, net)
+            q.sources_checked.append("crossref")
+        elif agency == "datacite":
+            rec = datacite.lookup(doi, net)
+            q.sources_checked.append("datacite")
+        else:
+            rec = crossref.lookup(doi, net)
+            if rec:
+                q.sources_checked.append("crossref")
+            else:
+                rec = datacite.lookup(doi, net)
+                if rec:
+                    q.sources_checked.append("datacite")
+        if rec is None:
+            if st == "unknown" and not _responded(net, "api.crossref.org") and not _responded(net, "doi.org"):
+                q.status = "unverified"
+                q.why("R9: every source was unreachable")
+            else:
+                q.status = "unverified"
+                q.why("the registering agency returned no record")
+            return q
+    else:
+        # ---- R2: no DOI, so the registry has to find the work from its title
+        cands = crossref.search(title, net) if title else []
+        q.sources_checked.append("crossref:search")
+        best, best_sim = None, 0.0
+        for c in cands:
+            s = title_sim(title, c.title)
+            if s > best_sim:
+                best, best_sim = c, s
+        if best is None or best_sim < TITLE_MIN:
+            if not cands and not _responded(net, "api.crossref.org"):
+                q.status = "unverified"
+                q.why("R9: every source was unreachable")
+            else:
+                q.status = "unverified"
+                q.why("R2: no registry record with a title match of %.2f or better" % TITLE_MIN)
+            return q
+        rec, doi = best, best.doi
+        q.doi = doi
+        q.flag("doi_from_registry")
+        q.why("no DOI was given; the registry record supplies %s" % doi)
+
+    # ---- R3: the record has to be this work, not a neighbour
+    q.doi = doi
+    sim = title_sim(title, rec.title)
+    title_en = str(ref.get("title_en") or "").strip()
+    if title_en:                      # an Arabic thesis usually carries its English title: compare that too (R14)
+        sim_en = title_sim(title_en, rec.title)
+        if sim_en > sim:
+            sim = sim_en
+            if title and title_sim(title, rec.title) < TITLE_MIN:
+                q.flag("script_differs")
+    q.fields.append(_cmp("title", title, rec.title, sim=sim))
+    if title and sim < TITLE_MIN:
+        return _reject(q, "R3: title similarity %.2f is below %.2f" % (sim, TITLE_MIN))
+    if authors and rec.authors:
+        shared = _overlap(authors, rec.authors)
+        q.fields.append(FieldCheck("authors", "match" if shared else "mismatch",
+                                   ", ".join(sorted(surnames(authors)))[:200], ", ".join(sorted(surnames(rec.authors)))[:200]))
+        if not shared:
+            return _reject(q, "R3: no author surname of the reference appears in the registry record")
+    else:
+        q.fields.append(FieldCheck("authors", "unknown", ", ".join(authors)[:200], ", ".join(rec.authors)[:200]))
+    q.fields.append(_cmp("venue", ref.get("venue"), rec.venue))
+    q.fields.append(_cmp("volume", ref.get("volume"), rec.volume))
+    q.fields.append(_cmp("pages", ref.get("pages"), rec.pages))
+    if year and rec.year:
+        diff = abs(int(rec.year) - year)
+        q.fields.append(FieldCheck("year", "match" if diff == 0 else "mismatch", str(year), str(rec.year)))
+        if diff == 1:
+            q.flag("year_differs")               # R10: print the registry year
+        elif diff >= 2:
+            q.flag("year_differs_major")         # R11: print the registry year and show the discrepancy
+    else:
+        q.fields.append(FieldCheck("year", "unknown", str(year or ""), str(rec.year or "")))
+
+    # ---- R7/R8: retraction and corrections
+    q.retraction = rec.retraction or "unknown"
+    oa = openalex.lookup(doi, net)
+    q.sources_checked.append("openalex")
+    if oa is not None and oa.retraction == "retracted":
+        q.retraction = "retracted"
+    if q.retraction == "retracted":
+        q.status = "retracted"
+        q.why("R7: the work is retracted, withdrawn or removed")
+        return q
+    if q.retraction == "correction_or_concern":
+        q.flag("correction_or_concern")          # R8: still verified, but the user is told
+
+    # ---- R4/R6: independent corroboration
+    if oa is not None and title_sim(rec.title, oa.title) >= TITLE_MIN:
+        q.sources_agreeing.append("openalex")
+    q.record = {"registry": rec.__dict__.get("raw") and {"source": rec.source, "title": rec.title,
+                                                          "authors": rec.authors, "year": rec.year,
+                                                          "venue": rec.venue, "doi": rec.doi} or {}}
+    if q.sources_agreeing:
+        q.status = "verified"                    # R4
+    else:
+        q.status = "single_source"               # R6
+        q.why("only the registering agency confirms this record; no independent source agreed")
+    return q
+
+
+def verify_many(refs, net=None):
+    net = net or http.Net()
+    return [verify_reference(r, net=net) for r in (refs or [])]
+
+
+def accepted(records):
+    """The only references that may be printed (brief, section 4.2)."""
+    return [r for r in (records or []) if r.accept_for_output()]
