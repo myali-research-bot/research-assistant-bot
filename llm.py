@@ -63,8 +63,9 @@ def _usage(r):
         u = r.json().get("usageMetadata") or r.json().get("usage") or {}
         return (u.get("promptTokenCount", u.get("prompt_tokens")), u.get("candidatesTokenCount", u.get("completion_tokens")))
     except Exception: return (None, None)
-def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=60, tag="general", pages=None):
-    if tag != "general": raise LLMError("tagged call may not use the Gemini key")   # file content never goes to unpaid Gemini
+def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=60, tag="general", pages=None, label=None):
+    if tag != "general": raise LLMError("tagged call may not use the Gemini key")   # file content never goes to unpaid Gemini. `label` only names the work in the log; `tag` is what blocks.
+    _lbl = label or tag
     body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"temperature": temperature}}
     if _nothink["on"]: body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
     if system: body["systemInstruction"] = {"parts": [{"text": system}]}
@@ -74,12 +75,12 @@ def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=6
         r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                           headers={"x-goog-api-key": KEY}, json=body, timeout=(10, timeout))
     except Exception as e:
-        router.rec("gemini", model, tag, time.time() - _t, False, err=type(e).__name__, kind="primary", images=_imgs, pages=pages); raise
+        router.rec("gemini", model, _lbl, time.time() - _t, False, err=type(e).__name__, kind="primary", images=_imgs, pages=pages); raise
     _ti, _to = _usage(r) if r.status_code == 200 else (None, None)
-    router.rec("gemini", model, tag, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code,
+    router.rec("gemini", model, _lbl, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code,
                kind="primary", images=_imgs, pages=pages, extra=_quota_fail(r) if r.status_code == 429 else None)
     if r.status_code == 400 and "thinking" in r.text.lower() and _nothink["on"]:
-        _nothink["on"] = False; return _call(model, parts, system, json_mode, temperature, timeout)
+        _nothink["on"] = False; return _call(model, parts, system, json_mode, temperature, timeout, label=label)
     return r
 
 # ---------------------------------------------------------------- free fallback providers (OpenAI-compatible chat API)
@@ -131,7 +132,7 @@ def _json_loose(t):
     raise ValueError("no json")
 
 
-def _fallback(prompt, system, json_mode, media, temperature, timeout):
+def _fallback(prompt, system, json_mode, media, temperature, timeout, tag="general"):
     """Try each configured free provider once per model. Returns text/json, or None when nothing answered."""
     img = None
     if media:
@@ -160,11 +161,11 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
                 _t = time.time()
                 r = requests.post(_provider_url(p), headers={"Authorization": f"Bearer {key}"}, json=body, timeout=(10, timeout))
             except requests.exceptions.RequestException:
-                router.rec(p["name"], model, "general", time.time() - _t, False, err="network",
+                router.rec(p["name"], model, tag, time.time() - _t, False, err="network",
                            kind="fallback", images=1 if img else None)
                 PFAIL[(p["name"], model)] = time.time() + 90; continue
             _ti, _to = _usage(r) if r.status_code == 200 else (None, None)
-            router.rec(p["name"], model, "general", time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code,
+            router.rec(p["name"], model, tag, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code,
                        kind="fallback", images=1 if img else None, extra=_quota_headers(p["name"], r))
             if r.status_code == 200:
                 try:
@@ -184,7 +185,7 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
     return None
 
 AUDIO_MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
-def audio_try(model, prompt, media, timeout=150, temperature=0.1, fc=False):
+def audio_try(model, prompt, media, timeout=150, temperature=0.1, fc=False, tag="transcribe"):
     """One audio transcription call on ONE chosen model (no silent model switching). Returns text; raises LLMError on any failure.
     With fc, the audio is a customer's file: it is never sent to a model that may keep it (Gemini), so no compliant route
     means waiting for capacity."""
@@ -193,7 +194,7 @@ def audio_try(model, prompt, media, timeout=150, temperature=0.1, fc=False):
     parts = [{"text": prompt}, {"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}}]
     last = ""
     for attempt in range(2):
-        try: r = _call(model, parts, None, False, temperature, timeout)
+        try: r = _call(model, parts, None, False, temperature, timeout, label=tag)
         except requests.exceptions.RequestException: raise LLMError(f"{model} timeout")
         if r.status_code == 200:
             try: return "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"]).strip()
@@ -205,14 +206,15 @@ def audio_try(model, prompt, media, timeout=150, temperature=0.1, fc=False):
         break
     raise LLMError(last)
 
-def text_try(model, prompt, timeout=120, temperature=0.0, fc=False):
+def text_try(model, prompt, timeout=120, temperature=0.0, fc=False, tag="transcribe"):
     """One text-only call on ONE chosen model. Raises LLMError on any failure.
-    With fc, the text came out of a customer's file: never sent to a model that may keep it."""
+    With fc, the text came out of a customer's file: never sent to a model that may keep it.
+    Only the transcription path calls this without fc, so the log label defaults to transcribe."""
     if fc and router.available("text", PROVIDERS): raise LLMError("file text: compliant route only")
     if fc: raise CapacityError("no provider may serve file text")
     r = None
     for attempt in range(2):
-        try: r = _call(model, [{"text": prompt}], None, False, temperature, timeout)
+        try: r = _call(model, [{"text": prompt}], None, False, temperature, timeout, label=tag)
         except requests.exceptions.RequestException: raise LLMError(f"{model} timeout")
         if r.status_code == 200:
             try: return "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"]).strip()
@@ -282,8 +284,12 @@ def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, t
         _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (rnd + 1))
     return _text_gate(last or "no compliant provider answered")
 
-def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None, fc=False, pages=None):
+def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None, fc=False, pages=None, tag=None):
+    """tag: what kind of work this call is (research:write, integrity:claims, intake...). It only names the call in the
+    log, so cost and failures can be read per service instead of one bucket called general. `fc` (file content) is still
+    the only thing that decides which providers may serve the call."""
     if fc: return _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, fc if isinstance(fc, str) else "files", pages=pages)
+    _tag = tag or "general"
     if media:   # a photo, a scan, a recording: a customer's file, so it takes the file route (allowed providers only,
                 # never Gemini) even when the caller forgot the tag. If no allowed provider is configured for that kind,
                 # the free-provider fallback gets one turn - it also refuses every denied provider - and otherwise the
@@ -291,7 +297,7 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
         try:
             return _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, "files:media", pages=pages)
         except CapacityError:
-            got = _fallback(prompt, system, json_mode, media, temperature, timeout)
+            got = _fallback(prompt, system, json_mode, media, temperature, timeout, _tag)
             if got is not None: return got
             raise
     parts = [{"text": prompt}]
@@ -301,7 +307,7 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
         for model in order:
             for attempt in range(2):
                 if time.time() - t0 > _budget: raise LLMError(last or "timeout")
-                try: r = _call(model, parts, system, json_mode, temperature, timeout, pages=pages)
+                try: r = _call(model, parts, system, json_mode, temperature, timeout, pages=pages, label=_tag)
                 except requests.exceptions.RequestException as e:
                     last = f"{model} timeout"; FAIL[model] = time.time() + 90; break   # slow model: move to the next one
                 if r.status_code == 200:
@@ -325,7 +331,7 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
                     _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(4 * (attempt + 1)); continue
                 FAIL[model] = time.time() + 600; break
         if True:   # every Gemini model failed this round: ask the other providers right away
-            got = _fallback(prompt, system, json_mode, media, temperature, timeout)
+            got = _fallback(prompt, system, json_mode, media, temperature, timeout, _tag)
             if got is not None: return got
         _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (rnd + 1))
     # every model and every fallback refused for quota: this is capacity, not a broken request

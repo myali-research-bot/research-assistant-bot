@@ -374,5 +374,5 @@ def read(text, job=None, recent=None, budget=25, where=None):
                       slots=", ".join(SLOTS))
     if where:
         p = "المستخدم دلوقتي في: %s. رد في نفس السياق اللي هو فيه، وممنوع ترحب من جديد أو تعرض القائمة إلا لو هو طلب القائمة صريح.\n\n" % where + p
-    j = llm.ask(p, SYS, json_mode=True, temperature=0.2, budget=budget)
+    j = llm.ask(p, SYS, json_mode=True, temperature=0.2, budget=budget, tag="intake")
     return _validate(j, text)

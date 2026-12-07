@@ -166,7 +166,7 @@ def _rewrite(par, shared, lang):
          (f"Do not reuse this phrase from a source: \"{shared}\". " if shared else "") +
          ("Write in formal Modern Standard Arabic. " if lang == "ar" else "Write in formal English. ") +
          "Output ONLY the rewritten paragraph.\n\n" + par)
-    return llm.ask(p, temperature=0.8).replace("*", "").replace("#", "").strip()
+    return llm.ask(p, temperature=0.8, tag="integrity:rewrite").replace("*", "").replace("#", "").strip()
 
 
 def enforce_text(text, refs, lang="ar", stats=None):
@@ -240,7 +240,7 @@ def support_check(text, refs, stats=None):
                   "Answer supported=false only when the claim states a finding, number or topic the abstract clearly does not cover. "
                   "Return ONLY JSON: {\"results\":[{\"id\":0,\"supported\":true}]}\n" +
                   json.dumps([{k: it[k] for k in ("id", "claim", "title", "abstract")} for it in items], ensure_ascii=False))
-        got = llm.ask(prompt, json_mode=True, temperature=0.0)
+        got = llm.ask(prompt, json_mode=True, temperature=0.0, tag="integrity:claims")
         verdict = {int(x["id"]): bool(x["supported"]) for x in got.get("results", [])}
     except Exception:
         verdict = {}
@@ -306,7 +306,7 @@ def foreign_check(text, refs, stats=None):
             lst = "; ".join(sorted({(r["authors"][0][1] if r.get("authors") else "") + " " + str(r.get("year")) for r in refs})) or "(none)"
             got = llm.ask("Allowed studies (verified reference list): " + lst + "\nList every OTHER researcher name or specific named study/report that the TEXT attributes a finding or claim to "
                           "(not generic words like 'الدراسة' or 'الباحثون'). Copy each name exactly as written in the text. Return ONLY JSON: {\"names\":[\"...\"]}\nTEXT:\n" + text[:6000],
-                          json_mode=True, temperature=0.0, timeout=40)
+                          json_mode=True, temperature=0.0, timeout=40, tag="integrity:names")
             for nm in got.get("names", []) or []:
                 nm = str(nm).strip()
                 if len(nm) < 3: continue

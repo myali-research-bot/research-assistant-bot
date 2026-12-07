@@ -26,7 +26,7 @@ DEFAULT = {
 }
 # List prices, USD per million tokens (input, output). Estimates for the log only; a free allocation costs 0 in practice.
 PRICES = {
-    "openai/gpt-oss-120b": (0.15, 0.60), "openai/gpt-oss-20b": (None, None),
+    "openai/gpt-oss-120b": (0.33, 0.71), "openai/gpt-oss-20b": (None, None),
     "@cf/openai/gpt-oss-120b": (0.35, 0.75), "@cf/meta/llama-3.2-11b-vision-instruct": (0.049, 0.676),
 }
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,60}$")
@@ -135,6 +135,11 @@ def _est(model, tin, tout):
 
 
 _CTX = threading.local()
+
+
+def uhash(user):
+    """The short, stable hash of an account or chat id: the only form of it that may be written down."""
+    return _uhash(user)
 
 
 def _uhash(user):

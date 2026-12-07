@@ -69,13 +69,16 @@ def _quick_call(prompt, timeout=7):
             r = requests.post(llm._provider_url(p), headers={"Authorization": "Bearer " + llm._provider_key(p)}, json=body, timeout=(4, timeout))
             if r.status_code == 200:
                 out = llm._json_loose(r.json()["choices"][0]["message"]["content"] or "")
+                router.rec(p["name"], model, "intent", round(time.time() - t0, 2), True, kind="primary")
                 LAT.append((p["name"] + ":" + model, round(time.time() - t0, 2), True))
                 if isinstance(out, dict): return out
             else:
+                router.rec(p["name"], model, "intent", round(time.time() - t0, 2), False, err=r.status_code, kind="primary")
                 LAT.append((p["name"] + ":" + model, round(time.time() - t0, 2), False))
                 if r.status_code == 429 or r.status_code >= 500: llm.PFAIL[(p["name"], model)] = time.time() + 60
                 else: llm.PFAIL[(p["name"], model)] = time.time() + 900   # 400/401/402/403/404: bad key, no plan or retired model
         except Exception:
+            router.rec(p["name"], model, "intent", round(time.time() - t0, 2), False, err="network", kind="primary")
             LAT.append((p["name"] + ":" + model, round(time.time() - t0, 2), False))
     t0 = time.time()
     try:
@@ -83,10 +86,12 @@ def _quick_call(prompt, timeout=7):
         if r.status_code == 200:
             import json
             t = "".join(x.get("text", "") for x in r.json()["candidates"][0]["content"]["parts"])
+            router.rec("gemini", llm.MODELS[0], "intent", round(time.time() - t0, 2), True, kind="primary")
             LAT.append(("gemini:" + llm.MODELS[0], round(time.time() - t0, 2), True))
             o = json.loads(t)
             if isinstance(o, dict): return o
     except Exception:
+        router.rec("gemini", llm.MODELS[0], "intent", round(time.time() - t0, 2), False, err="fail", kind="primary")
         LAT.append(("gemini", round(time.time() - t0, 2), False))
     return None
 
@@ -119,6 +124,7 @@ def route(cid, text, catalog):
                   'A button with id "va:again", when present in the list, means the user already received a research and wants one more clearly different version of it on the same topic (another copy, another name): pick it for exactly that kind of request. '
                   'Always fill "ask".')
         j = _quick_call(prompt)
+        router.count("intent", "served" if j else "failed")   # the owner screen and the cost plan read this split
         if not j: return None
         ids = [b for b in (j.get("best") or []) if isinstance(b, str) and b in valid][:3]
         ask = str(j.get("ask") or "").strip()[:(420 if str(j.get("intent") or "") == "clarify" else 200)]

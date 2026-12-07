@@ -1699,7 +1699,7 @@ def _rename_for_subject(files, subject, kind):
     except Exception: return files
 def run_feature(cid, title, fn, kind="", subject="", rename=True):
     """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
-    try: router.set_job("f-%d-%s" % (int(time.time()), cid), cid)   # same tagging for module jobs
+    try: router.set_job("f-%d-%s" % (int(time.time()), router.uhash(cid)), cid)   # same tagging for module jobs; the label carries the hash, never the chat id
     except Exception: pass
     hist_begin(cid)
     a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=0, generic=True)

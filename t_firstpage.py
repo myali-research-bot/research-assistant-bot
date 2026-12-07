@@ -15,7 +15,7 @@ def pdf(pages):
 
 calls = []
 ANSWER = {"type": "research", "topic": "t"}
-def spy(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None, fc=False, pages=None):
+def spy(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None, fc=False, pages=None, tag=None):
     calls.append(media); return ANSWER
 llm.ask = spy
 
