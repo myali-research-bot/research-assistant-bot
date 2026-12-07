@@ -149,14 +149,22 @@ class Section:
     counts: dict = field(default_factory=dict)
     sentences: list = field(default_factory=list)
     blocked: list = field(default_factory=list)
+    composed: list = field(default_factory=list)
     sources: list = field(default_factory=list)
     attempts: int = 0
     words: int = 0
     writer_error: str = ""
 
     def deliverable(self):
-        """A section reaches a document only when nothing in it was refused and it still says something."""
+        """A section reaches a document only when nothing in it was refused and it still says something.
+
+        A section that carries the engine's own sentences for sources whose abstracts are in another language stands on
+        those sentences: they are built from extracted fields and re-checked against them, and the refused prose was
+        dropped. A citation to a work outside the verified pool still blocks it, because that is a different failure.
+        """
         c = self.counts or {}
+        if self.composed and str(self.text or "").strip():
+            return not any(int(c.get(k, 0)) for k in (bind.UNCITED, bind.UNKNOWN_SOURCE))
         return bool(self.text.strip()) and not any(int(c.get(k, 0)) for k in (bind.UNSUPPORTED, bind.UNCITED,
                                                                              bind.UNKNOWN_SOURCE))
 
@@ -174,6 +182,8 @@ class Section:
             "words": self.words,
             "attempts": self.attempts,
             "counts": dict(self.counts or {}),
+            "composed": [{"text": r.get("text"), "source": r.get("source"), "doi": r.get("doi"),
+                          "fields": dict(r.get("fields") or {})} for r in self.composed],
             "deliverable": self.deliverable(),
             "writer_error": self.writer_error,
             "sentences": [{"text": r.get("text"), "status": r.get("status"), "why": r.get("why"),
@@ -196,7 +206,8 @@ def _public(src):
 
 
 def produce_section(topic, heading, sources, writer, lang="ar", words=350, repair=True,
-                    allow_single_source=True, key="", max_sources=10, extra="", engine_numbers=None):
+                    allow_single_source=True, key="", max_sources=10, extra="", engine_numbers=None,
+                    compose_missing=False):
     """Produce one section -> Section. `writer(prompt, system)` returns the model's text; it is never trusted.
 
     One repair pass at most: the writer gets the refused sentences and the reason for each, then the engine decides
@@ -223,9 +234,42 @@ def produce_section(topic, heading, sources, writer, lang="ar", words=350, repai
         sec.blocked = res["blocked"]
         sec.words = len(re.findall(r"\w+", sec.text))
         if res["ok"] or not repair or attempt == 2:
-            return sec
+            break
         prompt = build_repair_prompt(topic, heading, pool, res["blocked"], lang, words, extra)
+    if compose_missing:
+        _compose_into(sec, pool, lang)
     return sec
+
+
+def _compose_into(sec, pool, lang):
+    """Add the engine's own sentence for a cited source whose abstract is in another language.
+
+    The writer's prose across languages is refused, and the engine does not translate it. What it can do is say what it
+    read, in the document's language, from fields it extracted: the design, the sample, the numbers with their units and
+    the direction. Each sentence is re-checked against the abstract's fields before it is added.
+    """
+    from . import compose, stats
+    ar = not str(lang).lower().startswith("en")
+    cited = set()
+    for rec in sec.sentences or []:
+        cited.update(str(x) for x in (rec.get("sources") or []))
+    added = []
+    for src in pool:
+        if str(src.get("id") or "") not in cited:
+            continue
+        text = str(src.get("text") or "")
+        if not text.strip() or stats._arabic(text) == ar:
+            continue                  # no abstract, or the abstract is already in the document's language
+        rec = compose.build(src, lang)
+        if not rec.get("text") or not compose.verify(rec, src):
+            continue
+        added.append(rec)
+    if added:
+        sec.text = (sec.text.rstrip() + "\n\n" if str(sec.text or "").strip() else "") + \
+                   "\n".join(r["text"] for r in added)
+        sec.composed = added
+        sec.counts = dict(sec.counts or {})
+        sec.counts["engine_composed"] = len(added)
 
 
 def llm_writer(temperature=0.7, timeout=120):

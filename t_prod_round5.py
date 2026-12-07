@@ -11,7 +11,7 @@ Every sentence here is one that reached a page in an earlier round, or one the s
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from academic import bind, production, stats
+from academic import bind, compose, production, stats
 
 FAIL, N = [], [0]
 def ok(c, n, x=""):
@@ -238,6 +238,40 @@ for verb in ("investigated", "evaluated", "tested", "compared", "observed", "not
              "demonstrated", "assessed", "explored", "measured", "tracked", "surveyed", "interviewed"):
     r = bind.bind_sentence("Hassan (2020) %s retention in 3 schools." % verb, [RETENTION], lang="en")
     ok(r["status"] == bind.SUPPORTED, "'%s' carries the citation and is not a stranger word" % verb, r)
+
+
+# ================================================================ 14. what the engine says itself, from fields it read
+SEC_AR = production.produce_section("Vocabulary", "Literature review", [RETENTION],
+                                    Writer("زاد التحصيل اللغوي بنسبة 45% في 3 مدارس (Hassan, 2020)."), lang="ar",
+                                    key="lit", compose_missing=True)
+ok("زاد التحصيل اللغوي" not in SEC_AR.text, "the writer's sentence in the other language is still refused",
+   SEC_AR.text[:200])
+ok(bool(SEC_AR.composed) and "45%" in SEC_AR.text and "3 مدارس" in SEC_AR.text,
+   "and the engine prints what it read from the abstract, with the numbers the abstract gives", SEC_AR.text[:200])
+ok(SEC_AR.counts.get("engine_composed") == 1, "the section counts the sentence as the engine's own", SEC_AR.counts)
+ok(SEC_AR.deliverable() is True, "so the section stands on verified content", (SEC_AR.counts, SEC_AR.text[:120]))
+plain = production.produce_section("Vocabulary", "Literature review", [RETENTION],
+                                   Writer("زاد التحصيل اللغوي بنسبة 45% في 3 مدارس (Hassan, 2020)."), lang="ar",
+                                   key="lit")
+ok(plain.text.strip() == "" and plain.composed == [],
+   "without that option the section prints nothing rather than the unverified prose", plain.text[:120])
+
+rec = compose.build(RETENTION, "ar")
+ok(compose.verify(rec, RETENTION) is True, "the composed sentence re-checks against the abstract's fields", rec)
+tampered = dict(rec, fields=dict(rec["fields"], sample=999))
+ok(compose.verify(tampered, RETENTION) is False, "a field that no longer matches the abstract fails the check")
+ok(compose.verify(dict(rec, text=rec["text"].replace("45%", "95%")), RETENTION) is False,
+   "and so does a number changed in the sentence itself")
+NO_DIR = src(16, "Fahmy", 2018, "Interviews with 12 teachers described classroom practice.")
+rec_nd = compose.build(NO_DIR, "ar")
+ok("اتجاه" not in rec_nd["text"], "a source with no direction in its abstract gets no direction in the sentence",
+   rec_nd["text"])
+EMPTY = src(17, "Zaki", 2017, "")
+ok(compose.build(EMPTY, "ar")["text"] == "", "and a source with no abstract gets no sentence at all")
+ok(compose.build(NO_DIR, "en")["text"].startswith("From Fahmy"), "the same in English", compose.build(NO_DIR, "en"))
+ok("دلالة" not in rec_nd["text"], "and no significance when the abstract reports none")
+ok("دلالة" in compose.build(SIG, "ar")["text"], "while a source that reports it gets it",
+   compose.build(SIG, "ar")["text"])
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
