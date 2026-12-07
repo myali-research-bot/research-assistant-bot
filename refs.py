@@ -70,6 +70,21 @@ def search_s2(q, n=10):
             out.append(dict(doi=doi.lower(), title=_clean_txt(w["title"]), authors=auth, year=w.get("year"), venue=_clean_txt(w.get("venue", "")), src="s2", abstract=_clean_abs(w.get("abstract"))))
     return out
 
+def _retracted(doi, msg=None):
+    """True when a registry says this work is retracted.
+
+    The Crossref record we already have is checked first, so the common case costs nothing.
+    Otherwise one OpenAlex call. A source that does not answer never drops a reference.
+    """
+    try:
+        from academic.gate import crossref_notice, openalex_retracted
+        if crossref_notice(msg):
+            return True
+        return openalex_retracted(doi)
+    except Exception:
+        return False
+
+
 def verify(c):
     """Keep only if DOI registered in Crossref AND resolves at doi.org AND title+authors match the DOI record."""
     d = _get("https://api.crossref.org/works/" + requests.utils.quote(c["doi"], safe="/"))
@@ -85,6 +100,7 @@ def verify(c):
         r = requests.head("https://doi.org/" + c["doi"], headers=UA, timeout=20, allow_redirects=False)
         if r.status_code in (404, 410): return None   # Crossref says registered; only an explicit dead DOI drops it
     except Exception: pass                            # network hiccup/throttle at doi.org: Crossref match above already verified it
+    if _retracted(c["doi"], m): return None   # a retracted work is never cited, whatever the record says
     y = ((m.get("issued") or {}).get("date-parts") or [[c.get("year")]])[0][0] or c.get("year")
     BAD = {"مشترك", "anonymous", "unknown", "admin", "staff", "editor", "editors", "مجهول"}
     authors = [(a.get("given", ""), a.get("family", "")) for a in m.get("author", []) if a.get("family") and _norm(a.get("family")) not in BAD]
