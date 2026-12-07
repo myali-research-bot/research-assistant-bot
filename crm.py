@@ -278,6 +278,23 @@ def msglog(cid, to, ok, err=""):
 
 
 # ------------------------------------------------------------------ activity from real work
+JOB_KINDS = ("research", "master", "phd")
+
+
+def _kinds_match(open_kind, close_kind):
+    """A request is opened with the name of the function that ran ("job") and closed with the kind the
+    history stores ("research", "master", "phd"). Comparing those two strings directly is why a delivered
+    research job used to leave its request open forever and push the customer into needs-follow-up."""
+    a, b = str(open_kind or "other"), str(close_kind or "other")
+    if a == b:
+        return True
+    if a == "job" and b in JOB_KINDS:
+        return True
+    if b == "job" and a in JOB_KINDS:
+        return True
+    return False
+
+
 def requested(tg, kind, label=""):
     """A service was actually requested and started. One line, no content of the request itself."""
     try:
@@ -297,10 +314,16 @@ def done(tg, kind, title=""):
         with _lock(path):
             its = _items(path, CAP["act"])
             for x in its:
-                if x.get("state") == "requested" and x.get("kind") == (kind or "other"):
+                if x.get("state") == "requested" and _kinds_match(x.get("kind"), kind):
                     x["state"] = "done"; x["end"] = _now(); break
             else:
-                its.append({"ts": _now(), "kind": kind or "other", "label": _clean_name(title)[:60], "state": "done", "end": _now()})
+                # nothing open: record the delivery once, but never twice for the same job (the caller may
+                # close it from two places: the history commit and the job end)
+                now = _now()
+                if any(x.get("state") == "done" and _kinds_match(x.get("kind"), kind)
+                       and abs(now - float(x.get("end") or 0)) < 120 for x in its):
+                    return
+                its.append({"ts": now, "kind": kind or "other", "label": _clean_name(title)[:60], "state": "done", "end": now})
             store.put(path, {"items": its[-CAP["act"]:]})
     except Exception:
         pass
@@ -314,7 +337,7 @@ def failed(tg, kind, why=""):
         with _lock(path):
             its = _items(path, CAP["act"])
             for x in its:
-                if x.get("state") == "requested" and x.get("kind") == (kind or "other"):
+                if x.get("state") == "requested" and _kinds_match(x.get("kind"), kind):
                     x["state"] = "failed"; x["end"] = _now(); x["why"] = str(why)[:80]; break
             store.put(path, {"items": its[-CAP["act"]:]})
     except Exception:
@@ -322,9 +345,16 @@ def failed(tg, kind, why=""):
 
 
 def job_end(tg, ok):
+    """The research builder finished. A success closes its open request, a failure closes it as failed.
+
+    This used to return early on success and leave the request open for ever, so every delivered research
+    job pushed its customer into the needs-follow-up segment after 24 hours.
+    """
     try:
-        if ok: return
-        failed(tg, "job", "job did not deliver")
+        if ok:
+            done(tg, "job")
+        else:
+            failed(tg, "job", "job did not deliver")
     except Exception:
         pass
 

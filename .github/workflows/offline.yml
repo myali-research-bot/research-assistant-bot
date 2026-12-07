@@ -26,7 +26,7 @@ jobs:
           for t in t_academic_verify t_academic_gate t_academic_metrics t_academic_cite \
                    t_academic_net t_academic_claims t_claims_support t_academic_dist t_academic_stats \
                    t_integrity t_integrity_process t_refs_find t_engine_client \
-                   t_crm t_payhard t_stt t_ocr_engine t_cite_delivery t_academic_scope; do
+                   t_crm t_payhard t_stt t_ocr_engine t_cite_delivery t_academic_scope t_crm_requests; do
             if [ ! -f "$t.py" ]; then echo "skip $t: not in this tree"; continue; fi
             echo "::group::$t"
             python -u "$t.py"
