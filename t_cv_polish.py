@@ -23,6 +23,7 @@ def _ask(p, *a, **k):
     return "not json"
 llm.ask = _ask
 llm.health = lambda: {}
+llm.on_wait = [None]   # bot._exec_item keeps the previous wait hook here, so the stub needs the slot
 pipeline = types.ModuleType("pipeline")
 pipeline.SYS_AR = "sys"; pipeline.llm = llm
 pipeline.classify = lambda t, m=None: {"text": "نص"}

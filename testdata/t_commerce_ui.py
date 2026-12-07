@@ -24,6 +24,12 @@ n=0
 def chk(name,c,info=""):
     global n; n+=1; print(("PASS " if c else "FAIL ")+name, "" if c else info)
     if not c: sys.exit(1)
+def money(n):
+    """The price as the bot writes it: Arabic-Indic digits, with the Latin form accepted too, so a price change or a
+    numeral change never needs this file edited."""
+    return ("".join("٠١٢٣٤٥٦٧٨٩"[int(d)] for d in str(n)), str(n))
+def shows(cid, n):
+    return any(x + " جنيه" in last(cid) for x in money(n))
 OUT=[]
 def tg(m,**k):
     OUT.append((m,k)); return {"ok":True,"result":{"message_id":len(OUT)}}
@@ -62,10 +68,12 @@ clear(); bot.start_or_queue(U,"quiz",dict(Q),"q"); chk("non-owner: request goes 
 # ---- first screen
 clear(); bot.menu(OWN); chk("owner first screen asks student/merchant", "cm:role:s" in btns(OWN) and "cm:role:m" in btns(OWN))
 cb(OWN,"cm:role:s"); chk("role student saved", CU.get_role(OWN)=="s")
-clear(); bot.menu(OWN); chk("main menu shows sections after role chosen", "sec:1" in btns(OWN) and "sec:6" in btns(OWN))
+clear(); bot.menu(OWN); chk("main menu offers every section after the role is chosen", "m:all" in btns(OWN))
+clear(); cb(OWN, "m:all"); chk("main menu shows sections after role chosen", "sec:1" in btns(OWN) and "sec:6" in btns(OWN))
 clear(); cb(OWN,"sec:6"); chk("account section has the account button", "cm:home" in btns(OWN))
 # ---- student: price before creation, pay by screenshot, approve, charge on delivery
-clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"❓ أسئلة"); chk("student sees price 15 EGP before anything starts", "15 جنيه" in last(OWN) and not STARTED and "cm:go" in btns(OWN))
+_p = C.cfg()["prices"]["quiz"][0][1]   # the price comes from the config, not typed here: it is 15 today and may not be tomorrow
+clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"❓ أسئلة"); chk("student sees the price before anything starts", shows(OWN,_p) and not STARTED and "cm:go" in btns(OWN), last(OWN))
 clear(); cb(OWN,"cm:go"); chk("payment numbers shown", "01065504154" in last(OWN) and "01212961683" in last(OWN) and bot.state[OWN]["await"].startswith("cm:shot:"))
 P=bot.state[OWN]["await"].split(":",2)[2]
 clear(); msg(OWN,"hi"); chk("text instead of picture is refused politely", "صورة" in last(OWN) and F.get(f"pay/{P}.json")["status"]=="await_shot")
@@ -87,11 +95,11 @@ cb(OWN,"cm:go"); P3=bot.state[OWN]["await"].split(":",2)[2]; msg(OWN,"",photo=[{
 chk("reject: student told, no credit, nothing started", "مااتأكدش" in " ".join(texts(OWN)) and not STARTED and C.balance(f"s{OWN}")==15)
 # ---- research job path (pages) + thesis blocked for student
 _p8=C.student_price("research",8)
-clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"8","topic":"t"}},"r"); chk(f"research 8 pages = {_p8} EGP (read from the live table)", f"{_p8} جنيه" in last(OWN))
+clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"8","topic":"t"}},"r"); chk(f"research 8 pages = {_p8} EGP (read from the live table)", shows(OWN,_p8))
 S2=889   # a non-owner: the thesis rule and the no-price rule exempt the owner by design
 clear(); bot.start_or_queue(S2,"job",{"job":{"type":"master","pages":"80","topic":"t"}},"m"); chk("thesis not offered to students", "الماجستير" in last(S2) and not STARTED)
 STARTED.clear(); _p55=C.student_price("research",55)
-clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"55","topic":"t"}},"r"); chk(f"research above its last band is priced by the page ({_p55} EGP), not refused", f"{_p55} جنيه" in last(OWN) and not STARTED)
+clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"55","topic":"t"}},"r"); chk(f"research above its last band is priced by the page ({_p55} EGP), not refused", shows(OWN,_p55) and not STARTED)
 STARTED.clear(); bot.active.pop(S2,None)
 clear(); bot.start_or_queue(S2,"grammar",{"msg":{},"text":"z"},"g"); chk("a priced service still runs free for a non-owner while charging is owner-only", len(STARTED)==1); STARTED.clear(); bot.active.pop(S2,None)
 F.put("config/commerce.json",{"prices":{"grammar":[]}}); C._cfg["v"]=None; C._cfg["ts"]=0
@@ -113,7 +121,7 @@ chk("PIN stored hashed only", pin not in F.f[f"accounts/{no}.json"])
 chk("the merchant signs in with the PIN he chose", C.login(NAME,pin,OWN)[0]=="ok")
 a=C.get_account(no); chk("pack A expires in 30 days", any(e.get("exp") and abs(e["exp"]-e["ts"]-30*86400)<5 for e in C.entries(no) if e["type"]=="topup"))
 _q=C.points_for("quiz",1,True)
-clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"q"); chk(f"merchant price {_q} points (60% of the student price)", f"{_q} نقطة" in last(OWN) and "1000" in last(OWN))
+clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"q"); chk(f"merchant price {_q} points (60% of the student price)", any(x + " نقطة" in last(OWN) for x in money(_q)) and any(x in last(OWN) for x in money(1000)))
 cb(OWN,"cm:go"); run_started(ok=True); chk(f"settled {_q} points: balance {1000-_q}", C.balance(no)==1000-_q)
 run_started if False else None
 _p25=C.points_for("research",25,True)
@@ -192,7 +200,7 @@ CU.set_role(V,"m"); CU.SESS.pop(V,None); CU.active_for=_oa
 clear(); bot.state[OWN]={"await":"cm:name:A"}; msg(OWN,"59494"); chk("numeric name refused", "حروف" in last(OWN) and bot.state[OWN]["await"]=="cm:name:A")
 # price on confirmation screen
 CU.set_role(OWN,"s"); clear(); bot.state[OWN]={"job":{"type":"research","pages":"3","language":"ar","university":"x","faculty":"y","field":"z","topic":"t","c_student":"-","c_section":"-","c_dept":"-","c_sup":"-"}}; bot.step(OWN)
-chk("research confirmation screen shows price", "السعر: 30 جنيه" in last(OWN))
+chk("research confirmation screen shows price", shows(OWN, C.student_price("research", 3)))
 
 # ---- names in the UI, logout, rename after approval
 CU.set_role(OWN,"m"); C.TGTRY.clear()

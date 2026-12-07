@@ -13,6 +13,7 @@ class Fake:
     def get(s,p,default=None): return json.loads(s.f[p]) if p in s.f else default
     def put(s,p,d): s.f[p]=json.dumps(d); return True
     def delete(s,p): s.f.pop(p,None); return True
+    def get_checked(s,p): return (True,json.loads(s.f[p])) if p in s.f else (True,None)   # crm.py reads through it
     def listdir(s,prefix): return [json.loads(v) for k,v in sorted(s.f.items()) if k.startswith(prefix+"/")]
 F=Fake(); C.S=F; CU.store=F; C._cfg["v"]=None
 n=0
