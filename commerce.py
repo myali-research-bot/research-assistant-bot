@@ -37,16 +37,31 @@ DEFAULT_CFG = {
 }
 _cfg = {"v": None, "ts": 0}
 def cfg():
+    """The config for display paths. A read that failed yields the defaults and is NOT cached, so a later money
+    decision still sees the failure (cfg_checked) instead of a cached 'looks fine'."""
     if _cfg["v"] is not None and time.time() - _cfg["ts"] < 120: return _cfg["v"]
-    c = json.loads(json.dumps(DEFAULT_CFG))
+    ok, c = cfg_checked()
+    return c if ok else json.loads(json.dumps(DEFAULT_CFG))
+
+def cfg_checked():
+    """(ok, config). ok=False means the config could not be read at all, and a money decision must refuse: the
+    defaults carry owner_test_mode=True, so falling back to them would make a paid run free and silent."""
+    if _cfg["v"] is not None and time.time() - _cfg["ts"] < 120: return True, _cfg["v"]
+    gc = getattr(S, "get_checked", None)
     try:
-        o = S.get("config/commerce.json", None)
-        if isinstance(o, dict):
-            for k, v in o.items():
-                if isinstance(v, dict) and isinstance(c.get(k), dict): c[k].update(v)
-                else: c[k] = v
-    except Exception: pass
-    _cfg["v"], _cfg["ts"] = c, time.time(); return c
+        if callable(gc):
+            ok, o = gc("config/commerce.json")
+            if not ok: return False, None
+        else:
+            o = S.get("config/commerce.json", None)
+    except Exception:
+        return False, None
+    c = json.loads(json.dumps(DEFAULT_CFG))
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if isinstance(v, dict) and isinstance(c.get(k), dict): c[k].update(v)
+            else: c[k] = v
+    _cfg["v"], _cfg["ts"] = c, time.time(); return True, c
 
 # ---------------------------------------------------------------- prices
 TAIL_EGP = 5          # per extra page above the last band, for the services that have a tail
@@ -445,6 +460,7 @@ def create_account(name, tg_id=None, phone=None, pin_rec=None, role="m", auto=Fa
         rec = {"no": no, "name": name.strip(), "key": k, "salt": salt, "h": h, "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time(), "role": role}
         if auto: rec["auto"] = True
         if phone: rec["phone"] = norm_phone(phone)
+        if tg_id: _mark_link(tg_id, no)
         if S.create(f"accounts/{no}.json", rec) is not True:
             try: S.delete(f"names/{_name_key(k)}.json")   # give the name back
             except Exception: pass
@@ -485,6 +501,14 @@ def get_account(no):
     return a if isinstance(a, dict) else None
 def _save_account(a):
     if not S.put(f"accounts/{a['no']}.json", a): raise StoreError("account save failed")
+def _mark_link(tg_id, no):
+    """Remember on the chat that it has had an account. Written before the account link itself, so a link whose
+    write fails still leaves the chat marked: it must never fall back to the old per-chat wallet and ask the person
+    to pay a second time for a balance that is sitting on his account. Best effort: a failed link is caught by the
+    caller anyway, and a successful link makes the marker unnecessary."""
+    if tg_id is None: return False
+    try: return S.put(f"links/{tg_id}.json", {"no": no, "ts": time.time()}) is True
+    except Exception: return False
 TGTRY = {}   # tg id -> [timestamps] (in memory; the per-account lock below is the persisted defense)
 def login(no, pin, tg_id, now=None):
     """Returns ('ok', acct, old_tg) | ('bad',) | ('locked', seconds) | ('frozen',) | ('slow',). Never says which part was wrong."""
@@ -517,6 +541,7 @@ def login(no, pin, tg_id, now=None):
                 a["foreign"] = f
             _save_account(a); return ("bad",)
         old = a.get("tg"); a["tg"] = tg_id; a["fails"] = 0; a["lock_until"] = 0; a["last_login"] = now
+        _mark_link(tg_id, a["no"])   # before the link write: if that write fails the chat is still marked
         _save_account(a); _detach_others(tg_id, a["no"]); return ("ok", a["no"], old if old != tg_id else None)
 def owner_reset_pin(no):
     with LOCK:
