@@ -1399,11 +1399,18 @@ def _defer_item(cid, item, why=""):
     item["tries"] = tries
     item["defer_until"] = time.time() + wait
     item["defer_why"] = " ".join(str(why or "").split())[:160]
+    _paid = (item.get("spec") or {}).get("_paid")
+    if _paid:
+        # Nothing is charged for a request that has not run, so the hold goes back now; the retry then takes its own
+        # hold under a new key, because a released key never covers new work (commerce.hold refuses it).
+        _p = list(_paid)
+        if len(_p) >= 4: _p[3] = "%s-d%d" % (_p[3], tries)
+        item["spec"] = dict(item.get("spec") or {}); item["spec"]["_paid"] = _p
+        try: watchdog.release_holds(CU.C, _paid)      # CU.C: the ledger module, not the UI
+        except Exception: _elog()
     with QLOCK:
         QUEUE.setdefault(cid, []).insert(0, item)
     _queue_save(cid)
-    try: watchdog.release_holds(CU, (item.get("spec") or {}).get("_paid"))   # nothing is charged for a request that has not run
-    except Exception: _elog()
     if item.get("qid"):
         _order_note(cid, item["qid"], item.get("label") or "", "received",
                     nxt="الطلب محفوظ ومش هيتلغى: مفيش سعة كافية دلوقتي، وهيتنفذ تلقائي بعد شوية.")
