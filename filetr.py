@@ -41,6 +41,9 @@ def unreadable(path, kind):
     if kind == "pdf":
         try:
             from pypdf import PdfReader
+        except Exception:
+            return ""          # no reader on this box: judge nothing rather than refuse a readable file
+        try:
             r = PdfReader(path)
             if getattr(r, "is_encrypted", False):
                 try:
