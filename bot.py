@@ -641,7 +641,7 @@ HOME_SERVICES = [
 ]
 HOME_ACCOUNT = [
     ("💰 رصيدي ومحفظتي", "cm:bal"),
-    ("📦 طلباتي", "o:history"),
+    ("📦 طلباتي", "o:orders"),
     ("💲 الأسعار", "cm:prices"),
     ("🎁 العروض والكود", "cm:invite"),
     ("👤 حسابي", "cm:home"),
@@ -1202,6 +1202,7 @@ def _exec_item(cid, item):
     except Exception:
         if W["dead"]: return
         _elog(); active.pop(cid, None)
+        _order_fail(cid, item.get("label"), "مشكلة مؤقتة عندي في التخزين، مش في ملفك" if type(sys.exc_info()[1]).__name__ == "StoreError" else "خطأ داخلي وأنا بنفّذ الطلب")
         if paid and item["fn"] != "job": CU.finish(cid, paid, False)
         if type(sys.exc_info()[1]).__name__ == "StoreError":   # not the user's file: say it is temporary instead of asking for a resend
             send(cid, _err_text(sys.exc_info()[1])); _pump_queue(cid); return
@@ -1271,7 +1272,7 @@ def start_or_queue(cid, fn_name, spec, label):
         return True
     if queued:
         ask(cid, UI.order_card("received", label, nxt="هبدأ فيه أول ما الشغل اللي قبله يخلص، وهبعتلك أول ما يبدأ."),
-            [[("❌ إلغاء الطلب", "qcx:" + qid)], [("📦 طلباتي", "o:history")]])
+            [[("❌ إلغاء الطلب", "qcx:" + qid)], [("📦 طلباتي", "o:orders")]])
         return True
     _start_item(cid, {"fn": fn_name, "spec": spec, "label": label})
     return False
@@ -2111,6 +2112,70 @@ def do_history(cid):
         rows.append(row)
     rows.append([("🏠 القائمة", "m:menu")])
     ask(cid, f"🗂 سجل أعمالي (آخر {len(items)} من أصل {HIST_N} كحد أقصى)\n\nاضغط على أي عمل وهبعتلك نتيجته تاني.", rows, push=False)
+# ------------------------------------------------------------ «📦 طلباتي»: every order this chat has, and its state
+ORDERS_DONE_SHOWN = 5      # finished orders on the orders screen; the full list stays in «🗂 سجل أعمالي»
+FAIL_KEEP = 5              # failed orders kept per chat, so «متعذر» can still show its reason days later
+
+def _fail_items(cid):
+    """Failed orders remembered for this chat, oldest first. Read-only, never raises."""
+    d = store.get(f"fail/{cid}.json") if store.ON else None
+    its = d.get("items") if isinstance(d, dict) else None
+    return [x for x in its if isinstance(x, dict) and x.get("ts")] if isinstance(its, list) else []
+
+def _order_fail(cid, label, why=""):
+    """Remember a failed order together with its reason. «متعذر» without a reason leaves the customer exactly where a
+    queue number did, so the reason is stored with the order and not only said once in the message that announced it."""
+    try:
+        if not store.ON: return False
+        with _HLOCK:
+            ok_read, d = store.get_checked(f"fail/{cid}.json")
+            items = (d.get("items") if ok_read and isinstance(d, dict) else None) or []
+            items = [x for x in items if isinstance(x, dict)][-(FAIL_KEEP - 1):]
+            items.append({"label": " ".join(str(label or "").split())[:80],
+                          "why": " ".join(str(why or "").split())[:160], "ts": time.time()})
+            return bool(store.put(f"fail/{cid}.json", {"items": items}))
+    except Exception:
+        _elog(); return False
+
+def _eta_measured(a):
+    """The remaining time, only from parts the job itself reported (d of t) and the speed those parts measured. No
+    parts, no number: a clock that fills a bar by itself is a promise the bot cannot keep."""
+    parts = a.get("parts") or ()
+    if len(parts) != 2: return None
+    d, t = parts
+    if not t or not d or d >= t or not a.get("tw0"): return None
+    left = int((time.time() - a["tw0"]) / d * (t - d))
+    if left < 60: return "المتبقي: لحظات"
+    mins, secs = left // 60, left % 60
+    # «٠٠» بيقرأ في العربي كنقطتين، فالثانية بتتكتب بس لما يكون ليها معنى
+    span = (_ar(mins) + " د " + _ar(secs) + " ث") if secs else (_ar(mins) + " دقايق")
+    return "المتبقي تقريباً %s (محسوب من سرعة التنفيذ الفعلية)" % span
+
+def orders_screen(cid):
+    """«📦 طلباتي»: one place where the customer sees every order and where it stands. Running and waiting first, then
+    anything that could not be done (with its reason), then the last finished ones. No queue number and no percentage
+    the bot invented: a state, a reason when it failed, and a remaining time only when the job measured one."""
+    with QLOCK: q = list(QUEUE.get(cid) or [])
+    a = active.get(cid)
+    lines, rows = [], []
+    for it in q:
+        lab = str(it.get("label") or "")
+        lines.append(UI.order_card("waiting", lab, nxt="هبدأ فيه أول ما اللي قبله يخلص، وهبعتلك أول ما يبدأ."))
+        rows.append([("❌ إلغاء: " + lab[:24], "qcx:" + str(it.get("qid")))])
+    if a and not a.get("stop"):
+        lab = str(a.get("last") or "طلبك")
+        lines.append(UI.order_card("running", lab, nxt=_eta_measured(a) or "مفيش وقت متبقي متقاس: الخدمة دي مش بتبلّغني بأجزاء، فمش هخترعلك رقم."))
+    for x in _fail_items(cid):
+        lines.append(UI.order_card("failed", x.get("label") or "", reason=x.get("why")))
+    for x in list(reversed(_hist_items(cid)))[:ORDERS_DONE_SHOWN]:
+        lines.append(UI.order_card("done", _hist_label(x)))
+        rows.append([("📂 " + _hist_label(x)[:44], "hs:" + str(x["id"]))])
+    if not lines:
+        return ask(cid, UI.head("%s طلباتي" % UI.E["orders"], "لسه مفيش طلبات. أي حاجة تطلبها هتظهر هنا بحالتها من أول لحظة لآخرها."), [[("🏠 القائمة", "m:menu")]], push=False)
+    rows.append([("🗂 سجل أعمالي", "o:history")])
+    rows.append([("🏠 القائمة", "m:menu")])
+    return ask(cid, UI.head("%s طلباتي" % UI.E["orders"], "\n\n".join(lines)), rows, push=False)
+
 def hist_resend(cid, hid):
     it = next((x for x in _hist_items(cid) if str(x["id"]) == str(hid)), None)
     if not it: return send(cid, "العمل ده مش موجود في سجلك (ممكن يكون اتشال لأن السجل بيحتفظ بآخر ١٠ بس).")
@@ -2799,6 +2864,7 @@ def _on_callback_run(cid, data, cq):
         if v == "cv":
             return ask(cid, "📄 عمل CV (سيرة ذاتية Word + PDF، مع خطاب تقديم لو حبيت). اختر اللغة:", [[("عربي", "cvl:ar"), ("English", "cvl:en")]])
         if v == "history": return do_history(cid)
+        if v == "orders": return orders_screen(cid)
         if v not in OTHER: return menu(cid)
         return send(cid, f"{OTHER[v][0]}: ابعتلي النص أو الصوت أو الصورة (ممكن مع تعليمات في الكابشن).")
     if cid in state: step(cid)

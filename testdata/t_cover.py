@@ -1,7 +1,7 @@
 import os, sys, json, tempfile, zipfile, re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the code lives one folder up
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"
-sys.path.insert(0,'/tmp/fix')
+sys.path.insert(0, (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == 'testdata' else os.path.dirname(os.path.abspath(__file__))))
 import bot
 n=0
 def chk(a,c,i=""):

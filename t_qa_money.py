@@ -1,7 +1,7 @@
 """QA: ledger and pricing under repetition, replay, races and odd values. Each check runs 10 times on fresh accounts; the line shows pass/total."""
 import os, sys, json, time, math, threading
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"
-sys.path.insert(0,'/tmp/fix')
+sys.path.insert(0, (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == 'testdata' else os.path.dirname(os.path.abspath(__file__))))
 import commerce as C
 class Fake:
     ON=True

@@ -1,7 +1,7 @@
 import os, sys, re, json
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"
 os.environ["DEB_WIN"]="0"   # the button debounce has its own suite; these suites drive many buttons in a row
-sys.path.insert(0,'/tmp/fix')
+sys.path.insert(0, (os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == 'testdata' else os.path.dirname(os.path.abspath(__file__))))
 import bot
 bot.RL_MAX = 10**9   # these suites press hundreds of buttons as one user; the limiter has its own suite (t_guard)
 n=0
