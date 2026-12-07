@@ -66,8 +66,8 @@ KB_ROWS = [["📋 القائمة", "💰 الرصيد"], ["💲 الأسعار",
 KB_SET = {}          # cid -> True once the persistent keyboard was attached to that chat
 KB_NOTE = "الأزرار اللي تحت دي في إيدك في أي وقت: القائمة، الرصيد، الأسعار، ملفاتي، تسجيل خروج، تغيير الحساب، وتعريف البوت."
 KB_LOST = set()      # chats where the contact keyboard replaced it, so the next screen brings it back
-OWNER_KB = [["✉️ رسالة", "📊 التحليل", "🎁 تزويد نقاط"], ["👥 العملاء"]]   # owner chat only: not in KB_ROWS, so no other chat ever sees or taps it
-_KB_V = 2            # keyboard version: 2 = the owner row exists, so his keyboard is re-sent once
+OWNER_KB = [["✉️ رسالة", "📊 التحليل", "🎁 تزويد نقاط"], ["👥 العملاء", "🎬 تحميل فيديو"]]   # owner chat only: not in KB_ROWS, so no other chat ever sees or taps it
+_KB_V = 3            # keyboard version: 3 = the owner row also carries the download button, so his keyboard is re-sent once
 
 
 def _kb_rows(cid):
@@ -132,6 +132,7 @@ def kb_press(cid, text):
             elif t == "🎁 تزويد نقاط":
                 import commerce_ui as _cu; _cu.owner_give(cid)
             elif t == "👥 العملاء": CRM.panel(cid)
+            elif t == "🎬 تحميل فيديو": viddl_open(cid)
         except Exception:
             _elog()
         return True
@@ -1037,7 +1038,7 @@ def rate_ask(cid, kind):
 
 _STATE_KEYS = ("await", "job", "rw_mode", "confirmed", "batch")
 _SKIP_AWAIT = ("cv", "cv:confirm", "report", "rate_text")
-_SKIP_PREFIX = ("cve:", "rsnote:", "askfile", "other:askfile")   # sessions that cannot be re-rendered faithfully (the open file lives in memory)
+_SKIP_PREFIX = ("cve:", "rsnote:", "askfile", "other:askfile", "other:viddl")   # sessions that cannot be re-rendered faithfully (the open file lives in memory)
 
 _HAS_STATE = {}
 def _state_save(cid):
@@ -2178,6 +2179,50 @@ def _fqa_translate(q, lang):
 def _fqa_name(msg):
     d = (msg or {}).get("document") or {}
     return str(d.get("file_name") or "ملفك").strip()[:80] or "ملفك"
+
+def viddl_open(cid):
+    """خدمة التحميل: لصاحب الحساب بس. مفيش زرار ليها في قايمة العملاء، ومفيش حد غير صاحب الحساب بيوصلها."""
+    if cid != OWNER: return menu(cid)
+    state[cid] = {"await": "other:viddl", "job": {}}
+    return ask(cid, UI.head("🎬 تحميل فيديو",
+        "ابعت اللينك وأنا أرجّعلك الفيديو أو الصور أو الصوت بأعلى جودة، من غير علامة مائية ومن غير قص.\n"
+        "بيشتغل مع يوتيوب، تيك توك، انستجرام، فيسبوك، إكس، ريديت، ثريدز، سناب، بنترست.\n\n"
+        "حد تيليجرام ٥٠ ميجا: لو الملف أكبر من كده هقولك حجمه بالظبط."), [[("🏠 القائمة", "m:menu")]])
+
+
+def viddl_step(cid, text):
+    """خطوة واحدة من الخدمة: اللينك اللي هنزّل منه. بعد كل نتيجة الجلسة بتفضل مفتوحة للينك اللي بعده."""
+    if cid != OWNER: state.pop(cid, None); return menu(cid)
+    import viddl
+    url = viddl.find_url(text)
+    if not url: return send(cid, "ابعت اللينك — لازم يبدأ بـhttp (ممكن يكون جوه كلام عادي).")
+    send(cid, "⬇️ بنزّل من %s..." % viddl.platform_name(url))
+    try:
+        items = viddl.fetch(url)
+    except viddl.TooBig as error:
+        state[cid] = {"await": "other:viddl", "job": {}}
+        return send(cid, "⚠️ " + error.user_message)
+    except viddl.ViddlError as error:
+        state[cid] = {"await": "other:viddl", "job": {}}
+        return send(cid, "⚠️ " + error.user_message)
+    except Exception:
+        _elog()
+        state[cid] = {"await": "other:viddl", "job": {}}
+        return send(cid, "⚠️ حصل خطأ غير متوقع وأنا بنزّل اللينك. جرّب تاني.")
+    sent = 0
+    try:
+        for it in items:
+            cap = it.caption()
+            okk = viddl.send_media(API, cid, it.path, it.kind, cap)
+            if not okk:                      # تيليجرام رفض النوع ده: نبعته مستند عادي
+                okk = sendfile(cid, it.path, cap)
+            if okk: sent += 1
+    finally:
+        viddl.cleanup(items)
+    state[cid] = {"await": "other:viddl", "job": {}}
+    if not sent: return send(cid, "⚠️ نزّلت الملف بس مش عارف أبعتهولك. جرّب تاني.")
+    return ask(cid, "تحب تنزّل حاجة تانية؟ ابعت اللينك.", [[("🏠 القائمة", "m:menu")]])
+
 
 def askfile_open(cid):
     """The service screen: one file, then his questions about it."""
@@ -4584,6 +4629,8 @@ def handle(msg):
                 if typ == "problem": return send(cid, "وصلتنا الملاحظة وسجّلناها كمشكلة هنشتغل على حلها 🙏 شكراً إنك قولتنا.")
                 return send(cid, "وصلنا اقتراحك وسؤالك، وسجّلناه عشان نطوّر البوت على أساسه 🙏 شكراً.")
             return send(cid, "ماشي، وصل تقييمك. شكراً 🙏")
+        if aw == "other:viddl":
+            return viddl_step(cid, text)
         if aw and (aw == "other:askfile" or aw.startswith("askfile")):
             return askfile_step(cid, msg, text)
         if aw == "other:sim":
