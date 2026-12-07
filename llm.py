@@ -32,10 +32,25 @@ def _quota_headers(name, r):
     """Live distance to the cap, from the provider's own response headers. Groq only: nobody else publishes it."""
     if name != "groq" or r is None: return None
     out = {}
-    for h, k in (("x-ratelimit-remaining-requests", "remaining_requests"), ("x-ratelimit-remaining-tokens", "remaining_tokens")):
+    for h, k in (("x-ratelimit-remaining-requests", "remaining_requests"), ("x-ratelimit-remaining-tokens", "remaining_tokens"),
+                 ("x-ratelimit-limit-requests", "limit_requests"), ("x-ratelimit-limit-tokens", "limit_tokens")):
         v = getattr(r, "headers", {}).get(h) if getattr(r, "headers", None) is not None else None
         if v is not None: out[k] = v
     return out or None
+
+
+def _quota_fail(r):
+    """The cap the provider itself enforced, read from its own 429 body (Gemini names the quota and its value in a
+    QuotaFailure violation). None when the body does not say: never a guessed number."""
+    try:
+        det = (r.json().get("error") or {}).get("details") or []
+        for d in det:
+            for v in (d.get("violations") or []):
+                qid, qv = v.get("quotaId"), v.get("quotaValue")
+                if qid and qv: return {"quota_id": str(qid)[:80], "quota_value": str(qv)[:40]}
+    except Exception:
+        return None
+    return None
 
 
 def _usage(r):
@@ -57,7 +72,7 @@ def _call(model, parts, system=None, json_mode=False, temperature=0.6, timeout=6
         router.rec("gemini", model, tag, time.time() - _t, False, err=type(e).__name__, kind="primary", images=_imgs, pages=pages); raise
     _ti, _to = _usage(r) if r.status_code == 200 else (None, None)
     router.rec("gemini", model, tag, time.time() - _t, r.status_code == 200, _ti, _to, None if r.status_code == 200 else r.status_code,
-               kind="primary", images=_imgs, pages=pages)
+               kind="primary", images=_imgs, pages=pages, extra=_quota_fail(r) if r.status_code == 429 else None)
     if r.status_code == 400 and "thinking" in r.text.lower() and _nothink["on"]:
         _nothink["on"] = False; return _call(model, parts, system, json_mode, temperature, timeout)
     return r
