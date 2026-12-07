@@ -613,7 +613,7 @@ def help_menu(cid):
 SECTIONS = [
     (1, "📄 أبحاث ورسائل", [(TYPES["research"], "t:research"), (TYPES["master"], "t:master"), (TYPES["phd"], "t:phd")]),
     (2, "🌐 اللغة والنصوص", [(OTHER["trans"][0], "o:trans"), (OTHER["rewrite"][0], "o:rewrite"), ("📝 تلخيص", "o:sum"), ("✅ تدقيق لغوي", "o:grammar")]),
-    (3, "📁 الملفات والمراجع", [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format"), ("🔖 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim")]),
+    (3, "📁 الملفات والمراجع", [("🔄 تحويل ملف", "o:convert"), (OTHER["format"][0], "o:format"), ("🔖 توثيق المراجع", "o:cite"), ("🔍 فحص التشابه", "o:sim"), ("📖 اسأل في الملف", "o:ask")]),
     (4, "🎓 العروض والدراسة", [("📊 عرض تقديمي", "o:pptx"), ("🧠 أسئلة استذكار", "o:quiz"), ("🗣 أسئلة المناقشة", "o:defq"), ("🎤 عرض المناقشة", "o:defdeck"), ("📄 عمل سيرة ذاتية", "o:cv")]),
     (5, "🛠 أدوات", [(OTHER["transcribe"][0], "o:transcribe"), ("🗂 سجل أعمالي", "o:history")]),
     (6, "👤 حسابي والمساعدة", [("💳 حسابي والدفع", "cm:home"), ("💲 الأسعار", "cm:prices"), ("ℹ️ مساعدة", "m:help"), ("🐞 الإبلاغ عن مشكلة", "m:report"), ("📊 إحصائيات البوت", "m:stats")]),
@@ -743,6 +743,7 @@ def _offer(cid, lab, d):
     never shows a button on one screen and hides it on the next."""
     if d in ("cm:home", "cm:bal", "cm:invite") and not CU.layer_on(cid): return False
     if d == "m:stats" and cid != OWNER: return False
+    if d == "o:ask" and cid != OWNER: return False   # ask-in-file reads a customer file: his call whether it ships and at what price, so it stays with the owner until he says
     if cid != OWNER and not _priced_cb(d): return False   # a paid service with no price row is not offered yet
     return True
 
@@ -1036,7 +1037,7 @@ def rate_ask(cid, kind):
 
 _STATE_KEYS = ("await", "job", "rw_mode", "confirmed", "batch")
 _SKIP_AWAIT = ("cv", "cv:confirm", "report", "rate_text")
-_SKIP_PREFIX = ("cve:", "rsnote:")   # sessions that cannot be re-rendered faithfully
+_SKIP_PREFIX = ("cve:", "rsnote:", "askfile", "other:askfile")   # sessions that cannot be re-rendered faithfully (the open file lives in memory)
 
 _HAS_STATE = {}
 def _state_save(cid):
@@ -2149,6 +2150,120 @@ def do_summarize(cid, msg, text, length):
     lang = "ar" if (t and _mostly_ar(t)) or path else "en"
     wd = tempfile.mkdtemp()
     run_feature(cid, "تلخيص", lambda prog: modB_convert.summarize(src_d, length, lang, wd, prog), "summarize", subject=_subject_of(t or "", path or ""))
+# ---------------------------------------------------------------- اسأل في الملف: the answer comes from one page of his own file
+ASK = {}              # cid -> {"name","idx","ts"}: the file this chat is asking about. In memory only: after a restart he is asked for the file again, never shown a stale answer.
+ASK_MAX_PAGES = 80
+ASK_MAX_OPEN = 30     # open sessions kept in the process: the oldest goes first, so one upload per chat cannot fill the memory
+ASK_TTL = 6 * 3600    # a session left open longer than this is closed: a file from yesterday is not what he is asking about now
+
+def _fqa_ask(prompt, json_mode=False):
+    """The one call that carries pages of his file: tagged as file content, so only a provider router.py allows for file
+    content can answer it. When none of them can, llm raises CapacityError and nothing leaves for the old (unpaid) key."""
+    return llm.ask(prompt, json_mode=json_mode, temperature=0.0, budget=90, fc="fileqa")
+
+def _fqa_translate(q, lang):
+    """The question's words in the document's own language, for the search only. It carries no page of the file, but it
+    is tagged anyway: the same providers answer it, and with none of them free the call waits for capacity instead of
+    taking the old route."""
+    name = "English" if lang == "latin" else "Arabic"
+    p = ("Translate the search question inside <q> into %s, so it can be found in a document written in %s. "
+         "Reply with the translated question only: one line, no explanation, no quotes, no notes.\n<q>\n%s\n</q>" % (name, name, q))
+    try:
+        t = llm.ask(p, temperature=0.0, timeout=45, budget=45, fc="fileqa:q")
+    except Exception:
+        return None
+    t = " ".join(str(t or "").split())
+    return t[:300] or None
+
+def _fqa_name(msg):
+    d = (msg or {}).get("document") or {}
+    return str(d.get("file_name") or "ملفك").strip()[:80] or "ملفك"
+
+def askfile_open(cid):
+    """The service screen: one file, then his questions about it."""
+    state[cid] = {"await": "other:askfile", "job": {}}
+    return _svc_ask(cid, "askfile", UI.head("📖 اسأل في الملف",
+        "ابعت ملف PDF أو Word وأنا أقراه، وبعدها اسألني أي حاجة فيه وأجاوبك منها وأقولك رقم الصفحة.\n"
+        "ولو الإجابة مش موجودة في الملف هقولك إنها مش موجودة، مش هخترعها.\n\n"
+        "ملف Word بحوّله PDF الأول عشان أرقام الصفحات تبقى حقيقية، ولو الملف صور ممسوحة بقراه بـOCR."), [])
+
+_FQA_ERR = {
+    "unsupported": "بقرا PDF وWord بس. حوّل الملف لـPDF وابعته تاني.",
+    "convert_failed": "مقدرتش أحوّل ملف Word لـPDF عشان أطلع منه أرقام صفحات حقيقية. حوّله إنت لـPDF من وورد وابعته.",
+    "too_big": "الملف أطول من %s صفحة، والمرحلة الأولى بتقرا لحد كده. قسّمه جزئين وابعت كل جزء لوحده." % ASK_MAX_PAGES,
+    "no_text": "الملف مفيهوش نص أقراه.",
+    "no_ocr": "الملف صفحاته صور ممسوحة، ومحرك قراءة الصور (OCR) مش متاح عندي دلوقتي.",
+    "unreadable": "الملف مش مقروء، ممكن يكون تالف. جرّب تبعته تاني أو حوّله.",
+}
+
+def askfile_step(cid, msg, text):
+    """One step of the open session: a file to read, or a question about the file already read."""
+    import fileqa
+    d = (msg or {}).get("document")
+    if d or msg.get("photo"):
+        try:
+            if d and (d.get("file_size") or 0) > TG_MAX_BYTES:
+                return send(cid, "الملف أكبر من اللي تيليجرام بيسمح بيه. ضغّطه وابعته تاني.")
+        except Exception: _elog()
+        try: path, _mime = get_file(msg)
+        except Exception: path = None
+        if not path: return send(cid, "مقدرتش أنزّل الملف، ابعته تاني من فضلك.")
+        low = str(path).lower()
+        if not (low.endswith(".pdf") or low.endswith(fileqa.CONVERT_EXT)):
+            state[cid] = {"await": "askfile:q", "job": {}}
+            return send(cid, _FQA_ERR["unsupported"])
+        send(cid, "📖 بقرا الملف...")
+        idx, err = fileqa.build(path)
+        if err or not idx:
+            state[cid] = {"await": "askfile:q", "job": {}}
+            why = _FQA_ERR.get(err)
+            if err == "ocr_too_many":
+                why = "الملف ممسوح وطويل (أكتر من %s صفحة محتاجة OCR). ابعته على أجزاء." % _ar(fileqa.OCR_MAX_PAGES)
+            return send(cid, why or "مقدرتش أقرا الملف.")
+        if len(ASK) >= ASK_MAX_OPEN:
+            for _old in sorted(ASK, key=lambda x: ASK[x].get("ts") or 0)[:len(ASK) - ASK_MAX_OPEN + 1]:
+                ASK.pop(_old, None)
+        ASK[cid] = {"name": _fqa_name(msg), "idx": idx, "ts": time.time()}
+        state[cid] = {"await": "askfile:q", "job": {}}
+        note = ""
+        if idx.get("converted"):
+            note += "\n📄 ملف Word اتحول لـPDF عشان أرقام الصفحات تبقى حقيقية، فممكن تفرق صفحة عن ترقيم وورد عندك."
+        if idx.get("ocr_pages"):
+            note += "\n🔍 %s صفحة كانت صور، فقريتها بـOCR. ممكن فيها كلمة مش مضبوطة." % _ar(idx["ocr_pages"])
+        return ask(cid, UI.head("📖 الملف اتقرا",
+            "«%s» — %s صفحة فيها نص.\nاسألني أي حاجة فيه، وأنا أجاوبك منها وأقولك الصفحة." % (ASK[cid]["name"], _ar(idx["pages"])) + note),
+            [[("🔒 اقفل الملف", "fa:close")]])
+    s = ASK.get(cid)
+    if not s:
+        state.pop(cid, None)
+        return ask(cid, "ابعت الملف الأول (PDF أو Word)، وبعدها اسألني اللي عايزه.", [[("🏠 القائمة", "m:menu")]])
+    q = (text or "").strip()
+    if not q: return send(cid, "اكتب سؤالك نص، وأنا أدور عليه في الملف.")
+    return askfile_answer(cid, q)
+
+def askfile_answer(cid, q):
+    """The answer with its page, or an honest refusal. Never an invented one."""
+    import fileqa
+    s = ASK.get(cid)
+    if s and time.time() - (s.get("ts") or 0) > ASK_TTL:
+        ASK.pop(cid, None); s = None          # too old to be the file he means: ask for it again instead of answering from it
+    if not s: return ask(cid, "الملف اللي كنا بنتكلم عنه اتقفل. ابعته تاني.", [[("🏠 القائمة", "m:menu")]])
+    try: tg("sendChatAction", chat_id=cid, action="typing")
+    except Exception: _elog()
+    r = fileqa.answer(s["idx"], q, _fqa_ask, translate=_fqa_translate)
+    rows = [[("❓ سؤال تاني", "fa:more"), ("🔒 اقفل الملف", "fa:close")]]
+    if r.get("ok"):
+        return ask(cid, "📄 الإجابة من صفحة %s:\n\n%s\n\n📎 النص اللي جاوبت منه (صفحة %s):\n«%s»"
+                   % (_ar(r["page"]), r["answer"], _ar(r["page"]), str(r["quote"])[:600]), rows)
+    why = r.get("why")
+    if why == "not_in_file":
+        return ask(cid, "❌ الإجابة دي مش موجودة في «%s».\nدورت في الملف كله ومفيش حاجة فيه تجاوب على السؤال ده، فمش هخترعلك إجابة من برّه." % s["name"], rows)
+    if why == "empty_question":
+        return send(cid, "اكتب سؤالك في جملة واضحة، وأنا أدور عليه في الملف.")
+    if why == "unavailable":
+        return send(cid, "⏸️ مفيش سعة كافية دلوقتي عشان أجاوب من الملف. الملف لسه معايا ومش محتاج تبعته تاني، اسألني بعد شوية.")
+    return send(cid, "مش هعرضلك إجابة مش متأكد إنها من الملف. جرّب تسأل بطريقة تانية أو بكلمات موجودة في الملف.")
+
 def _doc_dict(title, body):
     paras = [p.strip() for p in re.split(r"\n\s*\n", body or "") if p.strip()]
     return {"title": title or "عرض تقديمي", "intro": "", "sections": [("النص", "\n\n".join(paras))], "conclusion": "", "refs": [], "meta": {}}
@@ -2549,6 +2664,8 @@ SVC_HELP = {
              "محتاجة منك: نص الشغل أو ملفه."),
     "defdeck": ("بتعمل عرض PowerPoint: شريحة لكل سؤال متوقع، ومعاها نقاط إجابته.",
                 "محتاجة منك: نص الشغل أو ملفه."),
+    "askfile": ("بتقرا ملفك إنت وبتجاوبك من جواه، وبتحط رقم الصفحة اللي الإجابة فيها.",
+                "محتاجة منك: ملف PDF، وبعدها سؤالك. ولو الإجابة مش في الملف بتقولك إنها مش موجودة."),
     "job": ("بتعمل بحث بخطة ومراجع ومقدمة ومباحث وخاتمة، وبتفحص عدد الصفحات والتوثيق قبل التسليم.",
             "محتاجة منك: نوع الشغل، والموضوع، والتخصص، وعدد الصفحات."),
 }
@@ -2556,7 +2673,7 @@ SVC_HELP = {
 SVC_CB_BACK = {"translate": "o:trans", "rewrite": "o:rewrite", "summarize": "o:sum", "grammar": "o:grammar",
                "convert": "o:convert", "cite": "o:cite", "pptx": "o:pptx", "quiz": "o:quiz",
                "transcribe": "o:transcribe", "similarity": "o:sim", "format": "o:format", "cv": "o:cv",
-               "defq": "o:defq", "defdeck": "o:defdeck", "job": "t:research"}
+               "defq": "o:defq", "defdeck": "o:defdeck", "job": "t:research", "askfile": "o:ask"}
 
 def help_text(cid, fn, label=None):
     """Exactly two short lines: what this service does, and what it needs from the customer."""
@@ -3104,6 +3221,14 @@ def _on_callback_run(cid, data, cq):
             if MENU_MID.get(cid) == _m: MENU_MID.pop(cid, None); _MM_DIRTY[0] = True
         else: send(cid, _thx)
         return menu(cid)
+    if k == "fa":
+        if v == "close":
+            ASK.pop(cid, None); state.pop(cid, None)
+            return ask(cid, "🔒 قفلت الملف. تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
+        if v == "more":
+            state[cid] = {"await": "askfile:q", "job": {}}
+            return ask(cid, "اكتب سؤالك عن «%s»:" % ((ASK.get(cid) or {}).get("name") or "الملف"), [])
+        return menu(cid)
     if k == "pv":
         p = PV.get(cid)
         if v == "no":
@@ -3258,6 +3383,8 @@ def _on_callback_run(cid, data, cq):
                 return _svc_ask(cid, "translate", "ترجم إلى أي لغة؟ (هتتحفظ ومش هسألك تاني)", rows)
             state[cid] = {"await": "other:trans", "job": {}}
             return _svc_ask(cid, "translate", f"🌐 الترجمة إلى {lang}. ابعت النص أو الصوت أو الصورة.", [[("🔁 تغيير اللغة", "tl:change")]])
+        if v == "ask":
+            return askfile_open(cid)
         if v == "rewrite":
             rows = [[(RW_MODES[0][1], "rw:paraphrase"), (RW_MODES[1][1], "rw:formal")], [(RW_MODES[2][1], "rw:simplify"), (RW_MODES[3][1], "rw:shorten")], [(RW_MODES[4][1], "rw:expand")]]
             return _svc_ask(cid, "rewrite", "اختار نوع إعادة الصياغة:", rows)
@@ -4457,6 +4584,8 @@ def handle(msg):
                 if typ == "problem": return send(cid, "وصلتنا الملاحظة وسجّلناها كمشكلة هنشتغل على حلها 🙏 شكراً إنك قولتنا.")
                 return send(cid, "وصلنا اقتراحك وسؤالك، وسجّلناه عشان نطوّر البوت على أساسه 🙏 شكراً.")
             return send(cid, "ماشي، وصل تقييمك. شكراً 🙏")
+        if aw and (aw == "other:askfile" or aw.startswith("askfile")):
+            return askfile_step(cid, msg, text)
         if aw == "other:sim":
             state.pop(cid, None); return ask_preview(cid, "similarity", {"msg": msg, "text": text}, "🔍 فحص التشابه", aw)
         if aw == "other:trans":
