@@ -39,7 +39,7 @@ bot._RL[U]=[]  # window passes
 # ban
 OUT.clear(); msg(U,"/ban 9002",uid=U); chk("normal user cannot ban (owner command ignored)", not bot.is_banned(V))
 OUT.clear(); msg(OWN,"/ban 9002 spam"); chk("owner bans by id", bot.is_banned(V) and "اتوقف" in texts(OWN)[-1])
-OUT.clear(); msg(V,"/menu"); chk("banned user gets the suspended notice, no menu", any("موقوف" in t for t in texts(V)) and not any(m=="sendMessage" and "reply_markup" in k and k.get("chat_id")==V for m,k in OUT))
+OUT.clear(); msg(V,"/menu"); chk("banned user gets the suspended notice, no menu", any("موقوف" in t for t in texts(V)) and not any(m=="sendMessage" and '"keyboard"' in (k.get("reply_markup") or "") and k.get("chat_id")==V for m,k in OUT))
 OUT.clear(); cb(V,"m:menu"); chk("banned user's buttons do nothing", not [1 for m,k in OUT if m=="sendMessage"])
 OUT.clear(); msg(V,"/menu"); chk("suspended notice is not repeated every message", not texts(V))
 OUT.clear(); msg(OWN,"/ban 9002"); chk("banning twice says already", "بالفعل" in texts(OWN)[-1])

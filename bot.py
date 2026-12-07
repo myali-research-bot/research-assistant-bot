@@ -154,10 +154,15 @@ def send(cid, text):
     _kb_mark(cid)
     tg("sendMessage", chat_id=cid, text=text[:4000], reply_markup=kb_main(cid))
 def send_plain(cid, text):
-    """A message that must carry no reply keyboard at all: the suspension notice. A banned account gets no menu,
-    because every button on it would be refused; the text is the only thing it should see."""
+    """A message that takes the reply keyboard off the screen: the suspension notice. A banned account gets no menu,
+    because every button on it would be refused. The keyboard is forgotten for this chat too, so the next message
+    after an unban puts it back."""
     EDIT.pop(cid, None); _note_bot(cid, text)
-    tg("sendMessage", chat_id=cid, text=text[:4000])
+    KB_SET.pop(cid, None)
+    try:
+        if store.ON: store.delete(f"kb/{cid}.json")
+    except Exception: pass
+    tg("sendMessage", chat_id=cid, text=text[:4000], reply_markup=json.dumps({"remove_keyboard": True}))
 class _DeliveryFailed(Exception): pass
 class _ThreadHout:
     """Files delivered for the job in progress (Telegram file ids only; nothing is stored by us), keyed by (chat, thread): every job runs in
