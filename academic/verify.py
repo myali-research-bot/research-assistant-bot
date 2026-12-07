@@ -95,7 +95,7 @@ def _reject(q, reason):
 
 def verify_reference(ref, net=None, now=None):
     """Verify one reference. `ref` needs at least title, and preferably doi/authors/year/venue."""
-    net = net or http.shared()
+    net = net or http.shared().for_request()
     ref = dict(ref or {})
     q = QualityRecord(reference=ref, verified_at=now or time.time())
     doi = str(ref.get("doi") or "").strip().lower()
@@ -234,6 +234,8 @@ def verify_reference(ref, net=None, now=None):
 
 def verify_many(refs, net=None):
     net = net or http.shared()
+    if hasattr(net, "for_request"):
+        net = net.for_request()
     return [verify_reference(r, net=net) for r in (refs or [])]
 
 

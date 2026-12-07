@@ -50,7 +50,11 @@ def check(items, net=None, progress=None, limit=DEFAULT_LIMIT, deadline=DEFAULT_
     rest are reported as not checked, not as verified.
     """
     from . import http
-    net = net or http.shared()          # one client for the whole list, so the rate limits apply across references
+    # one shared client for the whole process (so the per-host limits apply across references), and a
+    # per-request view of it (so one dead host cannot silence the next customer's checks)
+    net = net or http.shared()
+    if hasattr(net, "for_request"):
+        net = net.for_request()
     parsed, unparsed = refparse.normalise(items)
     todo = parsed[:max(0, int(limit))]
     skipped = parsed[len(todo):]

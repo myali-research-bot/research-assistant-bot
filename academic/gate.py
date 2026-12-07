@@ -20,6 +20,8 @@ def retraction(doi, net=None):
     if not doi:
         return UNKNOWN, "no DOI to ask about"
     net = net or http.shared()
+    if hasattr(net, "for_request"):
+        net = net.for_request()
     states = []
     for src in (crossref, openalex):
         try:
