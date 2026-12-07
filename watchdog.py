@@ -11,7 +11,24 @@ _L = threading.Lock()
 _OUT = {}             # cid -> time of the last message the bot sent there
 _BG = {}              # name -> thread of a housekeeping task still running
 
-def limit_for(fn): return LIMITS.get(fn, LIMITS["default"])
+# A module with its own deadline must give up first: the guard only steps in after it. Keyed by the feature name bot.py
+# hands to watchdog.begin; the value is (module, the attribute holding that module's own deadline in seconds).
+MODULE_DEADLINES = {"summarize": ("modB_convert", "DEADLINE_SECONDS"),
+                    "cite": ("modD_cite_history_grammar", "DEADLINE_SECONDS"),
+                    "grammar": ("modD_cite_history_grammar", "DEADLINE_SECONDS")}
+MARGIN = 120          # after its own deadline the module still has to write the file and send it
+
+def limit_for(fn):
+    """The guard's limit: never shorter than the deadline of the module doing the work, plus a margin."""
+    lim = LIMITS.get(fn, LIMITS["default"])
+    mod = MODULE_DEADLINES.get(fn)
+    if mod:
+        try:
+            import importlib
+            lim = max(lim, int(getattr(importlib.import_module(mod[0]), mod[1])) + MARGIN)
+        except Exception:
+            pass
+    return lim
 def note_out(cid):
     if cid is not None: _OUT[cid] = time.time()
 
