@@ -583,22 +583,22 @@ def _owner_decide(cq_cid, act, P):
         kind = rec["kind"]
         if kind == "job":
             _w = wallet(cid)
-            if _w is None:   # the wallet cannot be read: nothing is claimed and nothing is credited, so a retry works
+            if _w is None:   # the wallet cannot be read: nothing is written at all, so a retry works
                 say(B.OWNER, f"الدفع {_code(P)} لسه مستني: محفظة العميل مش مقروءة. اضغط موافقة تاني بعد شوية.")
                 return _refuse_no_wallet(cid)
-            if not _claim_started(P, cid):
-                return say(B.OWNER, "الشغل ده بدأ قبل كده، مابدأتوش تاني.")
             try:
+                # The credit comes first and the claim after it. append() is keyed by pay-{P}, so a retry reuses
+                # the same entry instead of crediting twice. The claim cannot come first: a claim written before
+                # a write that can fail would stay behind when the store is down (and the delete that was meant
+                # to free it fails with it), so the retry would say "already started" and the customer would
+                # never be credited.
                 C.append(_w, "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
             except Exception:
                 traceback.print_exc()
-                # nothing was credited: give the claim back, or the retry would say "already started" and the
-                # customer would never get the money he paid. append() is keyed by pay-{P}, so a retry that
-                # finds a half-written entry reuses it instead of crediting twice.
-                try: store.delete(f"started/{P}.json")
-                except Exception: pass
                 say(B.OWNER, f"الدفع {_code(P)} لسه مستني: ماقدرتش أسجّل الرصيد. اضغط موافقة تاني بعد شوية.")
                 return
+            if not _claim_started(P, cid):
+                return say(B.OWNER, "الشغل ده بدأ قبل كده، مابدأتوش تاني.")   # the credit is in once; the job already ran
             rec["status"] = "approved"
             if store.put(f"pay/{P}.json", rec) is not True: alert(f"الدفع {_code(P)} اتسجل في الرصيد بس حالته ماتحفظتش. ماتوافقش عليه تاني.")
             say(cid, "✅ التحويل اتأكد. بدأت شغلك.")

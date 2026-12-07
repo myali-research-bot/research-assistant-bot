@@ -317,36 +317,84 @@ CU.SESS[OLD] = old_no; F.fail_listdir = {"accounts"}   # already known in this p
 chk("a known account is still found when only the listing fails", CU.acct_state(OLD) == ("ok", old_no), CU.acct_state(OLD))
 F.fail_listdir = set()
 
-# ---- 17. the credit itself fails after the claim was taken: the claim goes back and the owner is told, so a retry works
-class LedgerFail(Fake):
+# ---- 17. the credit is written BEFORE the claim: a store that fails cannot leave a burned claim behind
+#      (a) the whole store is down for checked reads and for writes: no claim, no credit, the owner is told
+class DownFake(Fake):
+    def get_checked(s, p): return (False, None)
+    def create(s, p, d): raise RuntimeError("store write failed")
+    def delete(s, p): raise RuntimeError("store write failed")
+#      (b) the wallet reads fine but every write fails, and delete fails with it: the case a delete-based
+#          repair cannot survive, because the claim it would remove cannot be removed
+class LedgerAndDeleteFail(Fake):
     def create(s, p, d):
-        if p.startswith("ledger/"): raise RuntimeError("store write failed")   # the ledger write blows up
+        if p.startswith("ledger/"): raise RuntimeError("store write failed")
         return Fake.create(s, p, d)
-PFC, PF = 972, "p-append-972"
+    def delete(s, p): raise RuntimeError("store write failed")
+
+def _use(fake):
+    C.S = fake; CU.store = fake
+    for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(fake, _n))
+    (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+
+def _pay_rec(cid, P):
+    F.put(f"pay/{P}.json", {"id": P, "cid": cid, "kind": "job", "fn": "quiz", "spec": {"msg": {}, "text": "x"},
+                            "label": "أسئلة", "egp": 100, "status": "review", "ts": time.time()})
+
+# (a) full outage
+DFC, DFP = 973, "p-down-973"
 C.S = F; CU.store = F
 for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(F, _n))
-(CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None); C._cfg["v"] = None; C._cfg["ts"] = 0
-CU.set_role(PFC, "s")
-F.put(f"pay/{PF}.json", {"id": PF, "cid": PFC, "kind": "job", "fn": "quiz", "spec": {"msg": {}, "text": "x"},
-                          "label": "أسئلة", "egp": 100, "status": "review", "ts": time.time()})
-LF = LedgerFail(); LF.f = dict(F.f)
-C.S = LF; CU.store = LF
-for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(LF, _n))
-(CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+C._cfg["v"] = None; C._cfg["ts"] = 0
+CU.set_role(DFC, "s"); _pay_rec(DFC, DFP)
+DF = DownFake(); DF.f = dict(F.f); _use(DF)
 clear(); ALERTS.clear()
-CU._owner_decide(PFC, "yes", PF)
-chk("a failed credit leaves no claim behind", f"started/{PF}.json" not in LF.f, sorted(LF.f))
-chk("a failed credit leaves the balance untouched", C.balance(f"s{PFC}") == 0, C.balance(f"s{PFC}"))
-chk("a failed credit tells the owner the payment is still pending", any("لسه مستني" in t for t in texts(OWN)), texts(OWN))
+CU._owner_decide(DFC, "yes", DFP)
+chk("full outage: no claim is written", f"started/{DFP}.json" not in DF.f, sorted(DF.f))
+chk("full outage: nothing is credited", not [k for k in DF.f if k.startswith(f"ledger/s{DFC}")], sorted(DF.f))
+chk("full outage: the owner is told the payment is still pending", any("لسه مستني" in t for t in texts(OWN)), texts(OWN))
+
+# (b) the wallet is readable, the ledger write fails and so does delete
+LFC, LFP = 974, "p-append-974"
 C.S = F; CU.store = F
 for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(F, _n))
-F.f = dict(LF.f)                                        # the same world, including whatever the failed attempt left
+CU.set_role(LFC, "s"); _pay_rec(LFC, LFP)
+LF = LedgerAndDeleteFail(); LF.f = dict(F.f); _use(LF)
+clear(); ALERTS.clear()
+CU._owner_decide(LFC, "yes", LFP)
+chk("append fails and delete fails too: no claim is left behind", f"started/{LFP}.json" not in LF.f, sorted(LF.f))
+chk("append fails: nothing is credited", not [k for k in LF.f if k.startswith(f"ledger/s{LFC}")], sorted(LF.f))
+chk("append fails: the owner is told the payment is still pending", any("لسه مستني" in t for t in texts(OWN)), texts(OWN))
+chk("append fails: the customer is not told the work started", not any("بدأت شغلك" in t for t in texts(LFC)), texts(LFC))
+
+# the store comes back and the owner presses approve again: one credit, one claim, one start
+C.S = F; CU.store = F
+for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(F, _n))
+F.f = dict(LF.f); _use(F)
+clear(); ALERTS.clear()
+CU._owner_decide(LFC, "yes", LFP)
+chk("retry after a failed append: the balance is credited exactly once", C.balance(f"s{LFC}") == 100, C.balance(f"s{LFC}"))
+chk("retry after a failed append: exactly one ledger entry", len([k for k in F.f if k.startswith(f"ledger/s{LFC}/")]) == 1, sorted(F.f))
+chk("retry after a failed append: the claim is written once", f"started/{LFP}.json" in F.f, sorted(F.f))
+chk("retry after a failed append: the work starts once", [c for c, _i in STARTED] == [LFC], STARTED)
+
+# (c) the credit is already in and the claim is already there: nothing is credited twice and nothing starts again
+CFC, CFP = 975, "p-claim-975"
+C.S = F; CU.store = F
+for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(F, _n))
+CU.set_role(CFC, "s"); _pay_rec(CFC, CFP)
+C.append(f"s{CFC}", "topup", 100, key=f"pay-{CFP}", pack="S", exp=None, ref=CFP, egp=100)   # the credit is already in
+F.put(f"started/{CFP}.json", {"P": CFP, "cid": CFC, "ts": time.time()})                    # and the job already ran
 (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
 clear(); ALERTS.clear()
-CU._owner_decide(PFC, "yes", PF)
-chk("the retry after a failed credit credits exactly once", C.balance(f"s{PFC}") == 100, C.balance(f"s{PFC}"))
-chk("the retry after a failed credit claims the job once", f"started/{PF}.json" in F.f, sorted(F.f))
-chk("the retry after a failed credit starts the work", [c for c, _i in STARTED] == [PFC], STARTED)
+CU._owner_decide(CFC, "yes", CFP)
+chk("claim already there: the balance is not credited twice", C.balance(f"s{CFC}") == 100, C.balance(f"s{CFC}"))
+chk("claim already there: still exactly one ledger entry", len([k for k in F.f if k.startswith(f"ledger/s{CFC}/")]) == 1, sorted(F.f))
+chk("claim already there: the work does not start again", not STARTED, STARTED)
+chk("claim already there: the owner is told it had already started", any("بدأ قبل كده" in t for t in texts(OWN)), texts(OWN))
+
+C.S = F; CU.store = F
+for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(F, _n))
+(CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
 
 print("TOTAL", ok + bad, "PASSED", ok, "FAILED", bad)
 sys.exit(1 if bad else 0)
