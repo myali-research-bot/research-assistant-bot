@@ -323,6 +323,52 @@ def _stated_total(t):
     return 0
 
 
+# two arms are one sample: "Fifty-six patients with FMS and 56 controls were included", "80 patients and 40 healthy
+# controls", "PE teachers (n=8) and parents (n=8)". One arm is half a study, and a half-study sample is a wrong number.
+ARM_RE = re.compile(r"(?:and|plus)\s+(\d[\d,]*)\s+(?:[a-z-]+\s+){0,2}(?:healthy\s+)?controls?\b")
+# "Of them, 30 were assigned to the experimental group and 30 to the control group": the second number splits the
+# first, so it is not a second arm and adding it doubles nothing but the sample.
+SPLIT_RE = re.compile(r"of (?:them|these|whom)|assigned|allocated|randomi[sz]ed|distributed|split into|divided into")
+LABEL_N_RE = re.compile(r"\(\s*n\s*=\s*(\d[\d,]*)\s*\)")
+WORD_ARM_RE = re.compile(r"(?:and|plus)\s+(?:[a-z-]+\s+){0,3}(?:controls?|control group|comparison group)\b")
+
+
+# a participant word followed by a verb that takes the people out of the study: "Nineteen pupils were excluded"
+DENY_AFTER_RE = re.compile(r"(?<![a-z])(?:were|was|are|is|been|be)\s+(?:[a-z-]+\s+){0,2}"
+                           r"(?:excluded|omitted|left out|kept out|dropped|barred|removed|withdrawn|ineligible)\b")
+
+
+def _in_paren(t, pos):
+    """True when this position sits inside brackets: a group listed in brackets is part of the count before it."""
+    return t.rfind("(", 0, pos) > t.rfind(")", 0, pos)
+
+
+def _arms(t):
+    """The sizes of the comparison arms the abstract adds to the first one, or () when it states a single sample.
+
+    Only an arm the abstract attaches to a control or a second participant group counts. Anything looser adds
+    unrelated numbers together, and an invented total is worse than the single arm it replaced.
+    """
+    for m in ARM_RE.finditer(t):
+        if _in_paren(t, m.start()) or SPLIT_RE.search(t[max(0, m.start() - 90):m.start()]):
+            continue                   # "240 patients (120 in the test group and 120 in control)": the total is 240
+        n = _int_of(m.group(1))
+        if n > 0 and not _year_like(n, t, m.end(1)):
+            return (n,)
+    labels = []
+    for m in LABEL_N_RE.finditer(t):
+        n = _int_of(m.group(1))
+        if n > 0 and not _year_like(n, t, m.end(1)):
+            labels.append(n)
+    if len(labels) == 2 and re.search(r"\)\s*and\s+(?:[a-z-]+\s+){0,6}\(", t):
+        # "PE teachers (n=8) and parents of children with disabilities (n=8)" names two arms. "(n = 180) or a control
+        # group (n = 180)" names the two halves of a stated total, and "group" before the first label says so.
+        first = LABEL_N_RE.search(t)
+        if first and not re.search(r"group|assigned|allocated|included:", t[max(0, first.start() - 70):first.start()]):
+            return (labels[1],)
+    return ()
+
+
 def _phrase_at(t, n):
     """The number as the abstract wrote it, with the word after it."""
     tok = "{:,}".format(n)
@@ -344,7 +390,10 @@ def sample_of(text):
     """
     t = _norm(text)
     stated = _stated_total(t)
+    arms = _arms(t)
     if stated:
+        if arms:
+            return {"n": stated + sum(arms), "phrase": "%d + %d" % (stated, sum(arms))}
         return {"n": stated, "phrase": _phrase_at(t, stated)}
     counts = []
     for m in WORD_NUM_RE.finditer(t):
@@ -359,16 +408,22 @@ def sample_of(text):
                 break
             ahead.append(re.sub(r"[^\w\u0600-\u06ff]", "", w).lower())
         ahead = [w for w in ahead if w][:20]
+        cut = next((j for j, w in enumerate(ahead) if w in SITE_WORDS_NORM), None)
+        if cut is not None:
+            ahead = ahead[:cut]        # "Twelve schools and 240 pupils": the site word ends that number's reach
         tail = next((w for w in ahead if _is_participant(w) and w not in SITE_WORDS_NORM), "")
-        if tail and not _group_count(t, m.start(), m.group(0)):
+        if tail and not _group_count(t, m.start(), m.group(0)) and not _denied(t, m.start()) \
+                and not DENY_AFTER_RE.search(t[m.start():m.start() + 90]):
             counts.append((n, m.group(0) + " " + tail, m.start()))
     for m in SAMPLE_RE.finditer(t):
         tail = re.sub(r"[^\w\u0600-\u06ff]", "", (t[m.end():m.end() + 30].split() or [""])[0]).lower()
         if tail and _is_participant(tail) and tail not in SITE_WORDS_NORM and not _group_count(
                 t, m.start(1), m.group(1)):
             n = _int_of(m.group(1))
-            if n > 0 and not _year_like(n, t, m.end(1)):
+            if n > 0 and not _year_like(n, t, m.end(1)) and not _denied(t, m.start(1)):
                 counts.append((n, m.group(1) + " " + tail, m.start(1)))
+    if arms and counts:
+        return {"n": counts[0][0] + sum(arms), "phrase": "%d + %d" % (counts[0][0], sum(arms))}
     if len(set(c[0] for c in counts)) > 1:
         return {}          # "Group 1 had 25 pupils and Group 2 had 30": the study reports two samples, not one
     own_label = counts and any(lab.start(2) <= counts[0][2] and counts[0][2] - lab.end(2) < 20
@@ -390,6 +445,8 @@ def sample_of(text):
             continue                     # "Sample 2 included 40 students" names a sample, not its size
         if rest[:1] and rest[:1] in ".:;,!؟":
             pass
+        if arms:
+            return {"n": n + sum(arms), "phrase": "%d + %d" % (n, sum(arms))}
         return {"n": n, "phrase": WS_RE.sub(" ", t[m.start(1):m.end(2)]).strip()}
     for m in SAMPLE_RE.finditer(t):
         if _group_count(t, m.start(1), m.group(1)) or _year_like(_int_of(m.group(1)), t, m.end(1)):

@@ -409,8 +409,8 @@ MUT = [
   '    s = TAG_RE.sub(" ", norm_arabic(str(text or ""))).lower()',
   '    s = TAG_RE.sub("", norm_arabic(str(text or ""))).lower()', "t_prod_round5"),
  ("R13 the stated total is ignored", "academic/litreview.py",
-  "    stated = _stated_total(t)\n    if stated:",
-  "    stated = 0\n    if stated:", "t_prod_round5"),
+  "    stated = _stated_total(t)\n    arms = _arms(t)\n    if stated:",
+  "    stated = 0\n    arms = _arms(t)\n    if stated:", "t_prod_round5"),
  ("R13 a quasi design has no label", "academic/compose.py",
   '    "quasi": ("تصميم شبه تجريبي", "quasi-experimental design"),\n',
   "", "t_prod_round5"),
@@ -439,6 +439,24 @@ MUT = [
 ]
 only = sys.argv[1:] or None
 bad = 0
+MUT.extend([
+ # --- fourteenth review
+ ("R14 a particle denies too", "academic/stats.py",
+  "    if any(w in PARTICLES for w in words):", "    if False:", "t_prod_round5"),
+ ("R14 plurals are not verbs", "academic/stats.py",
+  r'(ed|\u062a|\u0648\u0627)$")', r'(ed|es|ing|\u062a|\u0648\u0627)$")', "t_prod_round5"),
+ ("R14 two arms are one sample", "academic/litreview.py",
+  "    if arms and counts:", "    if False:", "t_prod_round5"),
+ ("R14 a denied sample is no sample", "academic/litreview.py",
+  "                and not DENY_AFTER_RE.search(t[m.start():m.start() + 90]):", "                and True:",
+  "t_prod_round5"),
+ ("R14 a split inside a total is no arm", "academic/litreview.py",
+  '        if first and not re.search(r"group|assigned|allocated|included:", t[max(0, first.start() - 70):first.start()]):',
+  "        if first:", "t_prod_round5"),
+ ("R14 an arm in a bracket is not an arm", "academic/litreview.py",
+  "        if _in_paren(t, m.start()) or SPLIT_RE.search(t[max(0, m.start() - 90):m.start()]):",
+  "        if False:", "t_prod_round5"),
+])
 for label, rel, old, new, suite in MUT:
     if only and not any(o in label for o in only):
         continue

@@ -756,11 +756,16 @@ SUBORDINATORS = ("if", "whether", "when", "while", "although", "though", "wherea
 
 # a verb or a word that denies what it names, so a clause that carries one offers nothing: "but avoided longitudinal
 # work" does not offer the longitudinal work, and "but ignored pupils" does not offer the pupils
-NEGATIVE_POLARITY = ("avoid", "avoids", "avoided", "ignor", "lack", "lacks", "lacked", "fail", "fails", "failed",
-                  "exclud", "omitt", "neglect", "refus", "reject", "disput", "doubt", "denied", "denies",
-                  "neither", "nor", "without", "absent", "unable", "hardly", "barely", "scarcely",
-                  "\u062a\u062c\u0646\u0628", "\u0623\u0647\u0645\u0644", "\u0627\u0647\u0645\u0644",
-                  "\u0628\u0644\u0627", "\u062f\u0648\u0646", "\u063a\u064a\u0627\u0628", "\u0627\u0646\u0639\u062f\u0627\u0645")
+# whole words, not stems: "including" is not "excluded", and a stem match turned an honest clause into a refusal.
+# The phrases at the end are the English ways of denying without a "not": "left out", "kept away", "cut out".
+NEGATIVE_POLARITY = ("avoid", "avoids", "avoided", "ignored", "ignores", "lacked", "lacks", "failed", "fails",
+                     "excluded", "excludes", "omitted", "omits", "neglected", "refused", "refuses", "rejected",
+                     "disputed", "doubted", "denied", "denies", "neither", "nor", "without", "absent", "unable",
+                     "hardly", "barely", "scarcely", "forgot", "forgotten", "spared", "barred", "dropped",
+                     "skipped", "sidestepped", "overlooked", "dodged", "bypassed", "declined", "shunned", "missed",
+                     "left out", "kept away", "kept out", "cut out", "ruled out", "shut out", "put aside",
+                     "\u062a\u062c\u0646\u0628", "\u0623\u0647\u0645\u0644", "\u0627\u0647\u0645\u0644",
+                     "\u0628\u0644\u0627", "\u062f\u0648\u0646", "\u063a\u064a\u0627\u0628", "\u0627\u0646\u0639\u062f\u0627\u0645")
 
 
 # the verbs the engine can vouch for as assertions: a clause after a contrast is offered only when its verb is one of
@@ -778,7 +783,11 @@ ASSERTING_VERBS = ("studied", "study", "studies", "examines", "examined", "exami
                    "\u0634\u0645\u0644\u062a", "\u0634\u0645\u0644", "\u0642\u0627\u0633\u062a", "\u0642\u0627\u0633",
                    "\u0623\u062c\u0631\u064a\u062a", "\u0627\u062c\u0631\u064a\u062a", "\u0633\u062c\u0644\u062a",
                    "\u0623\u0628\u0644\u063a\u062a", "\u0627\u0628\u0644\u063a\u062a")
-VERB_SHAPE = re.compile(r"^[a-z\u0621-\u064a]{3,}(ed|es|ing|\u062a|\u0648\u0627)$")
+# only a past tense marks a verb the engine cannot vouch for. "-es" and "-ing" are also how plurals and gerund nouns
+# end ("classes", "counties", "during", "training"), and reading those as verbs refused honest clauses.
+VERB_SHAPE = re.compile(r"^[a-z\u0621-\u064a]{3,}(ed|\u062a|\u0648\u0627)$")
+# a verb followed by one of these is a denial however the verb is spelled: "left out", "kept away", "cut out"
+PARTICLES = ("out", "away", "aside", "apart", "off")
 
 
 def _asserts_positively(clause):
@@ -794,8 +803,11 @@ def _asserts_positively(clause):
     words = [str(w).lower() for w, _s, _e in _words(low)]
     if any(_is_neg(w, "en") or _is_neg(w, "ar") for w in words):
         return False
-    if any(v in low for v in NEGATIVE_POLARITY):
-        return False
+    for v in NEGATIVE_POLARITY:
+        if re.search(r"(?<![a-z])" + re.escape(v) + r"(?![a-z])", low):
+            return False
+    if any(w in PARTICLES for w in words):
+        return False                  # "and left out the parents": the denial is in the particle, not the verb
     asserted = False
     for w in words:
         if w in STOP_WORDS or w in ("it", "they", "we", "this", "the", "a", "an", "and", "but", "also", "rather",

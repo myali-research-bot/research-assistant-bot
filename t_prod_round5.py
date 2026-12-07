@@ -1024,7 +1024,65 @@ FUTURE = "More rigorous designs, such as randomized controlled trials, are neede
 ok((litreview.design_of(FUTURE) or {}).get("key") is None,
    "a trial the abstract says is still needed is not the study's design", litreview.design_of(FUTURE))
 
+# ================================================================ 25. the fourteenth review
+print()
+print("25. the fourteenth review: the particle, the arm, the denied sample")
+
+DENIALS = ("The study did not examine teachers but surveyed 200 pupils and left out the parents.",
+           "The study did not examine teachers but surveyed 200 pupils and kept parents away.",
+           "The study did not examine teachers but surveyed 200 pupils and forgot the parents.",
+           "The study did not examine teachers but surveyed 200 pupils and cut parents out.",
+           "The study did not examine teachers but surveyed 200 pupils, parents aside.",
+           "The study did not examine teachers but surveyed 200 pupils and barred parents.")
+for s in DENIALS:
+    ok(stats._denied_in(s, s.find("parents")) is True,
+       "a denial written without a 'not' is still a denial: %s" % s[-30:], s)
+HONEST = ("The study did not examine teachers but surveyed 200 pupils including 50 with special needs.",
+          "The study did not examine teachers but surveyed 200 pupils across 12 classes.",
+          "The study did not examine teachers but surveyed 200 pupils during the spring term.",
+          "The study did not examine teachers but surveyed 200 pupils in three counties.")
+for s in HONEST:
+    ok(stats._denied_in(s, s.find("pupils")) is False,
+       "a plural or an -ing word is not a denial: %s" % s[-28:], s)
+ok((litreview.sample_of("The study did not examine teachers but surveyed 200 pupils including 50 with "
+                        "special needs.") or {}).get("n") == 200,
+   "the honest count survives the denial rule", litreview.sample_of(
+       "The study did not examine teachers but surveyed 200 pupils including 50 with special needs."))
+
+ARMS = (("Fifty-six patients with FMS and 56 controls were included in the study.", 112),
+        ("The study included 80 patients and 40 immunocompetent healthy controls.", 120),
+        ("PE teachers (n=8) and parents of children with disabilities (n=8) were recruited.", 16))
+for text, want in ARMS:
+    ok((litreview.sample_of(text) or {}).get("n") == want,
+       "two arms are one sample, never one arm: %d" % want, litreview.sample_of(text))
+ok((litreview.sample_of("We analyzed 671 unique data items contributed by 404 participants.") or {}).get("n") == 404,
+   "the single-arm sample the review measured as correct stays correct",
+   litreview.sample_of("We analyzed 671 unique data items contributed by 404 participants."))
+ok((litreview.sample_of("Sixty students took part. Of them, 30 were assigned to the experimental group and "
+                        "30 to the control group.") or {}).get("n") == 60,
+   "a split inside a stated total is not a second arm",
+   litreview.sample_of("Sixty students took part. Of them, 30 were assigned to the experimental group and "
+                       "30 to the control group."))
+ok((litreview.sample_of("Sixty participants were included: an attrition and possible side effect group (n = 30) "
+                        "and a matched control group (n = 30).") or {}).get("n") == 60,
+   "two labelled groups that split a stated total are that total, not its double",
+   litreview.sample_of("Sixty participants were included: an attrition and possible side effect group (n = 30) "
+                       "and a matched control group (n = 30)."))
+ok((litreview.sample_of("The trial enrolled 240 patients (120 in the test group and 120 in control).") or {}).get("n") == 240,
+   "two arms named inside the total's own bracket add nothing to it",
+   litreview.sample_of("The trial enrolled 240 patients (120 in the test group and 120 in control)."))
+ok(stats._denied_in("The study did not examine teachers but surveyed 200 pupils and videotaped the parents.",
+                    "The study did not examine teachers but surveyed 200 pupils and videotaped the parents.".find("parents")) is True,
+   "a clause whose verb the engine cannot vouch for is refused, not asserted")
+ok((litreview.sample_of("Twelve schools and 240 pupils took part.") or {}).get("n") == 240,
+   "a site count written in words does not become the sample",
+   litreview.sample_of("Twelve schools and 240 pupils took part."))
+ok(litreview.sample_of("Nineteen pupils were excluded.") == {},
+   "a count the abstract excludes is not a sample", litreview.sample_of("Nineteen pupils were excluded."))
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
+if __name__ == "__main__":
+    sys.exit(1 if FAIL else 0)
 if __name__ == "__main__":
     sys.exit(1 if FAIL else 0)
