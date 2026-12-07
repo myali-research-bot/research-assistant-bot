@@ -30,7 +30,8 @@ jobs:
                    t_cite_single_source t_cite_arabic_reasons \
                    t_cite_all_categories \
                    t_refs_venue \
-                   t_flags_arabic; do
+                   t_flags_arabic \
+                   t_integrity_note; do
             if [ ! -f "$t.py" ]; then echo "skip $t: not in this tree"; continue; fi
             echo "::group::$t"
             python -u "$t.py"

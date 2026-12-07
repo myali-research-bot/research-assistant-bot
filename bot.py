@@ -480,7 +480,7 @@ def _integrity_note(i):
     L = [f"الأصالة (اتقاست): أعلى تطابق نصي بين أي فقرة وملخصات المصادر اللي جبتها = {i.get('max_overlap_pct', 0)}% (المتوسط {i.get('mean_overlap_pct', 0)}%)، وأطول جزء متطابق {i.get('longest_run', 0)} كلمات. فقرات اتعادت صياغتها: {i.get('rewritten', 0)}."]
     if i.get("paras_over"): L.append(f"تنبيه: {i['paras_over']} فقرة لسه فوق الحد الآمن، راجعها.")
     L.append(f"الاستشهادات: {i.get('cites', 0)} داخل النص، غير المطابق لقائمة المراجع: {i.get('cites_unmatched', 0)}؛ مراجع مش مذكورة في النص: {i.get('refs_uncited', 0)}.")
-    L.append(f"مراجع لها ملخص اتقارن بيه: {i.get('abstracts_available', 0)} من {i.get('refs_listed', 0)}." + (f" استشهادات اتشالت لأن ملخص المصدر مايدعمهاش: {i.get('support_removed', 0)}." if i.get("support_removed") else "") + (f" مالقدرتش أتأكد من دعم {i.get('support_unchecked')} استشهاد." if i.get("support_unchecked") else ""))
+    L.append(f"مراجع لها ملخص اتقارن بيه: {i.get('abstracts_available', 0)} من {i.get('refs_listed', 0)}." + (f" استشهادات اتشالت لأن ملخص المصدر مايدعمهاش: {i.get('support_removed', 0)}." if i.get("support_removed") else "") + (f" مالقدرتش أتأكد من دعم {i.get('support_unchecked')} استشهاد." if i.get("support_unchecked") else "") + (f" استشهادات مقدرتش أتأكد من دعمها لأن مفيش ملخص للمصدر: {i.get('support_no_abstract')}." if i.get("support_no_abstract") else ""))
     L.append("مهم: ده قياس على ملخصات المصادر اللي جمعتها بس. ماينفعش أضمن نسبة 0% على كواشف الانتحال الخارجية زي Turnitin لأني ماأقدرش أشوف قواعدها. اعمل فحص التشابه من القائمة لو عايز مؤشر إضافي.")
     return "\n".join(L)
 HELP_ROWS = [[("📖 شرح الخدمات", "m:hfeat"), ("💡 نصايح لطلب ناجح", "m:htips")], [("📚 التوثيق والتنسيق", "m:hcite"), ("🧪 شكل المخرجات", "m:hout")], [("🏠 القائمة الرئيسية", "m:menu")]]
