@@ -26,7 +26,7 @@ jobs:
           for t in t_academic_verify t_academic_gate t_academic_metrics t_academic_cite \
                    t_academic_net t_academic_claims t_academic_dist \
                    t_integrity t_integrity_process t_refs_find t_engine_client \
-                   t_crm t_payhard t_stt t_stt_cuts t_stt_cap t_ocr_engine t_ocr_uncertain t_cite_delivery t_academic_scope t_crm_requests t_academic_sources \
+                   t_crm t_payhard t_stt t_stt_cuts t_stt_cap t_stt_relat t_ocr_engine t_ocr_uncertain t_cite_delivery t_academic_scope t_crm_requests t_academic_sources \
                    t_cite_single_source t_cite_arabic_reasons \
                    t_cite_all_categories \
                    t_refs_venue \

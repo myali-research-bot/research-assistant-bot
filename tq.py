@@ -295,10 +295,39 @@ def _low_latin(t):
     return len(w) >= 40 and sum(1 for x in w if _LAT.search(x)) / len(w) < 0.08
 
 
+_AR_RUN = re.compile(r"[\u0600-\u06FF]+")
+_PUNCT = "،,.؟?!:؛;\"'\u2019\u2018\u201c\u201d()[]{}«»…-\u2013\u2014"
+VIOL_MAX = 2          # words a rewrite may still change outside an English term: two is drift, three is a rewrite
+
+
+def _toks(t):
+    """Tokens with the punctuation around them stripped, so adding a comma is not counted as changing a word."""
+    return [x.strip(_PUNCT) for x in (t or "").split() if x.strip(_PUNCT)]
+
+
+_AR_PREFIX = {"ب", "و", "ف", "ل", "ك", "ال", "بال", "وال", "فال", "كال", "لل", "بل", "ول"}
+_TATWEEL = "\u0640" + "".join(chr(c) for c in range(0x064B, 0x0653))
+
+
+def _ar_cores(toks):
+    """How many times each Arabic word appears. The rewrite may remove these (an English term becomes Latin) but it may
+    never add one or repeat one: that is a reworded transcript, not a transliteration. A particle glued to a Latin term
+    ("بالـ harmonics") is not a new word, so a known one or two part prefix on a mixed token is not counted."""
+    out = {}
+    for x in toks:
+        for m in _AR_RUN.finditer(x or ""):
+            w = m.group(0)
+            if w.strip(_TATWEEL) in _AR_PREFIX: continue      # a particle glued to a Latin term is not a new word
+            out[w] = out.get(w, 0) + 1
+    return out
+
+
 def relat_guard(old, new):
     """Accept the rewrite only if it changed nothing except turning short runs of Arabic-letter words into Latin words.
-    Returns (ok, violations_ratio, replaced_count)."""
-    a, b = old.split(), new.split()
+    Returns (ok, violations_ratio, replaced_count). The old rule allowed a violation ratio of 10%, which on a 300-word
+    part let thirty words be reworded and still called the same transcript. The cap is absolute now (VIOL_MAX words,
+    whatever the part length), and no Arabic word may appear that the transcript did not have."""
+    a, b = _toks(old), _toks(new)
     if not a or not b: return False, 1.0, 0
     sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
     viol = repl = 0
@@ -309,7 +338,9 @@ def relat_guard(old, new):
             repl += 1
         else: viol += max(len(o), len(n))
     ratio = viol / max(1, len(a))
-    return ratio <= 0.10 and _foreign_chars(new) == [] and repl > 0, round(ratio, 3), repl
+    ca, cb = _ar_cores(a), _ar_cores(b)
+    added = {w: cb[w] - ca.get(w, 0) for w in cb if cb[w] > ca.get(w, 0)}
+    return (viol <= VIOL_MAX and not added and _foreign_chars(new) == [] and repl > 0), round(ratio, 3), repl
 
 
 def relatinize(llm, txt, models=None, timeout=120):
