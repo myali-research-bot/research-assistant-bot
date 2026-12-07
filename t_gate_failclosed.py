@@ -2,7 +2,7 @@
 """A check that decides money must fail closed: no store, an unreadable config, or a raising active_for
 never turns into a free run, and the customer is told in one plain line instead of being charged or ignored.
 """
-import os, sys, json
+import os, sys, json, time
 os.environ.setdefault("TELEGRAM_TOKEN", "123:abc"); os.environ.setdefault("OWNER_ID", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import commerce as C, commerce_ui as CU, bot
@@ -18,8 +18,12 @@ class Fake:
     def put(s, p, d): s.f[p] = json.dumps(d); return True
     def delete(s, p): s.f.pop(p, None); return True
     def listdir(s, prefix): return [json.loads(v) for k, v in sorted(s.f.items()) if k.startswith(prefix + "/")]
+    def get_checked(s, p):
+        if p in s.f: return True, json.loads(s.f[p])
+        return True, None
 F = Fake(); C.S = F; CU.store = F
 import store as _st
+_ORIG_GC = _st.get_checked
 for _n in ("get", "put", "create", "delete", "listdir"):
     setattr(_st, _n, getattr(F, _n))
 C._cfg["v"] = None; C._cfg["ts"] = 0
@@ -49,11 +53,12 @@ chk("store off: paid request is not started", not STARTED, STARTED)
 chk("store off: the customer is told, in one plain line", len(texts(STU)) == 1 and "مش" in texts(STU)[0], texts(STU))
 chk("store off: no pay record, no order, no ledger entry", not [k for k in store_files() if k.startswith(("pay/", "orders/", "ledger/"))], store_files())
 
-# ---- 2. store off: a service with no price stays free (no money involved)
-FREESVC = next((x for x in ("transcribe", "convert", "similarity") if not (C.cfg()["prices"] or {}).get(x)), None)
-if FREESVC:
-    clear(); CU.gate(STU, FREESVC, {"msg": {}, "text": "z"}, "خدمة")
-    chk("store off: a service with no price is not refused by the store check", not texts(STU), texts(STU))
+# ---- 2. a service with no price entry is refused politely, never run free (and that check runs before the store check)
+F.ON = False; C.S.ON = False
+clear(); CU.gate(STU, "no_such_service", {"msg": {}, "text": "z"}, "خدمة")
+chk("no price entry: the request is not started", not STARTED, STARTED)
+chk("no price entry: the customer is told the price is not set", len(texts(STU)) == 1 and "مش متحدد" in texts(STU)[0], texts(STU))
+chk("no price entry: nothing written for money", not [k for k in store_files() if k.startswith(("pay/", "orders/", "ledger/"))], store_files())
 F.ON = True; C.S.ON = True
 
 # ---- 3. the config read raises: doubt, never a free run
@@ -94,6 +99,113 @@ CU.home(STU)
 t = texts(STU)
 chk("store down: the account screen says the account cannot be read", len(t) == 1 and "حسابك" in t[0] and "دخول" not in t[0], t)
 F.ON = True; C.S.ON = True
+
+# ---- 7. the store answers "on" but every read fails: doubt, never a free run and never a charge
+ALERTS = []
+_orig_alert = CU.alert
+CU.alert = lambda m, **k: ALERTS.append(m)
+class FailFake(Fake):
+    ON = True
+    def get(s, p, default=None): raise RuntimeError("read failed")
+    def put(s, p, d): raise RuntimeError("write failed")
+    def create(s, p, d): raise RuntimeError("write failed")
+    def get_checked(s, p): return (False, None)
+G = FailFake(); G.f = dict(F.f)
+C.S = G; CU.store = G
+_st.get_checked = G.get_checked; _st.get = G.get
+C._cfg["v"] = None; C._cfg["ts"] = 0
+money_before = [k for k in store_files() if k.startswith(("pay/", "orders/", "ledger/"))]
+clear(); ALERTS.clear()
+bot.start_or_queue(STU, "quiz", {"msg": {}, "text": "x" * 100}, "أسئلة")
+chk("reads fail while the store looks on: the paid request is not started", not STARTED, STARTED)
+chk("reads fail while the store looks on: the customer is told, in one plain line", len(texts(STU)) == 1 and "مش" in texts(STU)[0], texts(STU))
+chk("reads fail while the store looks on: nothing written for money", [k for k in store_files() if k.startswith(("pay/", "orders/", "ledger/"))] == money_before, store_files())
+chk("reads fail while the store looks on: the owner is alerted", len(ALERTS) == 1, ALERTS)
+
+# ---- 8. a customer who has a balance, and the wallet cannot be read: refuse, never show "pay"
+PENDING_BAK = dict(CU.PENDING)
+CU.PENDING[STU] = {"fn": "quiz", "spec": {"msg": {}, "text": "x" * 100}, "label": "أسئلة"}
+clear(); ALERTS.clear()
+CU.price_screen(STU)
+t = texts(STU)
+chk("unreadable wallet: the price screen refuses", len(t) == 1 and "مش شغال" in t[0], t)
+chk("unreadable wallet: no balance and no pay button is shown", not any(w in (t[0] if t else "") for w in ("ادفع", "رصيدك", "السعر:")), t)
+clear(); CU.show_balance(STU)
+chk("unreadable wallet: the balance screen refuses too", len(texts(STU)) == 1 and "مش شغال" in texts(STU)[0], texts(STU))
+clear(); ALERTS.clear()
+CU.go(STU)
+chk("unreadable wallet: the charge path refuses", not STARTED and "مش شغال" in (texts(STU)[0] if texts(STU) else ""), (STARTED, texts(STU)))
+chk("unreadable wallet: no order and no ledger entry", [k for k in store_files() if k.startswith(("orders/", "ledger/"))] == [k for k in money_before if k.startswith(("orders/", "ledger/"))], store_files())
+CU.PENDING.clear(); CU.PENDING.update(PENDING_BAK)
+
+# ---- 9. the owner is not flooded: one alert per reason per 10 minutes
+CU.alert = _orig_alert
+ALERTS.clear(); CU.alert = lambda m, **k: ALERTS.append(m)
+CU._REFUSE_ALERT.clear()
+CU._gate_refuse(STU, "same_reason"); CU._gate_refuse(STU, "same_reason"); CU._gate_refuse(STU, "same_reason")
+chk("the same refusal reason alerts the owner once in ten minutes", len(ALERTS) == 1, ALERTS)
+CU._gate_refuse(STU, "other_reason")
+chk("a different refusal reason alerts again", len(ALERTS) == 2, ALERTS)
+CU.alert = _orig_alert; CU._REFUSE_ALERT.clear()
+C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = _ORIG_GC
+C._cfg["v"] = None; C._cfg["ts"] = 0
+
+# ---- 10. OWNER_ID: an empty or non-numeric value is a clear refusal at boot, not a crash later
+import subprocess
+def boot(owner):
+    e = dict(os.environ); e["TELEGRAM_TOKEN"] = "123:abc"; e["OWNER_ID"] = owner
+    p = subprocess.run([sys.executable, "-c", "import bot"], cwd=os.path.dirname(os.path.abspath(__file__)),
+                       env=e, capture_output=True, text=True, timeout=120)
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+rc, out = boot("")
+chk("OWNER_ID empty: the bot refuses to start", rc == 2 and "OWNER_ID is empty" in out, (rc, out[-200:]))
+chk("OWNER_ID empty: the refusal is one plain line, not a traceback", "Traceback" not in out and "ValueError" not in out, out[-200:])
+rc, out = boot("abc")
+chk("OWNER_ID non-numeric: the bot refuses to start", rc == 2 and "not a numeric Telegram id" in out, (rc, out[-200:]))
+chk("OWNER_ID non-numeric: no traceback, and the value is not printed in full", "Traceback" not in out and "abc" not in out.replace("starts with 'ab'", ""), out[-200:])
+
+# ---- 11. a chat that has had an account never falls back to the old per-chat wallet
+C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = F.get_checked
+C._cfg["v"] = None; C._cfg["ts"] = 0
+MARK, NEWBIE, LINKED = 950, 951, 952
+F.put(f"links/{MARK}.json", {"no": "1234", "ts": time.time()})
+CU.set_role(MARK, "s"); CU.set_role(NEWBIE, "s")
+st, w = CU.acct_state(MARK)
+chk("a marked chat is not treated as 'no account'", st == "unlinked" and w is None, (st, w))
+chk("a marked chat gets no wallet at all", CU.wallet(MARK) is None, CU.wallet(MARK))
+chk("a chat that never had an account keeps its old wallet", CU.wallet(NEWBIE) == f"s{NEWBIE}", CU.wallet(NEWBIE))
+money_now = [k for k in store_files() if k.startswith(("orders/", "ledger/", "pay/"))]
+CU.PENDING[MARK] = {"fn": "quiz", "spec": {"msg": {}, "text": "x" * 100}, "label": "أسئلة"}
+clear(); CU.price_screen(MARK)
+t = texts(MARK)
+chk("marked chat: the price screen refuses instead of asking for money", len(t) == 1 and "ادخل بحسابك" in t[0] and "ادفع" not in t[0], t)
+clear(); CU.go(MARK)
+chk("marked chat: the charge path never touches the old wallet", not STARTED and "ادخل بحسابك" in (texts(MARK)[0] if texts(MARK) else ""), (STARTED, texts(MARK)))
+chk("marked chat: no order, no pay record, no ledger entry", [k for k in store_files() if k.startswith(("orders/", "ledger/", "pay/"))] == money_now, store_files())
+CU.PENDING.clear(); CU.PENDING.update(PENDING_BAK)
+
+# the marker is written at link time, so a link whose own write fails still leaves the chat marked
+class LinkFailFake(Fake):
+    def put(s, p, d):
+        if p.startswith("accounts/"): return False      # the account link write fails, everything else works
+        return Fake.put(s, p, d)
+L = LinkFailFake(); L.f = dict(F.f)
+C.S = L; CU.store = L; _st.get = L.get; _st.get_checked = L.get_checked
+C._cfg["v"] = None; C._cfg["ts"] = 0
+salt = "ab" * 16
+Fake.put(L, "accounts/1234.json", {"no": "1234", "name": "تاجر تجريبي", "key": "تاجر تجريبي", "salt": salt,
+                                    "h": C._hash("24681357", salt), "tg": None, "status": "active", "fails": 0,
+                                    "lock_until": 0, "created": time.time(), "role": "m"})
+L.put(f"names/{C._name_key(C.norm_name('تاجر تجريبي'))}.json", {"no": "1234", "name": "تاجر تجريبي"})
+raised = False
+try:
+    C.login("تاجر تجريبي", "24681357", LINKED)
+except Exception:
+    raised = True
+chk("a link whose write fails is reported as a failure", raised)
+chk("the chat is marked even though the link write failed", f"links/{LINKED}.json" in L.f, sorted(L.f))
+chk("and it is never charged on an old wallet", CU.wallet(LINKED) is None, CU.wallet(LINKED))
+C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = _ORIG_GC
 
 print("TOTAL", ok + bad, "PASSED", ok, "FAILED", bad)
 sys.exit(1 if bad else 0)

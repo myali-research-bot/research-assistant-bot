@@ -36,7 +36,9 @@ jobs:
                    t_p2_consistency \
                    t_ci_suites \
                    t_metrics_wording \
-                   t_gate_failclosed; do
+                   t_gate_failclosed \
+                   t_gate_direct \
+                   t_security_gate; do
             if [ ! -f "$t.py" ]; then echo "::error::suite $t.py is named in offline.yml but is not in the tree"; exit 1; fi
             echo "::group::$t"
             python -u "$t.py"
