@@ -572,28 +572,66 @@ def allowed_numbers(results):
 # ---------------------------------------------------------------- claims, read as words in their own language
 AR_LETTER = r"\w\u0600-\u06ff"
 WORD_RE = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)?")
+# the marks a reader does not read as letters: the harakat and the tatweel that stretches a word. They are stripped
+# before a word is compared, so "دَالَّة" and "دالــة" are the one word "دالة"
+AR_MARKS = re.compile("[\u064b-\u065f\u0640]")
 # the clitics Arabic glues to the front of a word: والدالة, بدلالة, فالمعنوي. Stripping them lets one stem cover the
 # forms a student actually writes, without matching letters that merely sit inside a longer word
 AR_CLITICS = ("وال", "بال", "كال", "فال", "ولل", "ال", "و", "ف", "ب", "ل", "ك")
 SIG_STEMS_AR = ("دال", "دلال", "معنو")
 SIG_STEMS_EN = ("signific",)
-NEG_AR = ("مش", "غير", "لا", "ليس", "ليست", "لم", "لن", "بلا", "بدون")
+NEG_AR = ("مش", "غير", "لا", "ليس", "ليست", "لم", "لن", "بلا", "بدون", "فلم", "ولم", "ولا", "فلا", "ومش", "ولن")
+# words that wear the letters of a negation without being one: كلا is "both", and stripping its ك turns it into لا
+NOT_NEG_AR = ("كلا", "كلتا", "كلاهما", "كل", "كما", "كذلك", "لكن", "لكنه", "لكنها", "لكي", "لأن", "لان", "لك", "لكم",
+              "لكي", "كلي", "بلى", "فكل")
 NEG_EN = ("not", "no", "never", "without", "none", "neither", "nor", "n't")
-DIFF_UP_EN = ("higher", "greater", "larger", "better", "best", "outperforms", "outperformed")
-DIFF_DOWN_EN = ("lower", "smaller", "worse", "worst")
-DIFF_UP_AR = ("أعلى", "اعلى", "أكبر", "اكبر", "أفضل", "افضل", "أقوى", "يتفوق")
+DIFF_UP_EN = ("higher", "greater", "larger", "better", "best", "outperforms", "outperformed", "outperform",
+              "increase", "increases", "increased", "rising", "rise", "rises", "rose", "risen", "improved",
+              "improves", "improve", "improvement", "gained", "gains", "gain", "superior", "exceeds", "exceed",
+              "exceeded", "highest", "greater", "stronger", "boosted", "boost", "elevated", "heightened", "raised",
+              "raise", "raises")
+DIFF_DOWN_EN = ("lower", "lowered", "smaller", "worse", "worst", "decrease", "decreases", "decreased", "decline",
+                "declined", "declines", "fell", "falls", "fall", "fallen", "dropped", "drop", "drops", "reduced",
+                "reduce", "reduction", "weaker", "lowest", "fewer", "diminished", "undercut")
+DIFF_UP_AR = ("أعلى", "اعلى", "أكبر", "اكبر", "أفضل", "افضل", "أقوى", "يتفوق", "تفوق", "زيادة", "زاد", "زادت",
+              "يزيد", "تزيد", "ارتفاع", "ارتفع", "ارتفعت", "يرتفع", "تحسن", "تحسنت", "يتحسن", "أعظم", "اعظم")
+# the two-word forms, which no single word carries
+PHRASES_UP = ("more than", "أكثر من", "اكثر من")
+PHRASES_DOWN = ("less than", "fewer than", "أقل من", "اقل من")
+# a cited sentence describes the cited study and nothing else. These are the ways a writer hands the student's own
+# result to a study: they say the study agrees with what this research found, which is not a claim the abstract can
+# support and not a sentence the engine can check
+AGREE_EN = ("agrees", "agree", "agreed", "in agreement", "agreement with", "consistent with", "consistency with",
+            "in line with", "similar result", "similar results", "similar finding", "similar findings",
+            "similar pattern", "similar effect", "similar to our", "similar to ours", "same direction",
+            "same conclusion", "same pattern", "same result", "confirms our", "confirm our", "confirms this",
+            "corroborates", "corroborate", "supports our", "support our", "supports this", "aligns with",
+            "align with", "in accordance with", "alongside this study", "as we found", "matches our",
+            "consistent with our", "reached the same")
+AGREE_AR = ("اتفاق", "اتفق", "تتفق", "يتفق", "يتسق", "تتسق", "نفس اتجاه", "نفس الاتجاه", "زي ما", "مشابه",
+            "مماثل", "يؤكد", "تؤكد", "يدعم", "تدعم", "يتوافق", "تتوافق", "على نفس المنوال", "اتفقت", "توافقت")
 # the noun, for "in the same direction as the study": a direction word that names no side still claims one
 DIR_EN = ("direction", "directions")
 DIR_AR = ("اتجاه", "اتجاهات", "اتجاهين")
-DIFF_DOWN_AR = ("أقل", "اقل", "أدنى", "ادنى", "أضعف")
+DIFF_DOWN_AR = ("أقل", "اقل", "أدنى", "ادنى", "أضعف", "انخفض", "انخفضت", "ينخفض", "تنخفض", "انخفاض", "نقص",
+                "نقصت", "قل", "قلت")
 # a negation only counts inside the clause the claim sits in: "there was no baseline difference, and the post-test gap
 # was significant" is a claim, and a fixed character window reads the earlier "no" as its negation
 CLAUSE_CUTS = (",", ";", "،", "؛", " and ", " but ", " while ", " though ", " so ", "لكن", "بينما", "حيث", "ثم")
 
 
+def _plain(text):
+    """The text without the marks nobody reads as letters: the harakat and the tatweel.
+
+    Stripping them before the words are found matters: a combining mark is not a letter to the word scanner, so
+    "دَالَّة" was being cut in two at the fatha and neither half matched the stem.
+    """
+    return AR_MARKS.sub("", str(text or ""))
+
+
 def _words(text):
-    """Every word in a text with its position, Arabic or Latin."""
-    return [(m.group(0), m.start(), m.end()) for m in WORD_RE.finditer(str(text or ""))]
+    """Every word in a text with its position, Arabic or Latin, without the marks nobody reads as letters."""
+    return [(m.group(0), m.start(), m.end()) for m in WORD_RE.finditer(_plain(text))]
 
 
 def _ar_strip(tok):
@@ -614,6 +652,8 @@ def _is_neg(word, lang):
     low = str(word or "").lower()
     if str(lang).lower().startswith("en"):
         return low in NEG_EN or low.endswith("n't")
+    if low in NOT_NEG_AR:
+        return False           # كلا الاختبارين is "both tests", not "the tests did not"
     return low in NEG_AR or _ar_strip(low) in NEG_AR
 
 
@@ -634,18 +674,72 @@ def _matches(word, kind, lang):
 
 
 def _negated(text, pos, lang):
-    before = str(text or "")[:pos]
+    before = _plain(text)[:pos]
     cut = 0
     for c in CLAUSE_CUTS:
         i = before.rfind(c)
         if i >= 0:
             cut = max(cut, i + len(c))
-    return any(_is_neg(w, lang) for w, _s, _e in _words(before[cut:]))
+    ws = _words(before[cut:])
+    for i, (w, _s, _e) in enumerate(ws):
+        if not _is_neg(w, lang):
+            continue
+        if str(w).lower() == "not" and i + 1 < len(ws) and str(ws[i + 1][0]).lower() == "only":
+            continue           # "not only significantly higher but also larger" claims twice, and negates nothing
+        return True
+    return False
 
 
 def _asserted(text, lang, kind):
     """Every place the text asserts something of this kind, and is not negated in its own clause."""
-    return [(w, s) for w, s, _e in _words(text) if _matches(w, kind, lang) and not _negated(text, s, lang)]
+    out = [(w, s) for w, s, _e in _words(text) if _matches(w, kind, lang) and not _negated(text, s, lang)]
+    out.extend((ph, s) for ph, s in _phrases(text, kind) if not _negated(text, s, lang))
+    return out
+
+
+def _phrases(text, kind):
+    """The two-word forms of a direction: "more than", "less than", "أكثر من", "أقل من".
+
+    "more than 40 students took part" counts people and claims no direction, so a form followed by a count is not one.
+    """
+    pool = PHRASES_UP if kind == "up" else PHRASES_DOWN if kind == "down" else ()
+    if not pool:
+        return []
+    words = _words(text)
+    ws = [(w.lower(), s) for w, s, _e in words]
+    out = []
+    for i in range(len(ws) - 1):
+        if ws[i][0] + " " + ws[i + 1][0] not in pool:
+            continue
+        after = ws[i + 2][0] if i + 2 < len(ws) else ""
+        # "more than 40 students" counts people: a count in digits is not a word, so the text after the phrase is read
+        tail = _plain(text)[words[i + 1][2]:words[i + 1][2] + 12]
+        if after in WORD_NUMBER_WORDS or re.match(r"\s*[\d\u0660-\u0669]", tail):
+            continue
+        out.append((ws[i][0] + " " + ws[i + 1][0], ws[i][1]))
+    return out
+
+
+def _agreement(text):
+    """The places a sentence says the cited study agrees with this research."""
+    return _find(text, AGREE_EN) + _find(text, AGREE_AR)
+
+
+def _find(text, phrases):
+    """Every phrase from the list that the text contains, longest first, with its position.
+
+    A word is matched with and without the clitics Arabic glues to its front, so "وتتفق" is "تتفق".
+    """
+    ws = [(w.lower(), s) for w, s, _e in _words(text)]
+    out = []
+    for ph in sorted(phrases, key=lambda x: -len(x.split())):
+        parts = ph.split()
+        n = len(parts)
+        for i in range(len(ws) - n + 1):
+            window = ws[i:i + n]
+            if all(w == p or _ar_strip(w) == p for (w, _s), p in zip(window, parts)):
+                out.append((ph, ws[i][1]))
+    return out
 
 
 def _claims(body, lang, kind):
@@ -705,7 +799,7 @@ def _cited_sources(sentence, sources):
     return matched, unmatched
 
 
-def _evidenced(texts, kind, lang):
+def _evidenced(texts, kind):
     """True when one of the cited abstracts itself makes a claim of this kind.
 
     The abstract is read in its own language, not the document's: an Arabic sentence citing an English abstract is
@@ -719,13 +813,93 @@ def _evidenced(texts, kind, lang):
     return False
 
 
+def _arabic(text):
+    """True when the text is written in Arabic letters."""
+    return bool(re.search("[\u0600-\u06ff]", str(text or "")))
+
+
+def _dir_check(texts, body, lang):
+    """A direction claim against the abstract: -> (evidenced, "contradiction" or None).
+
+    The word appearing somewhere in the abstract is not evidence that the abstract says it about the thing the
+    sentence names: "Attendance was higher" is not licensed by an abstract that only ever says retention was higher.
+    The direction word has to sit within eight words of something the sentence is about, and an abstract that puts the
+    opposite direction there refuses the claim instead of licensing it.
+    """
+    want = _claims_direction(body, lang)
+    if not want:
+        return True, None
+    subject = [w.lower() for w, _s, _e in _words(body)
+               if len(w) >= 4 and w.lower() not in STOP_WORDS
+               and not (_matches(w, "up", lang) or _matches(w, "down", lang) or _matches(w, "dir", lang))]
+    opposite = False
+    for t in texts:
+        if _arabic(t) != _arabic(body):
+            # the sentence and the abstract are not in the same script, so no word of the one can sit near a word of
+            # the other: proximity cannot be judged across languages, and the abstract's own words are all there is
+            return (_evidenced([t], "dir"), None)
+        ws = [w.lower() for w, _s, _e in _words(t)]
+        for k in ("up", "down"):
+            for w, _pos in _asserted(t, "en", k) + _asserted(t, "ar", k):
+                for i, ww in enumerate(ws):
+                    if ww != w.lower():
+                        continue
+                    if any(s in set(ws[max(0, i - 8):i + 9]) for s in subject):
+                        if k == want:
+                            return True, None
+                        opposite = True
+    return False, ("contradiction" if opposite else None)
+
+
 def _pool_numbers(texts):
+    """Every number the cited abstracts report, in digits or in words."""
     out = set()
     for t in texts:
-        for tok in NUM_RE.findall(str(t or "")):
+        for tok in NUM_RE.findall(claims.normalize_digits(str(t or ""))):
             v = _canon(tok)
             if v is not None:
-                out.add(round(v, 6))
+                out.add(round(float(v), 6))
+        for v in claims.word_numbers_in(str(t or "")):
+            out.add(round(float(v), 6))
+    return out
+
+
+WORDNUM_RE = re.compile(r"[^\W\d_]+(?:[\s\u0640]+[^\W\d_]+){0,2}")
+# words that trail a number phrase without being part of it: the label names the figure, not the sentence
+TRAILING_PARTICLES = ("of", "the", "a", "an", "in", "من", "في", "على")
+WORD_NUMBER_WORDS = frozenset(list(claims.EN_ONES) + list(claims.EN_TENS) + list(claims.AR_ONES) + list(claims.AR_TENS)
+                              + list(claims.AR_HUNDREDS) + list(claims.AR_THOUSANDS))
+# the words that say nothing about what a sentence is about, so a direction word sitting near them proves nothing
+STOP_WORDS = frozenset((
+    "this", "that", "these", "those", "with", "from", "than", "then", "were", "was", "been", "have", "has", "had",
+    "which", "while", "their", "there", "they", "them", "also", "more", "most", "much", "many", "some", "such",
+    "study", "studies", "result", "results", "finding", "findings", "group", "groups", "between", "among", "after",
+    "before", "during", "over", "into", "about", "both", "each", "other", "same", "different", "however", "therefore",
+    "أيضا", "أيضاً", "بين", "على", "التي", "الذي", "كانت", "كان", "هذه", "هذا", "الدراسة", "النتائج", "النتيجة",
+    "المجموعتين", "المجموعة", "بعد", "قبل", "حيث", "كما", "لكن", "فإن", "أنه", "أنها", "عند", "مع", "من", "في"))
+
+
+def _word_numbers(text):
+    """The numbers a text writes as words, with the words that carry them: ("thirty percent", 30.0)."""
+    s = claims.ARABIC_DIACRITICS.sub("", claims.normalize_digits(str(text or "")))
+    out = []
+    for pos, v in claims._word_hits(s):
+        m = WORDNUM_RE.match(s, pos)
+        label = m.group(0) if m else str(int(v))
+        parts = label.split()
+        while len(parts) > 1 and parts[-1] in TRAILING_PARTICLES:
+            parts.pop()
+        out.append((" ".join(parts), float(v)))
+    return out
+
+
+def _numbers_with_words(text):
+    """(the token as it is written, its value or None) for every number a text asserts, digits or words."""
+    out = []
+    for tok in NUM_RE.findall(claims.normalize_digits(str(text or ""))):
+        v = _canon(tok)
+        out.append((tok, float(v) if v is not None else None))
+    out.extend(_word_numbers(text))
     return out
 
 
@@ -776,7 +950,12 @@ def check_text(text, results, lang="ar", sources=None):
      - a sentence that cites a source is checked against that source's own abstract: its numbers have to be there, and
        so does any claim word. "Hassan (2020) also found a significant difference" is refused unless Hassan's abstract
        says so, because the student's own significance is not Hassan's finding;
-     - a citation with nothing around it is not a sentence, and an unparsable number is refused rather than skipped;
+     - a cited sentence describes the cited study only: one that says the study agrees with, is in line with or
+       confirms this research is refused, because the student's own result belongs in the engine's sentences;
+     - the direction word has to sit near the thing the sentence is about in that abstract, and an abstract that puts
+       the opposite direction there refuses the claim rather than licensing it;
+     - a citation with nothing around it is not a sentence, and an unparsable number is refused rather than skipped,
+       and a number written in words is read the same way as one written in digits;
      - "significant" has to agree with what was computed: a test that did not run cannot be called significant, and a
        direction is checked against the mean the sentence names, in a t test where a sign means something.
     """
@@ -784,6 +963,7 @@ def check_text(text, results, lang="ar", sources=None):
     allowed = allowed_numbers(results)
     own = set(_norm_sent(paragraph(r, lang)) for r in (results or []))
     unexplained, unattributed, unevidenced, fragments, unknown = [], [], [], [], []
+    compared, contradicted = [], []
     own_bodies = []
 
     for sent in _sentences(text):
@@ -798,20 +978,28 @@ def check_text(text, results, lang="ar", sources=None):
                 continue
             texts = [str((s or {}).get("text") or "") for s in matched]
             pool = _pool_numbers(texts)
-            for tok in NUM_RE.findall(body):
-                v = _canon(tok)
+            for tok, v in _numbers_with_words(body):
                 if v is None or round(v, 6) not in pool:
                     unattributed.append(tok)
-            for kind in ("sig", "up", "down", "dir"):
-                for w, _pos in _asserted(body, lang, kind):
-                    if not _evidenced(texts, kind, lang):
-                        unevidenced.append(w)
+            sig_words = [w for w, _pos in _asserted(body, lang, "sig")]
+            if sig_words and not _evidenced(texts, "sig"):
+                unevidenced.extend(sig_words)
+            dir_words = [w for w, _pos in _asserted(body, lang, "dir")]
+            if dir_words and not _evidenced(texts, "dir"):
+                unevidenced.extend(dir_words)
+            ok_dir, why = _dir_check(texts, body, lang)
+            if not ok_dir:
+                if why == "contradiction":
+                    contradicted.append(_claims_direction(body, lang) or "direction")
+                else:
+                    unevidenced.extend([w for w, _pos in _asserted(body, lang, "up")
+                                        + _asserted(body, lang, "down")])
+            compared.extend(m for m, _pos in _agreement(body))
             if not _has_content(body):
                 fragments.append(sent.strip())
             continue
         own_bodies.append(body)
-        for tok in NUM_RE.findall(body):
-            v = _canon(tok)
+        for tok, v in _numbers_with_words(body):
             if v is None or round(v, 6) not in allowed:
                 unexplained.append(tok)
 
@@ -824,7 +1012,15 @@ def check_text(text, results, lang="ar", sources=None):
         direction_claim = direction_claim or _claims_direction(b, lang)
         direction_bad = direction_bad or _direction_reason(b, results, lang)
 
+    unevidenced = list(dict.fromkeys(unevidenced))
+    compared = list(dict.fromkeys(compared))
     reasons = []
+    if compared:
+        reasons.append(("a cited sentence compares the study with the student's own result: %s" if en else
+                        "جملة فيها استشهاد بتقارن الدراسة بنتيجة البحث نفسه: %s") % ", ".join(compared[:3]))
+    if contradicted:
+        reasons.append(("the cited abstract reports the opposite direction: %s" if en else
+                        "ملخص المصدر المستشهد بيه بيقول الاتجاه العكسي: %s") % ", ".join(contradicted[:2]))
     if unexplained:
         reasons.append(("numbers no computed result carries: %s" if en else
                         "أرقام مفيش نتيجة محسوبة جابتا: %s") % ", ".join(unexplained[:6]))
@@ -850,6 +1046,7 @@ def check_text(text, results, lang="ar", sources=None):
         reasons.append(direction_bad)
     return {"ok": not reasons, "unexplained": unexplained, "unattributed": unattributed,
             "unevidenced": unevidenced, "fragments": fragments, "unknown_citations": unknown,
+            "compared": compared, "contradicted": contradicted,
             "significance_claim": said_sig, "direction_claim": direction_claim, "reasons": reasons}
 
 

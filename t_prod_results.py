@@ -172,7 +172,7 @@ ok("t(8) = 4.00" in sec_c.text and sec_c.deliverable() is True,
 
 # the number in one sentence and the citation in the next: the number sentence is refused on its own, and the
 # citation is judged on its own words, which is what the manifest flag records without costing the discussion
-SPLIT = "أظهرت النتائج فروقاً دالة عند 4.00. وتتفق النتيجة مع ما وجده (Hassan, 2020)."
+SPLIT = "أظهرت النتائج فروقاً دالة عند 4.00. وذكر (Hassan, 2020) أن التحصيل زاد 45%."
 w_s = Writer(SPLIT, SPLIT)
 sec_s = results.produce_results_section("أثر التدخل", [T], SOURCES, w_s, lang="ar")
 ok("دالة عند 4.00" not in sec_s.text, "the sentence carrying the engine's number is not printed", sec_s.text[-200:])
@@ -218,6 +218,29 @@ ok(m["results"][0]["inputs"]["a"] == [5, 6, 7, 8, 9], "the data behind it is in 
    m["results"][0]["inputs"])
 ok(m["lines"] and "t(8)" in m["lines"][0], "and the exact sentence that was printed", m["lines"])
 ok(m["narrative"]["engine"], "the discussion's own manifest is attached", m["narrative"] and m["narrative"]["engine"])
+
+# ---------------------------------------------------------------- the figure in words never reaches the page
+ATTACK_AR = Writer("\u0648\u062c\u062f (Hassan, 2020) \u0623\u0646 \u062e\u0645\u0633\u064a\u0646 \u0641\u064a \u0627\u0644\u0645\u0627\u0626\u0629 \u0645\u0646 \u0627\u0644\u0637\u0644\u0627\u0628 \u062a\u062d\u0633\u0646\u0648\u0627.")
+sec_attack = results.produce_results_section("\u0623\u062b\u0631 \u0627\u0644\u062a\u062f\u062e\u0644", [T], SOURCES, ATTACK_AR, lang="ar")
+ok("\u062e\u0645\u0633\u064a\u0646" not in sec_attack.text,
+   "an invented figure written in words does not reach the results section", sec_attack.text[:300])
+ok(any(("\u062e\u0645\u0633\u064a\u0646" in str(d.get("reason") or "")) or ("50" in str(d.get("reason") or ""))
+       for d in sec_attack.dropped),
+   "and the sentence is dropped with the figure named", sec_attack.dropped)
+ATTACK_EN = Writer("Hassan (2020) found that half of the students improved.")
+sec_attack_en = results.produce_results_section("Vocabulary retention", [T], SOURCES, ATTACK_EN, lang="en")
+ok("half of the students" not in sec_attack_en.text,
+   "the same in English, end to end", sec_attack_en.text[:300])
+ATTACK_AGREE = Writer("In line with Hassan (2020), the experimental group improved.")
+sec_agree = results.produce_results_section("Vocabulary retention", [T], SOURCES, ATTACK_AGREE, lang="en")
+ok("In line with" not in sec_agree.text,
+   "a sentence that lines the study up with the research's own result does not reach the page",
+   sec_agree.text[:300])
+ok(any("agrees with or is in line" in str(d.get("reason") or "") for d in sec_agree.dropped),
+   "and it is dropped with the comparison named", [d.get("reason") for d in sec_agree.dropped])
+ok(sec_attack.final_check["ok"] is True,
+   "and what is left on the page still passes the final check", sec_attack.final_check)
+
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))

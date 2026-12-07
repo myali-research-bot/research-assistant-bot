@@ -190,7 +190,18 @@ def why(status, lang="ar"):
     return (WHY_EN if str(lang).lower().startswith("en") else WHY_AR).get(status, status)
 
 
-def bind_sentence(sentence, sources, engine_numbers=None):
+# a cited sentence describes the cited study only. Saying the study agrees with, is in line with or confirms this
+# research is a claim about the comparison, and the abstract is not evidence for it: the student's own result lives in
+# the engine's own sentences
+COMPARES_WHY = {
+    "ar": "جملة فيها استشهاد بتتكلم عن الدراسة المستشهد بيها بس: دي بتقول إن الدراسة متفقة مع نتيجة البحث نفسه (%s)، "
+          "وملخص الدراسة مينفعش يشهد على المقارنة دي",
+    "en": "a cited sentence describes the cited study only: this one says the study agrees with or is in line with the "
+          "research's own result (%s), which the abstract cannot support",
+}
+
+
+def bind_sentence(sentence, sources, engine_numbers=None, lang="ar"):
     """One sentence -> its binding record. Nothing is assumed about a source the sentence does not cite."""
     s = str(sentence or "").strip()
     rec = {"text": s, "status": UNCITED, "sources": [], "citations": [], "missing": [], "years": [],
@@ -228,6 +239,15 @@ def bind_sentence(sentence, sources, engine_numbers=None):
     if unmatched:
         rec["status"] = UNKNOWN_SOURCE
         rec["why"] = why(UNKNOWN_SOURCE) + ": " + "; ".join(unmatched[:3])
+        return rec
+
+    from . import stats as _stats
+    agrees = _stats._agreement(claims.strip_citations(s))
+    if agrees:
+        markers = [m for m, _pos in agrees[:3]]
+        rec["status"] = UNSUPPORTED
+        rec["flags"].append("compares:" + ",".join(markers))
+        rec["why"] = COMPARES_WHY["en" if str(lang).lower().startswith("en") else "ar"] % ", ".join(markers)
         return rec
 
     with_text = [x for x in bound if str(x.get("text") or "").strip()]
@@ -270,7 +290,7 @@ def bind_text(text, sources, lang="ar", engine_numbers=None):
     judged one by one, because a number in the writer's prose can never reach a reader anyway (uncited it is UNCITED,
     cited it is ENGINE_NUMBER), and the misleading case carries no number at all - which is what check_text is for.
     """
-    recs = [bind_sentence(s, sources, engine_numbers) for s in split_sentences(text)]
+    recs = [bind_sentence(s, sources, engine_numbers, lang) for s in split_sentences(text)]
     leaked = [r["text"] for r in recs if r["status"] == ENGINE_NUMBER]
     counts = {k: 0 for k in STATUSES}
     for r in recs:

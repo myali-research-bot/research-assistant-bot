@@ -137,7 +137,7 @@ r = bind.bind_sentence("Hassan (2020) found t(18) = 2.10, p = 0.004.", S)
 ok(r["status"] != bind.ENGINE_NUMBER, "with no engine values declared, no sentence is marked as carrying one", r)
 
 # ---------------------------------------------------------------- a section that leaks an engine number is flagged
-SPLIT = "أظهرت النتائج فروقاً دالة عند 4.00. وتتفق النتيجة مع ما وجده (Hassan, 2020)."
+SPLIT = "أظهرت النتائج فروقاً دالة عند 4.00. وذكر (Hassan, 2020) أن التحصيل زاد 45% في 3 مدارس."
 sec_split = bind.bind_text(SPLIT, S, "ar", engine_numbers={4.0})
 ok(sec_split["contaminated"] is True,
    "a section that puts an engine number in the writer's own prose is recorded as contaminated", sec_split["counts"])
@@ -196,6 +196,19 @@ n_ar = bind.note(res["counts"], "ar")
 ok("مفيش ملخص" in n_ar, "the Arabic note says how many could not be checked", n_ar)
 n_en = bind.note(res["counts"], "en")
 ok("could not be checked" in n_en, "the English note says it too", n_en)
+
+# ---------------------------------------------------------------- a cited sentence describes the cited study only
+agree = bind.bind_sentence("\u0648\u062a\u062a\u0641\u0642 \u0627\u0644\u0646\u062a\u064a\u062c\u0629 \u0645\u0639 \u0645\u0627 \u0648\u062c\u062f\u0647 (Hassan, 2020).", S)
+ok(agree["status"] == bind.UNSUPPORTED and any(f.startswith("compares:") for f in agree["flags"]),
+   "a cited sentence saying the study agrees with this research is refused", agree)
+ok(not bind.deliverable(agree), "and cannot be printed")
+for en_sentence in ("Our result agrees with what Hassan (2020) found.",
+                    "In line with Hassan (2020), the experimental group improved."):
+    rec = bind.bind_sentence(en_sentence, S, lang="en")
+    ok(rec["status"] == bind.UNSUPPORTED, "refused in English: %s" % en_sentence[:46], rec)
+ok(bind.bind_sentence("\u0648\u062c\u062f (Hassan, 2020) \u0623\u0646 \u0627\u0644\u062a\u062d\u0635\u064a\u0644 \u0632\u0627\u062f 45% \u0641\u064a 3 \u0645\u062f\u0627\u0631\u0633.", S)["status"] == bind.SUPPORTED,
+   "while a sentence about the study's own finding is still supported")
+
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))

@@ -35,7 +35,9 @@ work, retraction gate). A work that failed it never reaches the writer, so it ca
   study's finding. A section that leaks an engine number into the writer's own prose is recorded as `contaminated`
   in its manifest, which is a fact about how the writer worked; the sentences are still judged one by one, because a
   leaked number can never reach a reader and the misleading case is a sentence with no number at all, which is what
-  `check_text` is for.
+  `check_text` is for. A cited sentence also describes the cited study and nothing else: one that says the study
+  agrees with, is in line with or confirms the research's own result is refused, because the abstract cannot support a
+  comparison with the student's own numbers.
 - `production.py` - `produce_section()`: prompt with the rules and only the verified sources, bind the answer, one
   repair pass with the refused sentences and the reason for each, drop what still fails, return a `Section` with
   counts and a JSON manifest.
@@ -51,8 +53,11 @@ work, retraction gate). A work that failed it never reaches the writer, so it ca
   fails it, and a `from_source` refusal is re-checked through `from_source` so its reason can be printed),
   `check_text()` (a number in the engine's own sentence is the engine's; anywhere else it has to be a value the engine
   computed; in a sentence that cites a source both the numbers and the claim words - significance, direction - have to
-  be in that source's own abstract, a citation with nothing around it is refused, an unparsable number is refused, and
-  a direction is checked only against the mean the sentence names in a t test, where a sign means something),
+  be in that source's own abstract, a citation with nothing around it is refused, an unparsable number is refused and a
+  number written in words is read as the number it is (خمسين في المائة, half, 1.2 million, two thirds), a sentence that
+  says the study agrees with this research is refused, and a direction is checked only against the mean the sentence
+  names in a t test, where a sign means something; in a cited sentence the direction word has to sit near the thing the
+  sentence is about in that abstract, and an abstract that puts the opposite direction there refuses the claim),
   `from_source()` (an effect size recomputed
   from values a study reports, only when its abstract reports them as those values - a mean as a mean, an SD as an
   SD, an n as an n - and only then does the sentence say "recomputed from the reported values").

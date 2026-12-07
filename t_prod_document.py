@@ -187,7 +187,7 @@ ok(par_less["same_claims"] is False and par_less["ok"] is False,
    "a number claimed in Arabic and absent from English is a parity failure", par_less)
 ok(any("different numbers" in r for r in par_less["reasons"]), "and the difference is named in numbers",
    par_less["reasons"])
-ok(document.section_facts(body)["numbers"] == {45.0, 3.0, 250.0, 2020.0, 2019.0},
+ok(document.section_facts(body)["numbers"] == {45.0, 3.0, 250.0, 2020.0, 2019.0, 4.0},
    "a section's facts are the numbers it prints, citation years included", document.section_facts(body)["numbers"])
 
 r_ar = results.produce_results_section("التحصيل اللغوي", [stats.t_test([5, 6, 7, 8, 9], [1, 2, 3, 4, 5])], SOURCES,

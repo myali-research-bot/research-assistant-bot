@@ -131,7 +131,7 @@ ok(only_skipped["ok"] is False, "a test that was not run cannot be called signif
 
 CITED = [{"id": "S1", "doi": "10.1/a", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
           "text": "The intervention raised retention by 45% in 3 schools."}]
-year_ok = stats.check_text("اتفق مع ما ذكره (Hassan, 2020) عن الفرق.", res, sources=CITED)
+year_ok = stats.check_text("درس (Hassan, 2020) التحصيل في المدارس.", res, sources=CITED)
 ok(year_ok["ok"] is True, "a citation year is not read as a statistic", year_ok)
 ok(stats.check_text("اتفق مع ما ذكره (Hassan, 2020) عن الفرق.", res)["ok"] is False,
    "and a citation with no source list to resolve it against is refused, not waved through")
@@ -308,7 +308,7 @@ ok(ci_gate["ok"] is False and "95" in ci_gate["unexplained"],
 
 # ---------------------------------------------------------------- a claim is only as good as the source that made it
 HASSAN_NOSIG = {"id": "S1", "doi": "10.1/a", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
-                "text": "The intervention raised retention by 45% after four weeks."}
+                "text": "The intervention was tried in 3 schools over four weeks."}
 OKAFOR_SIG = {"id": "S2", "doi": "10.1/b", "surname": "Okafor", "authors": ["Okafor, Chidi"], "year": 2019,
               "text": "A significant difference was found between the groups; the experimental group scored higher."}
 cited_sig = stats.check_text("وجد (Hassan, 2020) فرقاً دالاً إحصائياً.", [t], sources=[HASSAN_NOSIG])
@@ -319,8 +319,8 @@ ok(stats.check_text("Hassan (2020) reported a significant difference between the
    "the same in English", stats.check_text("Hassan (2020) reported a significant difference between the groups.",
                                            [t], "en", sources=[HASSAN_NOSIG]))
 cited_dir = stats.check_text("والفرق في نفس اتجاه ما وجده (Hassan, 2020).", [t], sources=[HASSAN_NOSIG])
-ok(cited_dir["ok"] is False, "a direction the cited abstract never reports is refused too", cited_dir)
-ok(cited_dir["unevidenced"], "and that claim word is named", cited_dir["unevidenced"])
+ok(cited_dir["ok"] is False, "a sentence saying the result is in the study's direction is refused", cited_dir)
+ok(cited_dir["compared"], "and the phrase that did it is named", cited_dir["compared"])
 bare = stats.check_text("(Hassan, 2020).", [t], sources=[HASSAN_NOSIG])
 ok(bare["ok"] is False and bare["fragments"], "a citation on its own is not a sentence", bare)
 ok(stats.check_text("وجد (Okafor, 2019) فرقاً دالاً إحصائياً.", [t], sources=[OKAFOR_SIG])["ok"] is True,
@@ -365,6 +365,87 @@ ok("does not report these values as such" in sec_ref.text,
    "a from_source refusal reaches the results section with its own reason", sec_ref.text[:300])
 ok(not [d for d in sec_ref.dropped if d.get("kind") == "result"],
    "and is not dropped as unverified", sec_ref.dropped)
+
+
+# ---------------------------------------------------------------- the third review: what a writer could still print
+HASSAN45 = {"id": "S3", "doi": "10.1/c", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
+            "text": "The intervention raised retention by 45% after four weeks."}
+for attack in ("\u0648\u062c\u062f (Hassan, 2020) \u0623\u0646 \u062e\u0645\u0633\u064a\u0646 \u0641\u064a \u0627\u0644\u0645\u0627\u0626\u0629 \u0645\u0646 \u0627\u0644\u0637\u0644\u0627\u0628 \u062a\u062d\u0633\u0646\u0648\u0627.",
+               "Hassan (2020) found that half of the students improved.",
+               "Hassan (2020) found that thirty percent of students improved.",
+               "Our result agrees with what Hassan (2020) found.",
+               "In line with Hassan (2020), the experimental group improved."):
+    got = stats.check_text(attack, [t], sources=[HASSAN45])
+    ok(got["ok"] is False, "refused: %s" % attack[:58], got)
+words_attack = stats.check_text("\u0648\u062c\u062f (Hassan, 2020) \u0623\u0646 \u062e\u0645\u0633\u064a\u0646 \u0641\u064a \u0627\u0644\u0645\u0627\u0626\u0629 \u0645\u0646 \u0627\u0644\u0637\u0644\u0627\u0628 \u062a\u062d\u0633\u0646\u0648\u0627.",
+                             [t], sources=[HASSAN45])
+ok(any("\u062e\u0645\u0633\u064a\u0646" in x for x in words_attack["unattributed"]),
+   "and the invented figure written in words is named", words_attack["unattributed"])
+ok(stats.check_text("\u0648\u062c\u062f (Hassan, 2020) \u0623\u0646 45% \u0645\u0646 \u0627\u0644\u0637\u0644\u0627\u0628 \u062a\u062d\u0633\u0646\u0648\u0627.", [t],
+                    sources=[HASSAN45])["ok"] is True,
+   "while the figure the abstract reports passes in digits")
+ok(stats.check_text("\u0648\u062c\u062f (Hassan, 2020) \u0623\u0646 \u062e\u0645\u0633\u0629 \u0648\u0623\u0631\u0628\u0639\u064a\u0646 \u0641\u064a \u0627\u0644\u0645\u0627\u0626\u0629 \u0645\u0646 \u0627\u0644\u0637\u0644\u0627\u0628 \u062a\u062d\u0633\u0646\u0648\u0627.",
+                    [t], sources=[HASSAN45])["ok"] is True,
+   "and in words, because the words are the same number")
+uncited_words = stats.check_text("\u062a\u062d\u0633\u0646 \u062e\u0645\u0633\u0648\u0646 \u0641\u064a \u0627\u0644\u0645\u0627\u0626\u0629 \u0645\u0646 \u0627\u0644\u0637\u0644\u0627\u0628.", [t])
+ok(uncited_words["ok"] is False and any("\u062e\u0645\u0633\u0648\u0646" in x for x in uncited_words["unexplained"]),
+   "an uncited figure in words is refused too", uncited_words)
+ok(stats.check_text("Thirty percent of the students improved.", [t], "en")["ok"] is False,
+   "and the same in English")
+ok(stats.check_text("This result agrees with the previous work.", [t])["ok"] is True,
+   "the same words without a citation are not an agreement claim about a study")
+
+# ---------------------------------------------------------------- the marks a reader does not read as letters
+diacritic = stats.check_text("\u0648\u062c\u062f (Hassan, 2020) \u0641\u0631\u0642\u0627\u064b \u062f\u064e\u0627\u0644\u064e\u0651\u0629 \u0625\u062d\u0635\u0627\u0626\u064a\u0627\u064b.",
+                             [t], sources=[HASSAN_NOSIG])
+ok(diacritic["significance_claim"] is True and diacritic["ok"] is False,
+   "a claim word carrying its harakat is the same word", diacritic)
+tatweel = stats.check_text("\u0648\u062c\u062f (Hassan, 2020) \u0641\u0631\u0642\u0627\u064b \u062f\u0627\u0644\u0640\u0640\u0629 \u0625\u062d\u0635\u0627\u0626\u064a\u0627\u064b.",
+                           [t], sources=[HASSAN_NOSIG])
+ok(tatweel["significance_claim"] is True and tatweel["ok"] is False,
+   "and with a tatweel stretched through it", tatweel)
+both_tests = stats.check_text("\u0643\u0644\u0627 \u0627\u0644\u0627\u062e\u062a\u0628\u0627\u0631\u064a\u0646 \u0643\u0627\u0646\u0627 \u062f\u0627\u0644\u064a\u0646.", [nonsig])
+ok(both_tests["significance_claim"] is True and both_tests["ok"] is False,
+   "\u0643\u0644\u0627 is both, and stripping its kaf does not make the sentence negative", both_tests)
+falam = stats.check_text("\u0627\u0644\u0646\u062a\u064a\u062c\u0629 \u0641\u0644\u0645 \u062a\u0643\u0646 \u062f\u0627\u0644\u0629 \u0625\u062d\u0635\u0627\u0626\u064a\u0627\u064b.", [nonsig])
+ok(falam["significance_claim"] is False and falam["ok"] is True, "and \u0641\u0644\u0645 still is a negation", falam)
+
+# ---------------------------------------------------------------- the direction words a student writes
+for w in ("increase", "increased", "rose", "improved", "gained", "outperform", "superior", "exceeds", "highest"):
+    ok(bool(stats._asserted("the experimental group %s" % w, "en", "up")), "'%s' says a direction, up" % w)
+for w in ("decrease", "decreased", "fell", "lower", "fewer"):
+    ok(bool(stats._asserted("the experimental group %s" % w, "en", "down")), "'%s' says a direction, down" % w)
+for w in ("\u0632\u064a\u0627\u062f\u0629", "\u0632\u0627\u062f\u062a", "\u0627\u0631\u062a\u0641\u0639", "\u062a\u062d\u0633\u0646"):
+    ok(bool(stats._asserted("\u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 \u0627\u0644\u062a\u062c\u0631\u064a\u0628\u064a\u0629 %s" % w, "ar", "up")),
+       "'%s' says a direction, up, in Arabic" % w)
+for w in ("\u0627\u0646\u062e\u0641\u0636", "\u0627\u0646\u062e\u0641\u0636\u062a", "\u064a\u0646\u062e\u0641\u0636", "\u0623\u0642\u0644"):
+    ok(bool(stats._asserted("\u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 \u0627\u0644\u062a\u062c\u0631\u064a\u0628\u064a\u0629 %s" % w, "ar", "down")),
+       "'%s' says a direction, down, in Arabic" % w)
+ok(stats._claims_direction("the experimental group scored more than the control", "en") == "up",
+   "'more than' is a direction, though it is two words")
+ok(stats._claims_direction("the experimental group scored less than the control", "en") == "down",
+   "and so is 'less than'")
+ok(stats._claims_direction("more than 40 students took part", "en") is None,
+   "while 'more than' in front of a count counts people and claims no direction")
+not_only = stats.check_text("the post-test gap was not only significantly higher but also larger", [nonsig], "en")
+ok(not_only["significance_claim"] is True, "'not only' negates nothing", not_only)
+
+# ---------------------------------------------------------------- a direction word has to be about the right thing
+RET = {"id": "S4", "doi": "10.1/d", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
+       "text": "Retention was higher in the intervention group than in the control group."}
+ok(stats.check_text("Retention was higher in the intervention group (Hassan, 2020).", [t], "en",
+                    sources=[RET])["ok"] is True,
+   "a direction the abstract says about the thing the sentence names is licensed")
+other_var = stats.check_text("Attendance was higher (Hassan, 2020).", [t], "en", sources=[RET])
+ok(other_var["ok"] is False and other_var["unevidenced"],
+   "a direction about something the abstract never mentions is refused", other_var)
+LOW = {"id": "S5", "doi": "10.1/e", "surname": "Okafor", "authors": ["Okafor, Chidi"], "year": 2019,
+       "text": "The control group scored lower than the experimental group."}
+contra = stats.check_text("The control group scored higher (Okafor, 2019).", [t], "en", sources=[LOW])
+ok(contra["ok"] is False and contra["contradicted"],
+   "and an abstract that reports the opposite direction refuses the claim", contra)
+ok(stats.check_text("The control group scored lower (Okafor, 2019).", [t], "en", sources=[LOW])["ok"] is True,
+   "while the direction it does report passes")
 
 
 print()

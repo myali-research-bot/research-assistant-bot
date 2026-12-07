@@ -29,12 +29,15 @@ def _numbers_in(text):
     """The numbers a piece of text asserts, as values. 45, ٤٥ and 45.0 are the same claim.
 
     A token that looks like a number and cannot be read as one ("1,2,3") is kept as it stands rather than dropped: a
-    parity check that silently forgot it would pass two documents that say different things.
+    parity check that silently forgot it would pass two documents that say different things. A number written in words
+    is read as the number it is, so "forty-five percent" and "45%" cannot pass as the same claim written twice.
     """
     out = set()
     for tok in NUM_RE.findall(claims.normalize_digits(str(text or ""))):
         v = claims._value(tok)
         out.add(round(float(v), 6) if v is not None else tok)
+    for v in claims.word_numbers_in(str(text or "")):
+        out.add(round(float(v), 6))
     return out
 
 
