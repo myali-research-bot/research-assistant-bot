@@ -68,6 +68,8 @@ jobs:
             python -u "$t.py"
             echo "::endgroup::"
           done
+      - name: LibreOffice, so the CV suite can build the PDF it checks
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libreoffice-writer poppler-utils >/dev/null
       - name: CV suite (it needs the local store, like the step above)
         env:
           PYTHONPATH: ${{ github.workspace }}   # t_cv imports store/bot from the repo root
