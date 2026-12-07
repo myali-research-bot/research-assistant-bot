@@ -730,13 +730,53 @@ def _sentence_end(text, pos):
 # the teachers and asserts the pupils, and "was not longitudinal, but it was a survey" denies the design and keeps the
 # survey. The same words end the reach of a denial over a number.
 DENIAL_ENDS = (" but ", " although ", " though ", " while ", " whereas ", " however ", " yet ",
-               " \u0644\u0643\u0646 ", " \u0644\u0643\u0646\u0651 ", " \u0628\u064a\u0646\u0645\u0627 ",
-               " \u0625\u0644\u0627 ", " \u063a\u064a\u0631 \u0623\u0646 ", " \u0628\u0644 ")
+               " \u0628\u064a\u0646\u0645\u0627 ", " \u0625\u0644\u0627 ", " \u063a\u064a\u0631 \u0623\u0646 ",
+               " \u0628\u0644 ")
+# "\u0644\u0643\u0646" carries its subject as a suffix ("\u0644\u0643\u0646\u0647\u0627"), so it is matched at a
+# word start rather than between spaces
+DENIAL_END_RE = re.compile("(?<![\u0621-\u064A])\u0644\u0643\u0646")
+
+
+def _last_contrast(tail):
+    """Where the last contrast word in this text starts, or -1 when it holds none."""
+    cuts = [tail.rfind(m) for m in DENIAL_ENDS] + [m.start() for m in DENIAL_END_RE.finditer(tail)]
+    return max(cuts) if cuts else -1
 
 # the sentence forms that ask or suppose rather than assert: a question mark, an inverted verb at the head of the
 # sentence ("Was the study longitudinal."), or a word that opens the question or the condition
 ASK_FIRST = ("if", "whether", "was", "were", "is", "are", "did", "does", "do", "has", "have", "had", "can", "could",
              "should", "would", "will", "\u0647\u0644", "\u0644\u0648", "\u0625\u0630\u0627", "\u0627\u0630\u0627")
+# the clauses a sentence can open with and close at a comma: the subordinate clause is its own scope, so a denial or a
+# question inside it does not govern the main clause ("While the study did not examine teachers, it surveyed 200
+# pupils"; "If the study was longitudinal, it surveyed 200 teachers")
+SUBORDINATORS = ("if", "whether", "when", "while", "although", "though", "whereas", "because", "since", "after",
+                 "before", "unless", "until", "once",
+                 "\u0644\u0648", "\u0625\u0630\u0627", "\u0627\u0630\u0627", "\u0628\u064a\u0646\u0645\u0627",
+                 "\u0639\u0646\u062f\u0645\u0627", "\u0631\u063a\u0645", "\u0628\u0639\u062f", "\u0642\u0628\u0644")
+
+# a verb or a word that denies what it names, so a clause that carries one offers nothing: "but avoided longitudinal
+# work" does not offer the longitudinal work, and "but ignored pupils" does not offer the pupils
+NEGATIVE_VERBS = ("avoid", "avoids", "avoided", "ignor", "lack", "lacks", "lacked", "fail", "fails", "failed",
+                  "exclud", "omitt", "neglect", "refus", "reject", "disput", "doubt", "denied", "denies",
+                  "neither", "nor", "without", "absent", "unable", "hardly", "barely", "scarcely",
+                  "\u062a\u062c\u0646\u0628", "\u0623\u0647\u0645\u0644", "\u0627\u0647\u0645\u0644",
+                  "\u0628\u0644\u0627", "\u062f\u0648\u0646", "\u063a\u064a\u0627\u0628", "\u0627\u0646\u0639\u062f\u0627\u0645")
+
+
+def _denies_itself(clause):
+    """True when a clause carries a denial of its own, so nothing in it is offered.
+
+    This is the fail-closed half of the contrast rule. "did not use a survey but avoided longitudinal work" denies the
+    survey and does not offer the longitudinal work either, and "did not examine teachers but ignored pupils" offers
+    neither the teachers nor the pupils. When both sides of a contrast deny, the engine cannot place the denial with
+    confidence, so it offers neither side instead of guessing which one the writer meant.
+    """
+    low = " %s " % str(clause or "").lower()
+    if any(_is_neg(w, "en") or _is_neg(w, "ar") for w, _s, _e in _words(low)):
+        return True
+    return any(v in low for v in NEGATIVE_VERBS)
+
+
 ASK_MARKERS = (" whether ", " if ")
 CLAUSE_SEP = re.compile(r"[;.]|\bbut\b|\band\b|\bwhile\b|\bwhereas\b|\bhowever\b|\u060c|\u061b")
 
@@ -755,10 +795,14 @@ def _asserts_nothing(text, pos):
     if sentence.rstrip().endswith(("?", "\u061f")):
         return True
     first = (_words(sentence) or [("", 0, 0)])[0][0].lower()
-    if first in ASK_FIRST:
-        return True                       # "Was the study longitudinal." asks, with or without the mark
     rel = max(0, pos - start)
-    clause_start = 0
+    if first in ASK_FIRST:
+        cut = sentence.rfind(",", 0, rel)
+        if cut < 0 or first not in SUBORDINATORS:
+            return True                   # "Was the study longitudinal." asks, with or without the mark
+        clause_start = cut + 1            # "If the study was longitudinal, it surveyed 200 teachers": the main clause
+    else:
+        clause_start = 0
     for m in CLAUSE_SEP.finditer(sentence):
         if m.end() <= rel:
             clause_start = m.end()
@@ -783,13 +827,29 @@ def _denied_in(text, pos):
     if _asserts_nothing(text, pos):
         return True                       # a question and a condition assert nothing
     start = _sentence_start(t, pos)
+    sentence = t[start:_sentence_end(t, pos)]
+    first = (_words(sentence) or [("", 0, 0)])[0][0].lower()
+    if first in SUBORDINATORS:
+        cut = sentence.rfind(",", 0, max(0, pos - start))
+        if cut >= 0:
+            # "While the study did not examine teachers, it surveyed 200 pupils": the subordinate clause is its own
+            # scope, so its denial does not reach the main clause that follows the comma
+            start = start + cut + 1
     window = t[start:pos].lower()
-    for w, s0, _e in _words(window):
+    words = _words(window)
+    for idx, (w, s0, _e) in enumerate(words):
         if not (_is_neg(w, "en") or _is_neg(w, "ar")):
             continue
+        if str(w).lower() == "not" and idx + 1 < len(words) and str(words[idx + 1][0]).lower() == "only":
+            continue                      # "not only X but also Y" denies nothing
         if "," in window[:s0] and "," in window[s0:]:
             continue                      # inside a parenthetical: "which was not small"
-        if any(m in window[s0:] for m in DENIAL_ENDS):
+        tail = window[s0:]
+        cut = _last_contrast(tail)
+        if cut >= 0:
+            if _denies_itself(tail[cut:]):
+                # both sides of the contrast deny: the engine cannot place the denial, so it offers neither side
+                return True
             continue                      # "not X but Y": the contrast ends the reach of this denial
         return True
     for m in CONTRAST_MARKERS + OTHER_STUDY_MARKERS:
@@ -809,8 +869,7 @@ def _denied_number(text, pos):
     """
     t = _plain(text)
     window = t[_sentence_start(t, pos):pos]
-    cut = max([window.rfind(","), window.rfind("("), window.rfind(")")]
-              + [window.rfind(m) + len(m) - 1 for m in DENIAL_ENDS])
+    cut = max([window.rfind(","), window.rfind("("), window.rfind(")"), _last_contrast(window)])
     if cut >= 0:
         window = window[cut + 1:]
     return any(_is_neg(w, "en") or _is_neg(w, "ar") for w, _s, _e in _words(window))

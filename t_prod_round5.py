@@ -790,6 +790,70 @@ ok(stats._label_singles("Group 1 did not score higher than Group 2.") == [],
    "a denied comparison ranks nobody and leaves no lone group behind",
    stats._label_singles("Group 1 did not score higher than Group 2."))
 
+# ================================================================ 20. the eleventh review: the denial is fail-closed
+# J1. a contrast does not release a clause that denies something itself
+BOTH_DENY = "The study did not use a survey but avoided longitudinal work; 200 teachers took part."
+ok([d["key"] for d in litreview.designs_in(BOTH_DENY)] == [],
+   "a contrast whose other side denies offers neither side", [d["key"] for d in litreview.designs_in(BOTH_DENY)])
+_rec_j1 = compose.build(src(201, "Salem", 2021, BOTH_DENY), "en")
+ok("longitudinal" not in _rec_j1["text"].lower(), "so no sentence calls it a longitudinal design", _rec_j1["text"])
+ok(compose.verify(_rec_j1, src(201, "Salem", 2021, BOTH_DENY)) is True,
+   "and the sentence the engine does write still checks against the abstract")
+IGNORES = src(202, "Salem", 2021, "The study did not examine teachers but ignored pupils.")
+ok(bind.bind_sentence("Salem (2021) examined pupils.", [IGNORES], lang="en")["status"] == bind.UNSUPPORTED,
+   "a word from the denied clause welded to a word from the denying clause is refused")
+ok(bind.bind_sentence("Salem (2021) ignored pupils.", [IGNORES], lang="en")["status"] == bind.UNSUPPORTED,
+   "and the denying clause on its own is not a finding either")
+RATHER = src(203, "Salem", 2021, "The study did not examine teachers but rather avoided pupils.")
+ok(bind.bind_sentence("Salem (2021) examined pupils.", [RATHER], lang="en")["status"] == bind.UNSUPPORTED,
+   "and 'but rather' denies the same way")
+STILL_ASSERTS = src(204, "Salem", 2021, "The study did not examine teachers, but it surveyed 200 pupils.")
+ok(bind.bind_sentence("Salem (2021) surveyed 200 pupils.", [STILL_ASSERTS], lang="en")["status"] == bind.SUPPORTED,
+   "while a contrast whose other side asserts keeps the assertion")
+ok(bind.bind_sentence("Salem (2021) examined teachers.", [STILL_ASSERTS], lang="en")["status"] == bind.UNSUPPORTED,
+   "and the denied side stays denied")
+AR_BUT2 = ("\u0644\u0645 \u062a\u0641\u062d\u0635 \u0627\u0644\u062f\u0631\u0627\u0633\u0629 "
+           "\u0627\u0644\u0645\u0639\u0644\u0645\u064a\u0646 \u0644\u0643\u0646\u0647\u0627 \u062f\u0631\u0633\u062a "
+           "\u0627\u0644\u0637\u0644\u0627\u0628 \u0641\u064a 200 \u0645\u062f\u0631\u0633\u0629.")
+_AR_W = "\u062f\u0631\u0633\u062a"
+_AR_T = "\u0627\u0644\u0645\u0639\u0644\u0645\u064a\u0646"
+ok(not stats._denied_in(AR_BUT2, AR_BUT2.index(_AR_W)) and stats._denied_in(AR_BUT2, AR_BUT2.index(_AR_T)),
+   "and the Arabic 'لكن' with its suffix ends the denial the same way")
+
+# J2a. "not only X but also Y" asserts both
+ok([d["key"] for d in litreview.designs_in("The study was not only longitudinal but also surveyed 200 teachers.")]
+   == ["longitudinal", "survey"], "not only keeps the design before it",
+   [d["key"] for d in litreview.designs_in("The study was not only longitudinal but also surveyed 200 teachers.")])
+ok([d["key"] for d in litreview.designs_in("The design was not only a survey but also a case study of 200 teachers.")]
+   == ["survey", "case"], "and both designs in a two-design sentence",
+   [d["key"] for d in litreview.designs_in("The design was not only a survey but also a case study of 200 teachers.")])
+
+# J2b/J2c. a subordinate clause that closes at a comma is its own scope
+WHILE_CLAUSE = src(205, "Salem", 2021, "While the study did not examine teachers, it surveyed 200 pupils.")
+ok(bind.bind_sentence("Salem (2021) surveyed 200 pupils.", [WHILE_CLAUSE], lang="en")["status"] == bind.SUPPORTED,
+   "the main clause after a subordinate denial is asserted")
+ok(bind.bind_sentence("Salem (2021) examined teachers.", [WHILE_CLAUSE], lang="en")["status"] == bind.UNSUPPORTED,
+   "and the subordinate denial still denies")
+ok([d["key"] for d in litreview.designs_in("If the study was longitudinal, it surveyed 200 teachers.")] == ["survey"],
+   "a condition that closes at a comma does not swallow the finding after it",
+   [d["key"] for d in litreview.designs_in("If the study was longitudinal, it surveyed 200 teachers.")])
+ok([d["key"] for d in litreview.designs_in("Although the study did not run a trial, it surveyed 200 teachers.")]
+   == ["survey"], "nor does a concession that closes at a comma",
+   [d["key"] for d in litreview.designs_in("Although the study did not run a trial, it surveyed 200 teachers.")])
+
+# the shapes the engine now refuses rather than guesses about: every one of them is a sentence it will not offer
+GUESSED = (("did not use a survey but avoided longitudinal work", BOTH_DENY, "longitudinal", True),
+           ("did not examine teachers but ignored pupils", IGNORES["text"], "pupils", True),
+           ("did not examine teachers but was not a survey",
+            "The study did not examine teachers but was not a survey.", "survey", True),
+           ("while the study did not examine teachers it surveyed 200 pupils",
+            "While the study did not examine teachers it surveyed 200 pupils.", "pupils", True),
+           ("did not examine teachers and it surveyed 200 pupils",
+            "The study did not examine teachers and it surveyed 200 pupils.", "pupils", True))
+for label, text, word, want in GUESSED:
+    ok(stats._denied_in(text, text.lower().index(word)) is want,
+       "refused rather than guessed: %s" % label, stats._denied_in(text, text.lower().index(word)))
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":

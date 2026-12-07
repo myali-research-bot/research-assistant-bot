@@ -242,11 +242,9 @@ MUT = [
  ("R8 the denial scope stops at the sentence", "academic/stats.py",
   "        return i + 1\n    return 0", "        return 0\n    return 0", "t_prod_round5"),
  ("R8 two denials cancel", "academic/stats.py",
-  """        if any(m in window[s0:] for m in DENIAL_ENDS):
-            continue                      # "not X but Y": the contrast ends the reach of this denial
+  """            continue                      # "not X but Y": the contrast ends the reach of this denial
         return True""",
-  """        if any(m in window[s0:] for m in DENIAL_ENDS):
-            continue
+  """            continue
         seen = sum(1 for w2, _a, _b in _words(window) if _is_neg(w2, "en") or _is_neg(w2, "ar"))
         return seen % 2 == 1""", "t_prod_round5"),
  ("R8 a unit the abstract does not give", "academic/compose.py",
@@ -314,14 +312,13 @@ MUT = [
                 continue""", "t_prod_round5"),
  # --- tenth review
  ("R10 a denial reaches past the contrast (words)", "academic/stats.py",
-  """        if any(m in window[s0:] for m in DENIAL_ENDS):
-            continue""",
+  """        if cut >= 0:
+            if _denies_itself(tail[cut:]):""",
   """        if False:
-            continue""", "t_prod_round5"),
+            if _denies_itself(tail[cut:]):""", "t_prod_round5"),
  ("R10 a denial reaches past the contrast (numbers)", "academic/stats.py",
-  """    cut = max([window.rfind(","), window.rfind("("), window.rfind(")")]
-              + [window.rfind(m) + len(m) - 1 for m in DENIAL_ENDS])""",
-  """    cut = max(window.rfind(","), window.rfind("("), window.rfind(")"))""", "t_prod_round5"),
+  '    cut = max([window.rfind(","), window.rfind("("), window.rfind(")"), _last_contrast(window)])',
+  '    cut = max([window.rfind(","), window.rfind("("), window.rfind(")")])', "t_prod_round5"),
  ("R10 one denied word sends the rest of the sentence to the denied pool", "academic/stats.py",
   "        here = denied_pool if _denied_in(body, s0) else pool",
   "        here = denied_pool if _denied_in(body, s0) else pool\n        pool = here", "t_prod_round5"),
@@ -329,15 +326,39 @@ MUT = [
   "    return any(m in clause for m in ASK_MARKERS)", "    return False", "t_prod_round5"),
  ("R10 an inverted verb is not a question", "academic/stats.py",
   """    if first in ASK_FIRST:
-        return True""",
+        cut = sentence.rfind(",", 0, rel)""",
   """    if first in ():
-        return True""", "t_prod_round5"),
+        cut = sentence.rfind(",", 0, rel)""", "t_prod_round5"),
  ("R10 a lone group is not licensed by the abstract's own single", "academic/stats.py",
   "            ranked = any(x == a and kk == k for t in texts for x, kk in _label_singles(t))",
   "            ranked = False", "t_prod_round5"),
  ("R10 a denied comparison is not treated as a lone group", "academic/stats.py",
   "    for a, _k, b in _label_claims(text) + _label_denials(text):",
   "    for a, _k, b in _label_claims(text):", "t_prod_round5"),
+ # --- eleventh review
+ ("R11 a contrast whose other side denies is released", "academic/stats.py",
+  """            if _denies_itself(tail[cut:]):""",
+  """            if False:""", "t_prod_round5"),
+ ("R11 not only denies what follows it", "academic/stats.py",
+  """        if str(w).lower() == "not" and idx + 1 < len(words) and str(words[idx + 1][0]).lower() == "only":
+            continue""",
+  """        if False:
+            continue""", "t_prod_round5"),
+ ("R11 a subordinate denial reaches the main clause", "academic/stats.py",
+  """    if first in SUBORDINATORS:
+        cut = sentence.rfind(",", 0, max(0, pos - start))
+        if cut >= 0:""",
+  """    if False:
+        cut = sentence.rfind(",", 0, max(0, pos - start))
+        if cut >= 0:""", "t_prod_round5"),
+ ("R11 a condition swallows the clause after it", "academic/stats.py",
+  """        cut = sentence.rfind(",", 0, rel)
+        if cut < 0 or first not in SUBORDINATORS:""",
+  """        cut = -1
+        if cut < 0 or first not in SUBORDINATORS:""", "t_prod_round5"),
+ ("R11 the Arabic contrast needs a space after it", "academic/stats.py",
+  "    cuts = [tail.rfind(m) for m in DENIAL_ENDS] + [m.start() for m in DENIAL_END_RE.finditer(tail)]",
+  "    cuts = [tail.rfind(m) for m in DENIAL_ENDS]", "t_prod_round5"),
 ]
 only = sys.argv[1:] or None
 bad = 0
