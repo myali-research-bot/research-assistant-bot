@@ -50,6 +50,12 @@ def texts(cid):
 
 
 def reset():
+    for _t in list(getattr(bot, "_PUMP_TIMERS", {}).values()):   # a timer left by the previous section must not pump this one
+        try: _t.cancel()
+        except Exception: pass
+    getattr(bot, "_PUMP_TIMERS", {}).clear()
+    try: bot.ORDER_OF.clear()
+    except Exception: pass
     bot.active.clear(); bot.QUEUE.clear(); bot.ASTART.clear(); bot.HEAVY_ACT[0] = 0
     try: bot._HEAVY_LAST.clear()
     except Exception: pass
@@ -109,14 +115,40 @@ for _ in range(6):
 print("     three-customer order:", order2)
 ok(order2[:3] == ["A1", "B1", "C1"], "with three customers every turn comes before the backlog continues", order2)
 
-# 4. the queue limit holds per customer, with heavy work only
+# 4. a flood of requests is never refused: each one is kept and told so, and each one runs in the end
+#    bot.py:778 - QMAX is how much of a chat's backlog is shown as one block, not a refusal point: "a request is never
+#    refused at it (see start_or_queue)". The old check here proved the opposite (a cap at QMAX plus a "queue is full"
+#    notice), which is the policy 0002 removed on purpose.
 reset()
-heavy(A, "A1")
-for i in range(bot.QMAX + 5): heavy(A, "x%d" % i)
-ok(len(bot.QUEUE.get(A, [])) == bot.QMAX, "a flood of heavy requests is capped at the queue limit", len(bot.QUEUE.get(A, [])))
-ok(any(("الطابور وصل" in t or "مش قادر أستقبل طلب جديد" in t) for t in texts(A)), "and the customer is told the queue is full, in the words the bot uses now", texts(A)[-1:])
+FLOOD = 15
+for i in range(FLOOD): heavy(A, "x%d" % i)
+running = [it["label"] for c, it in STARTED]
+q = list(bot.QUEUE.get(A, []) or [])
+_now = time.time()
+deferred = [it for it in q if float(it.get("defer_until") or 0) > _now]   # kept, waiting for capacity to come back
+waiting = [it for it in q if not (float(it.get("defer_until") or 0) > _now)]
+ok(len(running) == 1, "the first request of a flood starts at once", running)
+ok(len(running) + len(waiting) + len(deferred) == FLOOD,
+   "no request is refused: %d running + %d waiting + %d deferred = %d sent" % (len(running), len(waiting), len(deferred), FLOOD),
+   (len(running), len(waiting), len(deferred)))
+kept = set(running) | {it["label"] for it in q}
+ok(kept == {"x%d" % i for i in range(FLOOD)}, "all %d requests are still accounted for, none lost silently" % FLOOD, sorted(kept))
+ok(not any(("الطابور وصل" in t or "مش قادر أستقبل طلب جديد" in t) for t in texts(A)),
+   "the customer is never told the queue is full", texts(A)[-1:])
+ok(sum(1 for t in texts(A) if "تم الاستلام" in t) == len(q), "every kept request got its own «تم الاستلام» card",
+   [t[:40] for t in texts(A)])
 light(Cn, "C-light")
 ok(any(c == Cn for c, it in STARTED), "a third customer is unaffected by that flood")
+# the ones past the old limit are not just held: they run later, in the order they arrived, on their own chat
+seen = [running[0]] if running else []
+cur = A
+for _ in range(FLOOD + 2):
+    STARTED.clear(); finish(cur)
+    st = [(c, it) for c, it in STARTED if it["fn"] == HEAVY]
+    if not st: break
+    seen.append(st[0][1]["label"]); cur = st[0][0]
+ok(seen == ["x%d" % i for i in range(FLOOD)], "every request in the flood runs in the end, in arrival order", seen)
+ok(not bot.QUEUE.get(A), "and the queue is empty when the flood is done", bot.QUEUE.get(A))
 
 # 5. a batch of requests from one message: they queue, run one at a time, and block nobody else
 reset()
@@ -125,6 +157,35 @@ light(B, "B-light")
 ok(any(c == B for c, it in STARTED), "a batch from one customer does not stop another customer's request")
 ok(bot.HEAVY_ACT[0] == 1, "the batch runs one heavy build at a time", bot.HEAVY_ACT[0])
 ok(len(bot.QUEUE.get(A, [])) == 2, "the rest of the batch waits in order", bot.QUEUE.get(A, []))
+
+# 6. a request that finds no capacity waits on a bounded schedule, however deep the backlog behind it
+#    DEFER_FIRST/DEFER_CAP/DEFER_MAX in bot.py: the wait doubles from 30 minutes but never passes 12 hours, the customer
+#    is told in plain words at the last try, and the chat keeps one timer and one stored record - not one per request.
+reset()
+item = {"fn": HEAVY, "spec": {"_paid": None}, "label": "d0"}   # nothing paid yet: release_holds must stay quiet
+bot._defer_item(A, dict(item))
+waits, tries = [], []
+for _ in range(12):
+    q = bot.QUEUE.get(A) or []
+    it = q.pop(0)                                    # taken out to run, then put back because there was no capacity
+    if not q: bot.QUEUE.pop(A, None)
+    bot._defer_item(A, it)
+    head = (bot.QUEUE.get(A) or [{}])[0]
+    waits.append(round(float(head.get("defer_until") or 0) - time.time(), 1))
+    tries.append(int(head.get("tries") or 0))
+    if len(bot.QUEUE.get(A) or []) != 1: break
+ok(len(bot.QUEUE.get(A) or []) == 1, "a deferred request is put back once, never copied", len(bot.QUEUE.get(A) or []))
+ok(all(bot.DEFER_FIRST - 2 <= w <= bot.DEFER_CAP + 2 for w in waits), "every wait is between DEFER_FIRST and DEFER_CAP", waits)
+ok(max(waits) <= bot.DEFER_CAP + 2 and waits[-1] <= bot.DEFER_CAP + 2, "the wait stops growing at the 12-hour cap", waits[-3:])
+ok(tries == sorted(tries) and tries[-1] == 13, "the try count keeps counting past the cap", tries)
+ok(any("اتأخر أكتر من المتوقع" in t for t in texts(A)), "at DEFER_MAX the customer is told the truth in plain words, once", texts(A)[-2:])
+ok(len(bot._PUMP_TIMERS) == 1, "the chat keeps one wake-up timer, not one per request", list(bot._PUMP_TIMERS))
+reset()
+for i in range(200): heavy(A, "m%d" % i)             # a deep backlog: nothing refused, and nothing per-request kept
+keys = [k for k in F.f if k.startswith("queue/")]
+ok(len(bot.QUEUE.get(A, []) or []) == 199, "a 200-request backlog is kept whole", len(bot.QUEUE.get(A, []) or []))
+ok(len(keys) == 1, "and it is one stored record for the chat, not one per request", keys)
+ok(len(bot._PUMP_TIMERS) <= 1, "and at most one timer for the chat", list(bot._PUMP_TIMERS))
 
 print("\n%s" % ("t_batchfair: PASS" if not FAIL else "t_batchfair: FAIL " + ", ".join(FAIL))
       + ("  ·  known gaps: " + str(len(GAPS)) if GAPS else ""))
