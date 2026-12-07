@@ -211,7 +211,7 @@ def _refuse_unlinked(cid):
     instead of charging a second, empty per-chat wallet."""
     try: print("GATE_REFUSED unlinked_account", flush=True)
     except Exception: pass
-    try: say(cid, "الشات ده كان له حساب قبل كده، ومش قادر أوصله دلوقتي. ادخل بحسابك الأول (أو كلّمني) قبل أي طلب مدفوع، عشان محدش يتحاسب مرتين.")
+    try: say(cid, "الشات ده كان له حساب قبل كده، ومش قادر أوصله دلوقتي. تقدر تسجل حساب جديد من «تسجيل حساب طالب»، ولو كان معاك رصيد قديم كلّمنا وهيرجعلك. قبل أي طلب مدفوع ادخل بحسابك الأول (أو كلّمني) عشان محدش يتحاسب مرتين.")
     except Exception: pass
     return True
 
@@ -880,7 +880,8 @@ def on_npin2(msg, cid, no, text):
         return say(cid, "حصلت مشكلة مؤقتة. جرب تاني بعد شوية.")
     B.state.pop(cid, None)
     alert(f"الحساب {no} غيّر رقمه السري بكود استرجاع (شات {cid}).")
-    say(cid, "تم ✅ الرقم السري اتغير. ادخل بيه من «دخول بحسابي».")
+    say(cid, "تم ✅ الرقم السري اتسجل. تقدر تدخل بيه من «دخول بحسابي» في أي وقت.")
+    if acct_of(cid) == str(no): return home(cid)   # he was logged in and only wanted a PIN: no reason to send him to a login screen
     return student_entry(cid) if get_role(cid) == "s" else merchant_entry(cid)
 
 
@@ -1031,11 +1032,30 @@ def home(cid):
 
 
 # ------------------------------------------------------------------ callbacks
+def _auto_no_pin(cid):
+    """The account this chat is on, when it was opened automatically and has no PIN yet (None otherwise).
+    Logging out of one of those leaves a balance nobody can enter: it is the one logout worth stopping."""
+    try:
+        no = acct_of(cid)
+        if not no: return None
+        a = C.get_account(no) or {}
+        return no if (a.get("auto") and not a.get("h")) else None
+    except Exception:
+        return None
+
+
+def _pin_first_screen(cid):
+    """Stop a logout that would lock him out of his own money, and offer the one step that makes it safe."""
+    return B.ask(cid, "الحساب ده اتفتح تلقائي وملوش رقم سري.\nلو خرجت منه مش هتعرف تدخل تاني، وأي رصيد فيه هيفضل مكانه لحد ما تكلّمنا.\nحدّد رقم سري الأول (٨ خانات: حروف أو أرقام إنجليزي)، وبعدها تقدر تخرج وتدخل براحتك.",
+                  [[("🔑 أحدد رقم سري الأول", "cm:setpin")], [("❌ إلغاء", "cm:cancel")]])
+
+
 def logout_confirm(cid):
     """Ask before any state change: the words only open the decision, the button does the logout."""
     if not get_role(cid) and not acct_of(cid):
         say(cid, "انت مش مسجل دخول بحساب دلوقتي، فمفيش حاجة تتسجل خروجها.")
         return first_screen(cid)
+    if _auto_no_pin(cid): return _pin_first_screen(cid)   # no PIN: a logout would lock him out of his own balance
     return B.ask(cid, "متأكد إنك عايز تسجّل الخروج من حسابك؟\nلو خرجت، هتحتاج تدخل تاني بالاسم والرقم السري.",
                   [[("🚪 تسجيل خروج", "cm:logout")], [("❌ إلغاء", "cm:cancel")]])
 
@@ -1068,6 +1088,15 @@ def switch_account(cid):
     return B.ask(cid, "اختار الحساب اللي عايز تدخل بيه:", [[("🔑 دخول بحسابي", "cm:login"), ("🆕 تسجيل حساب طالب", "cm:sreg")]])
 
 
+def set_pin_first(cid):
+    """'حدّد رقم سري الأول' from the logout guard: the same PIN step the reset flow uses, then back to the account."""
+    no = _auto_no_pin(cid)
+    if not no:   # it already has a PIN, or there is no account on this chat: nothing to set here
+        return home(cid) if (get_role(cid) or acct_of(cid)) else first_screen(cid)
+    B.state[cid] = {"await": f"cm:npin1:{no}"}
+    return say(cid, "اكتب رقم سري جديد: ٨ خانات بالظبط، حروف أو أرقام إنجليزي بس (A-Z 0-9). هامسح رسالتك بعدها.")
+
+
 def do_logout(cid):
     """The real logout: the chat is unlinked from the account, the role is cleared, the session dropped.
 
@@ -1076,6 +1105,7 @@ def do_logout(cid):
     if not get_role(cid) and not acct_of(cid):
         say(cid, "انت مش مسجل دخول بحساب دلوقتي، فمفيش حاجة تتسجل خروجها.")
         return first_screen(cid)
+    if _auto_no_pin(cid): return _pin_first_screen(cid)   # the same guard as the words: the menu button cannot skip it
     try: C.unlink_tg(cid)
     except Exception:
         traceback.print_exc(); alert("فشل تسجيل خروج تاجر (خطأ تخزين).")
@@ -1102,6 +1132,7 @@ def on_cb(cid, v):
     if k == "forgot": return forgot_start(cid)
     if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب اسم حسابك أو رقم الموبايل اللي سجلته.")
     if k == "logout": return do_logout(cid)
+    if k == "setpin": return set_pin_first(cid)
     if k == "accsw": return switch_account(cid)
     if k == "cancel": return home(cid)
     if k == "bal": return show_balance(cid)
