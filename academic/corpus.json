@@ -119,6 +119,76 @@
   "note": "OpenAlex is_retracted"
  },
  {
+  "id": "rea-14",
+  "kind": "real",
+  "line": "Thorbecke, Erik (2014). The structural anatomy and institutional architecture of inclusive growth in sub-Saharan Africa. WIDER Working Paper. https://doi.org/10.35188/unu-wider/2014/762-2",
+  "doi": "10.35188/unu-wider/2014/762-2",
+  "note": "registry record of type book"
+ },
+ {
+  "id": "rea-15",
+  "kind": "real",
+  "line": "Li, Yanan; Xing, Chunbing (2020). Structural transformation, inequality, and inclusive growth in China. WIDER Working Paper. https://doi.org/10.35188/unu-wider/2020/790-3",
+  "doi": "10.35188/unu-wider/2020/790-3",
+  "note": "registry record of type book"
+ },
+ {
+  "id": "rea-16",
+  "kind": "real",
+  "line": "Robertson, Dennis H (2013). Britain in the World Economy. https://doi.org/10.4324/9781315016740",
+  "doi": "10.4324/9781315016740",
+  "note": "registry record of type book"
+ },
+ {
+  "id": "rea-17",
+  "kind": "real",
+  "line": "Ide, S.; Nishikawa, A. (2016). Bioinspired control of a multifingered robot hand with musculoskeletal system. Smart Textiles and their Applications. https://doi.org/10.1016/b978-0-08-100574-3.00010-2",
+  "doi": "10.1016/b978-0-08-100574-3.00010-2",
+  "note": "registry record of type book-chapter"
+ },
+ {
+  "id": "rea-18",
+  "kind": "real",
+  "line": "Weyer, Christoph (2025). Verzeichnis der Sequenzen in Mus. ms. 40338. Die adiastematisch neumierten Handschriften der Berlinka-Sammlung. https://doi.org/10.30965/9783846769430_008",
+  "doi": "10.30965/9783846769430_008",
+  "note": "registry record of type book-chapter"
+ },
+ {
+  "id": "rea-19",
+  "kind": "real",
+  "line": "University of Minnesota, USA; Ellison, Evan E.; Chamness, James C. (2021). Viruses as vectors for the delivery of gene-editing reagents. Burleigh Dodds Series in Agricultural Science. https://doi.org/10.19103/as.2020.0082.28",
+  "doi": "10.19103/as.2020.0082.28",
+  "note": "registry record of type book-chapter"
+ },
+ {
+  "id": "rea-20",
+  "kind": "real",
+  "line": "McFarland, Lisa (2000). A study of the narrative skills in kindergarten children with normal, impaired, and late developing language development. https://doi.org/10.15760/etd.6294",
+  "doi": "10.15760/etd.6294",
+  "note": "registry record of type report"
+ },
+ {
+  "id": "rea-21",
+  "kind": "real",
+  "line": "Chu, Yang-hua; Ganjam, Aditya; Ng, T. S. (2003). Early Experience with an Internet Broadcast System Based on Overlay Multicast. https://doi.org/10.21236/ada461282",
+  "doi": "10.21236/ada461282",
+  "note": "registry record of type report"
+ },
+ {
+  "id": "rea-22",
+  "kind": "real",
+  "line": "Sierpiński, Grzegorz; Staniek, Marcin (2016). EDUCATION BY ACCESS TO VISUAL INFORMATION – METHODOLOGY OF MOULDING BEHAVIOUR BASED ON INTERNATIONAL RESEARCH PROJECT EXPERIENCES. ICERI proceedings. https://doi.org/10.21125/iceri.2016.0535",
+  "doi": "10.21125/iceri.2016.0535",
+  "note": "registry record of type proceedings-article"
+ },
+ {
+  "id": "rea-23",
+  "kind": "real",
+  "line": "Yang, ZhenYu; Lu, ZeQin; Wu, Lin (2012). A novel helical metamaterial absorber: Simulation study with the FDTD method. 2012 International Workshop on Metamaterials (Meta). https://doi.org/10.1109/meta.2012.6464961",
+  "doi": "10.1109/meta.2012.6464961",
+  "note": "registry record of type proceedings-article"
+ },
+ {
   "id": "mut-01",
   "kind": "mutated",
   "line": "Dingsen, Cody (2021). Introduction to machine learning. Regression and Machine Learning for Education Sciences Using R, 137-146. https://doi.org/10.4324/9781003400684-10",

@@ -11,7 +11,7 @@ import json
 import os
 
 from . import http
-from .sources import crossref, openalex
+from .sources import crossref, doi as doisrc, openalex
 
 TOPICS = ["machine learning in education", "water desalination membranes", "Arabic natural language processing"]
 PER_TOPIC = 5
@@ -71,10 +71,19 @@ def build(net=None):
         """A corpus entry has to be a record the registry itself will stand behind on a direct lookup."""
         if not (rec.doi and rec.title and rec.authors and rec.year):
             return False
+        if any("editor" in str(a).lower() for a in rec.authors):
+            return False                      # a journal-issue record, not a reference a student would cite
+        if rec.venue and rec.venue.strip().lower() == rec.title.strip().lower():
+            return False
+        if len(rec.title) < 20:
+            return False
         if len(rec.title) < 15 or not (1500 < rec.year < 2030):
             return False
         back = crossref.lookup(rec.doi, net)
-        return back is not None and bool(back.title)
+        if back is None or not back.title:
+            return False
+        # a Crossref record is not the same thing as a DOI that resolves: some records are not registered at doi.org
+        return doisrc.registered(rec.doi, net)[0] == "ok"
 
     for topic in TOPICS:
         kept = 0
@@ -91,6 +100,19 @@ def build(net=None):
         rec = openalex.to_record(w)
         if rec.doi and rec.title and rec.authors and rec.year:
             add("retracted", _line(rec), rec.doi, "OpenAlex is_retracted")
+
+    # not only journal articles: a student's list also holds books, chapters, reports and conference papers
+    for typ, want in (("book", 3), ("book-chapter", 3), ("report", 2), ("proceedings-article", 2)):
+        j = net.get_json(crossref.BASE, params={"filter": "type:" + typ, "rows": 60,
+                                                "select": "DOI,title,author,issued,container-title,type"})
+        kept = 0
+        for msg in ((j or {}).get("message") or {}).get("items") or []:
+            if kept >= want:
+                break
+            rec = crossref.to_record(msg)
+            if good(rec):
+                add("real", _line(rec), rec.doi, "registry record of type " + typ)
+                kept += 1
 
     reals = [i for i in items if i["kind"] == "real"][:6]
     for i, item in enumerate(reals):

@@ -54,6 +54,20 @@ def _overlap(a, b):
     return surnames(a) & surnames(b)
 
 
+def _prefix_match(ref_title, rec_title):
+    """True when the reference's title is a substantial prefix of the registry title.
+
+    Guards the common shape "Title: subtitle" or "Title. Second sentence of the title" where a line split
+    leaves the reference with only the first part. Requires enough text that a coincidence is implausible;
+    the author check still runs afterwards.
+    """
+    a = _norm(norm_arabic(ref_title))
+    b = _norm(norm_arabic(rec_title))
+    if len(a) < 25 or len(a.split()) < 4:
+        return False
+    return b.startswith(a) and len(a) >= 0.4 * len(b)
+
+
 def _cmp(field, ref_v, rec_v, sim=None):
     if not str(ref_v or "").strip():
         return FieldCheck(field, "unknown", "", str(rec_v or ""))
@@ -164,7 +178,12 @@ def verify_reference(ref, net=None, now=None):
                 q.flag("script_differs")
     q.fields.append(_cmp("title", title, rec.title, sim=sim))
     if title and sim < TITLE_MIN:
-        return _reject(q, "R3: title similarity %.2f is below %.2f" % (sim, TITLE_MIN))
+        if _prefix_match(title, rec.title):
+            # the reference carries a shortened title (a subtitle or an abbreviation cut the line): same work,
+            # but recorded as a flag, so the record never claims a full title match
+            q.flag("title_prefix")
+        else:
+            return _reject(q, "R3: title similarity %.2f is below %.2f" % (sim, TITLE_MIN))
     if authors and rec.authors:
         shared = _overlap(authors, rec.authors)
         q.fields.append(FieldCheck("authors", "match" if shared else "mismatch",

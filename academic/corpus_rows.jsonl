@@ -15,6 +15,16 @@
 {"id": "ret-02", "kind": "retracted", "note": "OpenAlex is_retracted", "status": "retracted", "flags": [], "reasons": ["R7: the work is retracted, withdrawn or removed"], "doi": "10.1016/j.ijantimicag.2020.105949"}
 {"id": "ret-03", "kind": "retracted", "note": "OpenAlex is_retracted", "status": "retracted", "flags": [], "reasons": ["R7: the work is retracted, withdrawn or removed"], "doi": "10.1056/nejmoa1200303"}
 {"id": "ret-04", "kind": "retracted", "note": "OpenAlex is_retracted", "status": "retracted", "flags": [], "reasons": ["R7: the work is retracted, withdrawn or removed"], "doi": "10.1016/s0140-6736(20)32656-8"}
+{"id": "rea-14", "kind": "real", "note": "registry record of type book", "status": "verified", "flags": [], "reasons": [], "doi": "10.35188/unu-wider/2014/762-2"}
+{"id": "rea-15", "kind": "real", "note": "registry record of type book", "status": "verified", "flags": [], "reasons": [], "doi": "10.35188/unu-wider/2020/790-3"}
+{"id": "rea-16", "kind": "real", "note": "registry record of type book", "status": "verified", "flags": [], "reasons": [], "doi": "10.4324/9781315016740"}
+{"id": "rea-17", "kind": "real", "note": "registry record of type book-chapter", "status": "verified", "flags": [], "reasons": [], "doi": "10.1016/b978-0-08-100574-3.00010-2"}
+{"id": "rea-18", "kind": "real", "note": "registry record of type book-chapter", "status": "verified", "flags": ["title_prefix"], "reasons": [], "doi": "10.30965/9783846769430_008"}
+{"id": "rea-19", "kind": "real", "note": "registry record of type book-chapter", "status": "verified", "flags": [], "reasons": [], "doi": "10.19103/as.2020.0082.28"}
+{"id": "rea-20", "kind": "real", "note": "registry record of type report", "status": "verified", "flags": [], "reasons": [], "doi": "10.15760/etd.6294"}
+{"id": "rea-21", "kind": "real", "note": "registry record of type report", "status": "verified", "flags": [], "reasons": [], "doi": "10.21236/ada461282"}
+{"id": "rea-22", "kind": "real", "note": "registry record of type proceedings-article", "status": "verified", "flags": [], "reasons": [], "doi": "10.21125/iceri.2016.0535"}
+{"id": "rea-23", "kind": "real", "note": "registry record of type proceedings-article", "status": "verified", "flags": [], "reasons": [], "doi": "10.1109/meta.2012.6464961"}
 {"id": "mut-01", "kind": "mutated", "note": "year moved three years back", "status": "verified", "flags": ["year_differs_major"], "reasons": [], "doi": "10.4324/9781003400684-10"}
 {"id": "mut-02", "kind": "mutated", "note": "first author surname changed", "status": "rejected", "flags": [], "reasons": ["R3: no author surname of the reference appears in the registry record"], "doi": "10.4324/9781003321538-13"}
 {"id": "mut-03", "kind": "mutated", "note": "title replaced", "status": "rejected", "flags": [], "reasons": ["R3: title similarity 0.78 is below 0.90"], "doi": "10.4324/9781003400684-11"}

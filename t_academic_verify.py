@@ -204,6 +204,18 @@ ok(sess.calls <= 9, "a host that keeps failing trips the breaker instead of bein
 ok(all(caps.LIMITS[h].get("url") for h in caps.LIMITS), "every source limit names the page it was read from")
 ok(caps.for_host("unknown.example")["rps"] >= 1, "an unknown host still gets a conservative limit")
 
+# ---------------------------------------------------------------- R3 refinement: a shortened title is the same work
+LONG = "Nanometre-scale thermometry in a living cell reveals thermal gradients at the nanoscale"
+r = verify_reference(dict(REF, title="Nanometre-scale thermometry in a living"), net=net_full(title=[LONG]))
+ok(r.status in ("verified", "single_source") and "title_prefix" in r.flags,
+   "a shortened title of the same work is accepted (not rejected) and says it was shortened", (r.status, r.flags, r.reasons))
+r = verify_reference(dict(REF, title="A study of soil salinity in the Nile delta"), net=net_full(title=[LONG]))
+ok(r.status == "rejected" and "R3" in " ".join(r.reasons), "a different title is still rejected", r.reasons)
+r = verify_reference(dict(REF, title="Nanometre scale"), net=net_full(title=[LONG]))
+ok(r.status == "rejected", "a two-word fragment is not treated as a prefix match", r.reasons)
+r = verify_reference(dict(REF, title="Nanometre-scale thermometry in a living"), net=net_full(title=[LONG], author=[{"family": "Ibrahim", "given": "Sara"}]))
+ok(r.status == "rejected" and "author" in " ".join(r.reasons), "a shortened title with the wrong authors is still rejected", r.reasons)
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":
