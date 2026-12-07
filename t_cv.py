@@ -26,6 +26,9 @@ store.get = lambda p, default=None: default
 store.get_checked = lambda p: (True, None)
 store.delete = lambda p: None
 store.list_jobs = lambda: []
+store.create = lambda p, d: True      # crm.py:109 _next_no reads the id counter through it
+store.walk = lambda: []
+store.get_text = lambda p, default=None: default
 class Cache(dict):
     def __init__(self, *a, **k): super().__init__()
     def flush_now(self): pass
