@@ -148,8 +148,8 @@ def _doc_parts(doc):
 
 # ================================================================ PPTX
 def _bullets_extractive(text, k):
-    flow = re.sub(r"\s*\n\s*", " ", text)
-    flow = re.sub(r"(?<![0-9A-Za-z\u0621-\u064A])[0-9]{1,3}(?![0-9A-Za-z\u0621-\u064A])", " ", flow)
+    flow = re.sub(r"(?m)^\s*[0-9]{1,3}\s*$", " ", text)
+    flow = re.sub(r"\s*\n\s*", " ", flow)
     flow = re.sub(r"\s+(مقدمة|تمهيد|خاتمة|الخلاصة)\s+", r". \1 ", flow)
     raw = []
     for s in re.split(r"(?<=[.!؟?…])\s+", flow):
