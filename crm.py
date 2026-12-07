@@ -562,7 +562,8 @@ def _on_contact(cid, msg):
     _save(rec)
     store.create(PH + _hash_phone(ph) + ".json", {"cid": rec["cid"]})
     audit(rec["cid"], "self", "phone_verified", "telegram contact share")
-    if p.get("step") == "phone" and not rec.get("onboarded"): return _ask_consent(cid, rec["cid"])
+    if p.get("step") == "phone" and not rec.get("onboarded"):
+        _ask_consent(cid, rec["cid"]); return True   # ask() returns nothing: returning it lets the gate run again on this same update
     B.send(cid, "تم تسجيل رقمك كموثّق من تيليجرام ✅")
     return True
 
@@ -589,7 +590,8 @@ def on_text(cid, msg, uid):
                 if text in ("تخطي دلوقتي", "تخطي", "-", "skip"):
                     PEND.pop(cid, None)
                     rec = get_cid(p.get("cid"))
-                    if rec and not rec.get("onboarded"): return _ask_consent(cid, rec["cid"])
+                    if rec and not rec.get("onboarded"):
+                        _ask_consent(cid, rec["cid"]); return True   # the question is asked once; the message is consumed here
                     B.send(cid, "تمام، تقدر تضيف رقمك بعدين من /بياناتي.")
                     return True
                 B.send(cid, "اضغط الزرار اللي تحت الرسالة وابعت رقمك، أو اكتب \"تخطي دلوقتي\".")

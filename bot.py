@@ -1582,6 +1582,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
     try: router.set_job(jid, cid)   # every provider row from this job carries the job id and a hashed chat id
     except Exception: pass
     try:
+        _gen = WD_GEN.get(cid, 0)
         pages = int(job["pages"]); est = 100 + pages * 18   # rough total seconds, refined as stages finish
         t0 = time.time(); a = active[cid]; a.clear(); a.update(pct=3, stop=False, pages=pages)
         r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, est)); mid = (r.get("result") or {}).get("message_id")
@@ -1636,6 +1637,9 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
                 if other >= 3: raise
                 a["last"] = "حصلت مشكلة داخلية، هرجع أحاول من آخر نقطة محفوظة"; time.sleep(5)
         a["stop"] = True; a["pct"] = 100; a["last"] = "تم الانتهاء ✅"
+        if not _wd_alive(cid, _gen):
+            print("[wd] stopped research finished after the watchdog: nothing delivered (chat %s)" % (cid,), flush=True)
+            return
         el = int(time.time() - t0)
         try:
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=f"✅ تم الانتهاء\n{'▓' * 10} 100%\nالمدة الفعلية: {el // 60}:{el % 60:02d}")
@@ -1716,10 +1720,11 @@ def _rename_for_subject(files, subject, kind):
     except Exception: return files
 def run_feature(cid, title, fn, kind="", subject="", rename=True):
     """Run a module call fn(progress)->dict(files,text,notes) in a thread with an honest status message; never raises to the user."""
-    try: router.set_job("f-%d-%s" % (int(time.time()), router.uhash(cid)), cid)   # same tagging for module jobs; the label carries the hash, never the chat id
+    try: router.set_job("f-%d-%s" % (int(time.time()), cid), cid)   # same tagging for module jobs
     except Exception: pass
     hist_begin(cid)
     a = active.setdefault(cid, {}); a.clear(); a.update(pct=3, stop=False, last=title, pages=0, generic=True)
+    _gen = WD_GEN.get(cid, 0)
     t0 = time.time(); r = tg("sendMessage", chat_id=cid, text=status_text(a, t0, 60)); mid = (r.get("result") or {}).get("message_id")
     def beat():
         while not a["stop"]:
@@ -1735,6 +1740,11 @@ def run_feature(cid, title, fn, kind="", subject="", rename=True):
     try:
         res = fn(prog)
         a["stop"] = True
+        if not _wd_alive(cid, _gen):
+            # the watchdog already told this customer the request was stopped and nothing was charged: it stays that way
+            print("[wd] stopped request finished after the watchdog: nothing delivered (chat %s, %s)" % (cid, title), flush=True)
+            CU.OUTCOME[cid] = False
+            return None
         sent_ok = True
         if rename and subject and res.get("files"): res["files"] = _rename_for_subject(res["files"], subject, kind)
         for f in res.get("files") or []:
@@ -1751,7 +1761,7 @@ def run_feature(cid, title, fn, kind="", subject="", rename=True):
             send(cid, "⏳ " + ("التجهيز اتأخر شوية لظرف خارجي، جرّب تاني بعد دقائق وهيكمّل عادي." if isinstance(ex, llm.LLMError) else "الملف مش مقروء: اتأكد إنه PDF أو Word أو نص واضح، وجرّب تاني."))
         res_out = None
     finally:
-        active.pop(cid, None)
+        if active.get(cid) is a: active.pop(cid, None)   # never clear a request that replaced this one
     CU.OUTCOME[cid] = res_out is not None
     if res_out is not None: rate_ask(cid, kind)
     elif not QUEUE.get(cid): ask(cid, "تحب تعمل حاجة تانية؟", [[("🏠 القائمة الرئيسية", "m:menu")]])
@@ -5002,8 +5012,14 @@ def resume_jobs():
         except Exception: _elog()
     resume_queues()
 ASTART = {}
+WD_GEN = {}     # cid -> a counter bumped every time the watchdog stops a request in that chat
+def _wd_alive(cid, gen):
+    """True while the request that started at generation `gen` is still the chat's live request. A request the watchdog
+    stopped is not alive: it must deliver nothing and charge nothing, and it must not touch the request that replaced it."""
+    return WD_GEN.get(cid, 0) == gen
 def _wd_release_chat(cid):
     """Watchdog failure path: stop the hung job's status, free the chat and start the next queued request."""
+    WD_GEN[cid] = WD_GEN.get(cid, 0) + 1
     try: active[cid]["stop"] = True
     except Exception: pass
     active.pop(cid, None); ASTART.pop(cid, None)
