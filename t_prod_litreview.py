@@ -189,6 +189,59 @@ lr_en = litreview.review("Vocabulary retention", POOL, "en", writer=Writer(
 ok(lr_en.deliverable() is True, "the English review is deliverable too", (lr_en.counts(), lr_en.missing))
 ok("Literature Review" == lr_en.narrative.heading, "with the English heading", lr_en.narrative.heading)
 
+# ---------------------------------------------------------------- the sample, written two ways
+ok(litreview.sample_of("The study covered 1,200 students in two districts.") == {"n": 1200, "phrase": "1,200 students"},
+   "a thousands separator is read: 1,200 students is twelve hundred", litreview.sample_of("The study covered 1,200 students in two districts."))
+ok(litreview.sample_of("Participants (N = 250) completed the survey.")["n"] == 250,
+   "a labelled count is a sample even when no participant word follows it",
+   litreview.sample_of("Participants (N = 250) completed the survey."))
+ok(litreview.sample_of("N = 250.")["n"] == 250, "N = 250 on its own is a sample",
+   litreview.sample_of("N = 250."))
+ok(litreview.sample_of("The sample size was 1,200 students.")["n"] == 1200,
+   "and so is a sample size stated in words", litreview.sample_of("The sample size was 1,200 students."))
+ok(litreview.sample_of("\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629 300 \u0637\u0627\u0644\u0628")["n"] == 300,
+   "the Arabic label for a sample size is read",
+   litreview.sample_of("\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629 300 \u0637\u0627\u0644\u0628"))
+ok(litreview.sample_of("N = 45% of pupils improved.") == {}, "a labelled percentage is still not a sample",
+   litreview.sample_of("N = 45% of pupils improved."))
+ok(litreview.sample_of("The sample was collected in 2020.") == {}, "and a year is not a sample",
+   litreview.sample_of("The sample was collected in 2020."))
+rows_1200, rep_1200 = litreview.table([src(7, "Adel", 2022, "The study covered 1,200 students in two districts."),
+                                       src(8, "Mansour", 2021, "Participants (N = 250) completed the survey.")])
+ok(rep_1200["with_sample"] == 2 and rep_1200["missing_sample"] == [],
+   "both shapes of a reported sample reach the table", rep_1200)
+
+# ---------------------------------------------------------------- a design the engine could not read is not a gap
+NODESIGN = src(9, "Rashad", 2022, "A total of 180 pupils took part in the study.")
+rows_nd, rep_nd = litreview.table([SURVEY, SURVEY2, NODESIGN])
+gaps_nd = litreview.gaps(rows_nd, [SURVEY, SURVEY2, NODESIGN], "ar")
+design_gap = [g for g in gaps_nd if g["check"].get("designs")][0]
+ok(design_gap["kind"] == "gap_unverified",
+   "a readable abstract that names no design leaves the gap unverified, not asserted", design_gap)
+ok("S9" in design_gap["text"], "and the study the engine could not read is named in the line", design_gap["text"])
+ok("مش قادرين نتأكد" in design_gap["text"], "in the unverified form", design_gap["text"])
+ok(litreview.verify(design_gap, rows_nd, [SURVEY, SURVEY2, NODESIGN]),
+   "the unverified line is recomputable against its own table")
+readable = src(9, "Rashad", 2022, "A survey of 180 pupils took part in the study.")
+rows_nd2, _ = litreview.table([SURVEY, SURVEY2, readable])
+ok(not litreview.verify(design_gap, rows_nd2, [SURVEY, SURVEY2, readable]),
+   "once that study's design can be read, the unverified line no longer holds")
+
+# ---------------------------------------------------------------- a sample ceiling over a partly read set
+NOSAMPLE = src(10, "Kamal", 2020, "Interviews with teachers were analysed thematically.")
+rows_ns, _ = litreview.table([SURVEY, SURVEY2, NOSAMPLE])
+gaps_ns = litreview.gaps(rows_ns, [SURVEY, SURVEY2, NOSAMPLE], "ar", sample_ceiling=300)
+ceil = [g for g in gaps_ns if g["kind"].startswith("sample_ceiling")]
+ok(ceil and ceil[0]["kind"] == "sample_ceiling_unverified",
+   "a study whose sample was not reported leaves the ceiling unverified", [g["kind"] for g in gaps_ns])
+ok("S10" in ceil[0]["text"], "and that study is named", ceil[0]["text"])
+ok(litreview.verify(ceil[0], rows_ns, [SURVEY, SURVEY2, NOSAMPLE]), "which is recomputable")
+sampled = src(10, "Kamal", 2020, "Interviews with 30 teachers were analysed thematically.")
+rows_ns2, _ = litreview.table([SURVEY, SURVEY2, sampled])
+ok(not litreview.verify(ceil[0], rows_ns2, [SURVEY, SURVEY2, sampled]),
+   "and stops holding once every study reports a sample")
+
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":

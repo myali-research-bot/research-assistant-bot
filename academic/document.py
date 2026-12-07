@@ -9,10 +9,67 @@ its parts is not.
 The two languages are built from the same pool and compared: the same sections, in the same order, citing the same
 works. A document that is complete in Arabic and thin in English is a defect, not a translation.
 """
+import hashlib
+import re
 from dataclasses import dataclass, field
+
+from . import claims
 
 MAX_FRAC = 0.05           # the bot's own thresholds, kept identical on purpose (integrity.py)
 MAX_RUN = 8
+NUM_RE = re.compile(r"\d+(?:[.,]\d+)*|\.\d+")
+
+
+def text_sha(text):
+    """The fingerprint of a text as it was assembled, so a verdict cannot outlive the words it was given for."""
+    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:32]
+
+
+def _numbers_in(text):
+    """The numbers a piece of text asserts, as values. 45, ٤٥ and 45.0 are the same claim."""
+    out = set()
+    for tok in NUM_RE.findall(claims.normalize_digits(str(text or ""))):
+        v = claims._value(tok)
+        if v is not None:
+            out.add(round(float(v), 6))
+    return out
+
+
+def section_facts(section):
+    """What a section asserts: the numbers in its printed text, and the results it prints.
+
+    Parity compares this, not only the works cited. Two documents can name the same studies and still say different
+    things about them - "45% in 3 schools" against "3 schools" - and that is the defect parity exists to catch.
+    """
+    facts = {"numbers": set(), "results": []}
+
+    def walk(sec):
+        facts["numbers"] |= _numbers_in(getattr(sec, "text", ""))
+        for rec in getattr(sec, "sentences", None) or []:
+            facts["numbers"] |= _numbers_in(rec.get("text"))
+        for r in getattr(sec, "printed", None) or []:
+            v = (r or {}).get("values") or {}
+            if not v:
+                continue
+            stat = v.get("stat", v.get("effect"))
+            try:
+                stat = round(float(stat), 4) if stat is not None else None
+            except Exception:
+                stat = None
+            try:
+                p = round(float(v["p"]), 6) if v.get("p") is not None else None
+            except Exception:
+                p = None
+            facts["results"].append((str((r or {}).get("test") or ""), stat, p))
+        for l in list(getattr(sec, "comparison", None) or []) + list(getattr(sec, "gaps", None) or []):
+            facts["numbers"] |= _numbers_in(l.get("text"))
+        n = getattr(sec, "narrative", None)
+        if n is not None:
+            walk(n)
+
+    walk(section)
+    facts["results"] = sorted(facts["results"], key=lambda x: (x[0], str(x[1]), str(x[2])))
+    return facts
 
 
 def _doi(src):
@@ -98,18 +155,18 @@ def originality(text, sources, overlap_fn=None):
         except Exception as ex:
             return {"checked": False, "reason": "the originality guard is unavailable: %s" % type(ex).__name__,
                     "max_fraction": None, "longest_run": 0, "shared": ""}
-    worst_frac, worst_run, worst_text, worst_par = 0.0, 0, "", ""
-    for par in [p for p in str(text or "").split("\n\n") if p.strip()]:
-        try:
-            frac, run, shared = fn(par, abstracts)
-        except Exception as ex:
-            return {"checked": False, "reason": "the originality guard failed: %s" % type(ex).__name__,
-                    "max_fraction": None, "longest_run": 0, "shared": ""}
-        if frac > worst_frac or run > worst_run:
-            worst_frac, worst_run, worst_text, worst_par = max(frac, worst_frac), max(run, worst_run), shared, par
-    return {"checked": True, "max_fraction": round(worst_frac, 4), "longest_run": worst_run, "shared": worst_text,
-            "paragraph": worst_par[:200],
-            "clean": worst_frac <= MAX_FRAC and worst_run <= MAX_RUN}
+    try:
+        # the whole document at once, not one paragraph at a time: a copied passage that crosses a paragraph break is
+        # invisible to a paragraph-by-paragraph scan, and the reader gets one document, not a set of paragraphs
+        frac, run, shared = fn(str(text or ""), abstracts)
+    except Exception as ex:
+        return {"checked": False, "reason": "the originality guard failed: %s" % type(ex).__name__,
+                "max_fraction": None, "longest_run": 0, "shared": ""}
+    return {"checked": True, "max_fraction": round(float(frac), 4), "longest_run": int(run), "shared": str(shared),
+            "whole_document": True,
+            "sources_compared": len(abstracts),
+            "sources_total": len([s for s in sources or [] if _doi(s)]),
+            "clean": float(frac) <= MAX_FRAC and int(run) <= MAX_RUN}
 
 
 @dataclass
@@ -122,6 +179,8 @@ class Document:
     sources: list = field(default_factory=list)
     originality: dict = field(default_factory=dict)
     missing: list = field(default_factory=list)
+    text_sha: str = ""
+    material_gap: list = field(default_factory=list)
 
     def counts(self):
         c = {"sections": len(self.sections), "sources": len(self.sources)}
@@ -139,6 +198,10 @@ class Document:
     def deliverable(self):
         if not self.sections or not str(self.text or "").strip():
             return False
+        if self.text_sha and text_sha(self.text) != self.text_sha:
+            return False              # the text was changed after it was assembled and checked, so the verdict is void
+        if self.material_gap:
+            return False              # the document cites a work the verified material does not contain
         if any(not s.deliverable() for s in self.sections):
             return False
         orig = self.originality or {}
@@ -149,6 +212,8 @@ class Document:
     def manifest(self):
         return {"kind": "document", "topic": self.topic, "title": self.title, "lang": self.lang,
                 "deliverable": self.deliverable(), "counts": self.counts(), "missing": list(self.missing),
+                "text_sha": self.text_sha, "text_sha_ok": (not self.text_sha or text_sha(self.text) == self.text_sha),
+                "material_gap": list(self.material_gap),
                 "originality": dict(self.originality or {}),
                 "sources": [{"id": s.get("id"), "doi": s.get("doi"), "title": s.get("title")} for s in self.sources],
                 "sections": [{"heading": s.heading, "kind": getattr(s, "kind", type(s).__name__),
@@ -175,8 +240,15 @@ def assemble(topic, sections, lang="ar", title="", check_originality=True, overl
         if not s.deliverable():
             doc.missing.append("%s: the section is not deliverable" % getattr(s, "heading", "?"))
     doc.text = "\n\n".join(parts).strip()
+    doc.text_sha = text_sha(doc.text)
     doc.sources = sources_of(secs)
     basis = list(material) if material else doc.sources
+    if material:
+        allowed = {_doi(s) for s in material if _doi(s)}
+        doc.material_gap = sorted({_doi(s) for s in doc.sources} - allowed)
+        if doc.material_gap:
+            doc.missing.append("the document cites works outside the verified material: %s"
+                               % ", ".join(doc.material_gap[:3]))
     doc.originality = originality(doc.text, basis, overlap_fn=overlap_fn) if check_originality else \
         {"checked": False, "reason": "the originality guard was not requested for this document"}
     if not doc.originality.get("checked"):
@@ -208,8 +280,19 @@ def parity_report(ar_doc, en_doc, material=None):
         reasons.append("the two languages do not cite the same works (Arabic only: %s; English only: %s)"
                        % (", ".join(only_ar[:3]) or "-", ", ".join(only_en[:3]) or "-"))
     same_citations = True
+    same_claims = True
     if same_sections:
         for i, (a, e) in enumerate(zip(ar_doc.sections, en_doc.sections)):
+            fa, fe = section_facts(a), section_facts(e)
+            if fa["numbers"] != fe["numbers"]:
+                same_claims = False
+                reasons.append("section %d asserts different numbers: Arabic only %s; English only %s"
+                               % (i + 1, sorted(fa["numbers"] - fe["numbers"])[:4] or "-",
+                                  sorted(fe["numbers"] - fa["numbers"])[:4] or "-"))
+            if fa["results"] != fe["results"]:
+                same_claims = False
+                reasons.append("section %d reports different results: Arabic %s; English %s"
+                               % (i + 1, fa["results"][:3] or "-", fe["results"][:3] or "-"))
             ca, ce = section_citations(a), section_citations(e)
             if ca["cited"] != ce["cited"]:
                 same_citations = False
@@ -234,7 +317,7 @@ def parity_report(ar_doc, en_doc, material=None):
     if not en_doc.deliverable():
         reasons.append("the English document is not deliverable")
     return {"ok": not reasons, "same_sections": same_sections, "same_sources": same_sources,
-            "same_citations": same_citations, "material_ok": material_ok,
+            "same_citations": same_citations, "same_claims": same_claims, "material_ok": material_ok,
             "ar_deliverable": ar_doc.deliverable(), "en_deliverable": en_doc.deliverable(), "reasons": reasons}
 
 

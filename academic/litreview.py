@@ -50,7 +50,14 @@ PARTICIPANT_WORDS = ("pupils", "students", "participants", "learners", "children
                      "طالب", "طلاب", "تلميذ", "تلاميذ", "مشارك", "مشاركين", "معلم", "معلمين", "مدرس", "مدرسين",
                      "أطفال", "مرضى", "طالبة", "طالبات")
 
-SAMPLE_RE = re.compile(r"(?<![\d.,])(\d{1,6})(?![\d])")
+_NUM_TOK = r"\d{1,3}(?:[,\u066c]\d{3})+|\d{1,6}"
+SAMPLE_RE = re.compile(r"(?<![\d.,\u066c])(" + _NUM_TOK + r")(?![\d])")
+# a sample stated as a labelled quantity: "N = 250", "sample size 1,200", "حجم العينة 300". The number has to be the
+# one the label counts, and a percentage is not a sample
+SAMPLE_LABEL = re.compile(r"(?:^|[^\w\u0600-\u06ff])(n|sample size|total sample|sample|\u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629|"
+                          r"\u0639\u062f\u062f \u0627\u0644\u062d\u0627\u0644\u0627\u062a)\s*"
+                          r"(?:=|:|\bof\b|\bwas\b|\bwere\b|\u0628\u0644\u063a|\u0628\u0644\u063a\u062a)?\s*"
+                          r"(" + _NUM_TOK + r")(?![\d.,]*\s*[%\u066a])", re.I)
 SAMPLE_STOP = {"for", "of", "by", "in", "from", "with", "and", "to", "في", "من", "على", "بين", "و", "الى", "إلى"}
 WS_RE = re.compile(r"\s+")
 
@@ -86,12 +93,28 @@ def _is_participant(word):
     return any(len(w) >= 3 and word.startswith(w) for w in PARTICIPANT_WORDS)
 
 
-def sample_of(text):
-    """The sample a study reports, as the abstract writes it: the number a participant word follows.
+def _int_of(tok):
+    """A written count -> an int. "1,200" is twelve hundred; the separator is not a decimal point."""
+    t = str(tok).replace(",", "").replace("\u066c", "").strip()
+    try:
+        return int(t)
+    except Exception:
+        return 0
 
-    -> {"n": 250, "phrase": "250 pupils"} or {}. A percentage, a year or a site count is never a sample.
+
+def sample_of(text):
+    """The sample a study reports, as the abstract writes it: a labelled count, or the number a participant word follows.
+
+    -> {"n": 250, "phrase": "250 pupils"} or {}. A percentage, a year or a site count is never a sample. Both shapes
+    are read: "1,200 students" and "N = 250" are the same fact written two ways, and a parser that reads only the
+    first leaves the second study looking like one that reports no sample at all.
     """
     t = _norm(text)
+    m = SAMPLE_LABEL.search(t)
+    if m:
+        n = _int_of(m.group(2))
+        if n > 0:
+            return {"n": n, "phrase": WS_RE.sub(" ", t[m.start(1):m.end(2)]).strip()}
     for m in SAMPLE_RE.finditer(t):
         tail = [re.sub(r"[^\w\u0600-\u06ff]", "", w) for w in t[m.end():m.end() + 40].split()]
         tail = [w for w in tail if w]
@@ -102,7 +125,7 @@ def sample_of(text):
             # ("45% for 30 pupils") means this number counts something else
             if j == 1 and (tail[0].isdigit() or tail[0] in SAMPLE_STOP):
                 continue
-            return {"n": int(m.group(1)), "phrase": " ".join([m.group(1)] + tail[:j + 1])}
+            return {"n": _int_of(m.group(1)), "phrase": " ".join([m.group(1)] + tail[:j + 1])}
     return {}
 
 
@@ -221,31 +244,49 @@ def gaps(rows, sources, lang="ar", sample_ceiling=100):
     lines = []
     ids_all = [r["id"] for r in rows]
     unread = [r["id"] for r in rows if not r["has_evidence"]]
+    # a study whose abstract is readable but names no design is not evidence that it used none: the engine simply
+    # could not read it. Counting it as "no design" is what turns an unread study into an asserted gap
+    unread_design = [r["id"] for r in rows if not r["has_evidence"] or "design" in r["missing"]]
+    unread_sample = [r["id"] for r in rows if not r["has_evidence"] or "sample" in r["missing"]]
     used = {r["design"] for r in rows if r["design"]}
     absent = [k for k, _a, _e, _w in DESIGNS if k not in used]
     if rows and absent:
         labels = ", ".join(_design_label(k, lang) for k in absent)
-        if unread:
+        if unread_design:
             text = ("Whether any study in this set used these designs cannot be verified, because %s has no readable "
-                    "abstract: %s (%s)." % (", ".join(unread), labels, _cites(rows, ids_all)) if en
-                    else "مش قادرين نتأكد إن المجموعة دي استخدمت التصاميم دي ولا لأ، لأن %s ملهاش ملخص مقروء: %s (%s)."
-                         % ("، ".join(unread), labels, _cites(rows, ids_all)))
+                    "design: %s (%s)." % (", ".join(unread_design), labels, _cites(rows, ids_all)) if en
+                    else "مش قادرين نتأكد إن المجموعة دي استخدمت التصاميم دي ولا لأ، لأن %s مفيش تصميم مقروء فيه: %s (%s)."
+                         % ("، ".join(unread_design), labels, _cites(rows, ids_all)))
             kind = "gap_unverified"
         else:
             text = ("No study in this set used any of these designs: %s (%s)." % (labels, _cites(rows, ids_all)) if en
                     else "مفيش دراسة في المجموعة دي استخدمت أي من التصاميم دي: %s (%s)." % (labels, _cites(rows, ids_all)))
             kind = "designs_absent"
         lines.append({"text": text, "kind": kind, "ids": list(ids_all),
-                      "check": {"kind": kind, "designs": list(absent), "ids": list(ids_all)}})
+                      "check": {"kind": kind, "designs": list(absent), "ids": list(ids_all),
+                                "unread": list(unread_design)}})
     samples = [r for r in rows if r["sample"]]
     if samples and all(r["sample"] < sample_ceiling for r in samples):
         ids = [r["id"] for r in samples]
-        text = ("Every study in this set that reports a sample stayed below %d participants (%s); %d studies report "
-                "no sample at all." % (sample_ceiling, _cites(rows, ids), len(rows) - len(samples)) if en
-                else "كل الدراسات في المجموعة دي اللي ذكرت عينة كانت أقل من %d مشارك (%s)، و%d دراسة مش ذاكرة حجم "
-                     "عينة أصلاً." % (sample_ceiling, _cites(rows, ids), len(rows) - len(samples)))
-        lines.append({"text": text, "kind": "sample_ceiling", "ids": list(ids),
-                      "check": {"kind": "sample_ceiling", "ceiling": sample_ceiling, "ids": list(ids)}})
+        if unread_sample:
+            # the ceiling is only a fact about the studies whose sample was read; saying it about the whole set would
+            # assert something the pool does not support for the rest
+            text = ("Every study in this set whose sample could be read stayed below %d participants (%s); for %s that "
+                    "cannot be verified, because no sample is reported there." %
+                    (sample_ceiling, _cites(rows, ids), ", ".join(unread_sample)) if en
+                    else "كل الدراسات في المجموعة دي اللي اتقرا حجم عينتها كانت أقل من %d مشارك (%s)، و%s مش قادرين "
+                         "نتأكد منها لأن مفيش حجم عينة مذكور فيها." %
+                         (sample_ceiling, _cites(rows, ids), "، ".join(unread_sample)))
+            lines.append({"text": text, "kind": "sample_ceiling_unverified", "ids": list(ids),
+                          "check": {"kind": "sample_ceiling_unverified", "ceiling": sample_ceiling, "ids": list(ids),
+                                    "unread": list(unread_sample)}})
+        else:
+            text = ("Every study in this set that reports a sample stayed below %d participants (%s); %d studies report "
+                    "no sample at all." % (sample_ceiling, _cites(rows, ids), len(rows) - len(samples)) if en
+                    else "كل الدراسات في المجموعة دي اللي ذكرت عينة كانت أقل من %d مشارك (%s)، و%d دراسة مش ذاكرة حجم "
+                         "عينة أصلاً." % (sample_ceiling, _cites(rows, ids), len(rows) - len(samples)))
+            lines.append({"text": text, "kind": "sample_ceiling", "ids": list(ids),
+                          "check": {"kind": "sample_ceiling", "ceiling": sample_ceiling, "ids": list(ids)}})
     texts = [_norm(s.get("text")) for s in sources or []]
     if len(rows) >= 2 and texts:
         absent_pops = [k for k, _a, _e, words in POPULATIONS if not any(any(w in t for w in words) for t in texts)]
@@ -294,13 +335,16 @@ def verify(line, rows, sources):
             return False
         return len(got) >= 2 if kind == "design_shared" else len(got) == 1
     if kind == "designs_absent":
-        return not unread and design_absent(list(chk.get("designs") or []))
+        return not unread and not [r for r in rows if "design" in r["missing"]] and \
+            design_absent(list(chk.get("designs") or []))
     if kind == "populations_absent":
         return not unread and population_absent(list(chk.get("populations") or []))
     if kind == "gap_unverified":
         keys = list(chk.get("designs") or [])
         if keys:
-            return bool(unread) and design_absent(keys)
+            now = [r["id"] for r in rows if not r["has_evidence"] or "design" in r["missing"]]
+            stored = list(chk.get("unread") or now)
+            return bool(now) and design_absent(keys) and sorted(now) == sorted(stored)
         keys = list(chk.get("populations") or [])
         return bool(unread) and population_absent(keys)
     if kind == "samples":
@@ -309,7 +353,16 @@ def verify(line, rows, sources):
     if kind == "sample_ceiling":
         ceiling = int(chk.get("ceiling") or 0)
         got = [r["id"] for r in rows if r["sample"]]
+        if [r for r in rows if "sample" in r["missing"]]:
+            return False                     # a study's sample is now unread, so the ceiling is no longer a fact
         return sorted(got) == sorted(ids) and all(by[i]["sample"] < ceiling for i in got)
+    if kind == "sample_ceiling_unverified":
+        ceiling = int(chk.get("ceiling") or 0)
+        got = [r["id"] for r in rows if r["sample"]]
+        now = [r["id"] for r in rows if not r["has_evidence"] or "sample" in r["missing"]]
+        stored = list(chk.get("unread") or now)
+        return (bool(now) and sorted(now) == sorted(stored) and sorted(got) == sorted(ids)
+                and all(by[i]["sample"] < ceiling for i in got))
     return False
 
 

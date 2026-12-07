@@ -45,8 +45,24 @@ r = bind.bind_sentence("Hassan (2020) reported a 45% gain in 3 schools.", S)
 ok(r["status"] == bind.SUPPORTED, "a narrative citation binds the same way as a parenthetical one", r)
 
 r = bind.bind_sentence("زاد التحصيل 45% في المدارس (Hassan, 2020; Okafor, 2019).", S)
-ok(r["status"] == bind.SUPPORTED, "one source in a multi-citation sentence is enough to support it", r)
-ok("S1" in r["sources"], "and the sentence names the source that carried it", r["sources"])
+ok(r["status"] == bind.SUPPORTED, "a multi-citation sentence whose citations are all verified is bound to them", r)
+ok(r["sources"] == ["S1", "S2"], "and it names every source it cites", r["sources"])
+
+r = bind.bind_sentence("45% في 3 مدارس (Hassan, 2020; Zaki, 2018).", S)
+ok(r["status"] == bind.UNKNOWN_SOURCE,
+   "one invented citation beside a verified one is enough to refuse the whole sentence", r)
+ok("Zaki, 2018" in r["why"], "and the citation that matched no verified source is named", r["why"])
+ok(not bind.deliverable(r), "so a sentence carrying an invented citation is never printed", r)
+
+r = bind.bind_sentence("45% في 3 مدارس (Hassan, 2020; Zaki, 2018)", S)
+ok(r["status"] == bind.UNKNOWN_SOURCE, "the same holds without a full stop after the citation", r)
+
+r = bind.bind_sentence("زاد التحصيل 45% (Zaki, 2018; Hassan, 2020).", S)
+ok(r["status"] == bind.UNKNOWN_SOURCE, "and whatever order the citations come in", r)
+
+r = bind.bind_sentence("زاد التحصيل 45% (Hassan, 2020; Zaki, 2018; Mansour, 2017).", S)
+ok(r["status"] == bind.UNKNOWN_SOURCE and "Mansour, 2017" in r["why"] and "Zaki, 2018" in r["why"],
+   "every unmatched citation in the sentence is reported, not just the first", r["why"])
 
 # ---------------------------------------------------------------- the refusals
 r = bind.bind_sentence("زاد التحصيل بنسبة 78% في 3 مدارس (Hassan, 2020).", S)
@@ -88,20 +104,47 @@ ok(any(f.startswith("year_off") for f in r["flags"]), "and the year difference i
 r = bind.bind_sentence("كان الفرق دالاً عند 0.05 (Hassan, 2020).", S)
 ok(r["status"] == bind.UNSUPPORTED, "a number the source does not report blocks the sentence", r)
 r = bind.bind_sentence("كان الفرق دالاً عند 0.05 (Hassan, 2020).", S, engine_numbers={0.05})
-ok(r["status"] == bind.SUPPORTED, "the level the engine computed itself is not a claim about the source", r)
+ok(r["status"] == bind.ENGINE_NUMBER,
+   "the level the engine computed itself does not become a claim about the source", r)
 r = bind.bind_sentence("كان الفرق دالاً عند 0.05 في 77 مدرسة (Hassan, 2020).", S, engine_numbers={0.05})
-ok(r["status"] == bind.UNSUPPORTED and "77" in r["missing"],
-   "and only that number is exempt: the rest still has to be in the source", r["missing"])
-ok(" ".join(bind.strip_engine_numbers("p = 0.05 and 45%", {0.05}).split()) == "p = and 45%",
-   "the exemption removes the computed number and nothing else", bind.strip_engine_numbers("p = 0.05 and 45%", {0.05}))
+ok(r["status"] == bind.ENGINE_NUMBER, "and a source number beside it does not rescue the sentence", r)
+ok(bind.engine_numbers_in("p = 0.05 and 45%", {0.05}) == ["0.05"],
+   "the engine's own computed value is found in the sentence and nothing else is", bind.engine_numbers_in("p = 0.05 and 45%", {0.05}))
+ok(bind.engine_numbers_in("غطت 1945 طالب", {45}) == [],
+   "a value is matched whole, not as a substring of a larger number", bind.engine_numbers_in("غطت 1945 طالب", {45}))
+ok(bind.engine_numbers_in("المتوسط 4.00 نقطة", {4.0}) == ["4.00"],
+   "and 4.00 in the prose is the 4.0 the engine computed", bind.engine_numbers_in("المتوسط 4.00 نقطة", {4.0}))
+ok(bind.engine_numbers_in("p = 0.05", set()) == [], "with no computed values, nothing is claimed for the engine")
+
+# the student's own statistics may not be attributed to a published study, whatever the source says
+E = {2.10, 0.004}
+r = bind.bind_sentence("Hassan (2020) found t(18) = 2.10, p = 0.004.", S, E)
+ok(r["status"] == bind.ENGINE_NUMBER, "a sentence carrying an engine-computed statistic may not cite a source", r)
+ok(not bind.deliverable(r), "so it is never printed as a finding of that source", r)
+ok("2.10" in r["why"], "and the computed value it carried is named", r["why"])
+
+r = bind.bind_sentence("زاد التحصيل 45% في 3 مدارس، p = 0.004 (Hassan, 2020).", S, E)
+ok(r["status"] == bind.ENGINE_NUMBER,
+   "a source number and an engine number in one cited sentence is still refused", r)
+
+r = bind.bind_sentence("زاد التحصيل 45% في 3 مدارس (Hassan, 2020).", S, E)
+ok(r["status"] == bind.SUPPORTED, "a cited sentence with no engine number in it binds as before", r)
+
+r = bind.bind_sentence("t(18) = 2.10, p = 0.004.", S, E)
+ok(r["status"] == bind.ENGINE_NUMBER, "the engine's own sentence, with no citation, is marked as the engine's", r)
+
+r = bind.bind_sentence("Hassan (2020) found t(18) = 2.10, p = 0.004.", S)
+ok(r["status"] != bind.ENGINE_NUMBER, "with no engine values declared, no sentence is marked as carrying one", r)
 
 # ---------------------------------------------------------------- policy: only two statuses reach a document
 for bad in (bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE):
     ok(not bind.deliverable({"status": bad}), "the policy refuses %s" % bad)
 for good in (bind.SUPPORTED, bind.UNCHECKED):
     ok(bind.deliverable({"status": good}), "the policy allows %s" % good)
-ok(set(bind.STATUSES) == {bind.SUPPORTED, bind.UNCHECKED, bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE},
+ok(set(bind.STATUSES) == {bind.SUPPORTED, bind.UNCHECKED, bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE,
+                          bind.ENGINE_NUMBER},
    "the status set is closed: nothing else can be produced or allowed", bind.STATUSES)
+ok(not bind.deliverable({"status": bind.ENGINE_NUMBER}), "and an engine number is never printed as a source claim")
 
 # ---------------------------------------------------------------- sentence splitting keeps a citation whole
 sents = bind.split_sentences("The study by Hassan et al. (2020) reported 45% gains (Hassan, 2020). "

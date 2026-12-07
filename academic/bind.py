@@ -3,9 +3,14 @@
 
 The engine may not print a sentence it cannot account for. This module answers, sentence by sentence:
  - which verified source the citation in this sentence points at (no citation is a status, not a pass);
+ - whether every citation in it points at a verified source, not just one of them;
  - whether that source's own text carries the numbers the sentence asserts (the deterministic gate in
    claims.py, which never asks a model);
  - and when the source's text was never fetched it says "unchecked", never "supported".
+
+A number the engine computed itself may not travel inside a sentence attributed to a source: the statistics the engine
+produced are printed in its own sentences, and nowhere else. That is what stops the student's own t and p from being
+read as a published study's finding.
 
 The statuses are a closed set and only two of them may reach a document. A sentence that cites a work outside the
 verified pool is the shape of an invented reference, so it is refused here rather than discovered by a reader.
@@ -20,7 +25,8 @@ UNCHECKED = "unchecked"            # bound to a real verified source, but no abs
 UNSUPPORTED = "unsupported"        # a number the cited source never reports
 UNCITED = "uncited"                # no citation at all
 UNKNOWN_SOURCE = "unknown_source"  # a citation that matches no source in the verified pool
-STATUSES = (SUPPORTED, UNCHECKED, UNSUPPORTED, UNCITED, UNKNOWN_SOURCE)
+ENGINE_NUMBER = "engine_number"    # a statistic the engine computed, inside a sentence attributed to a source
+STATUSES = (SUPPORTED, UNCHECKED, UNSUPPORTED, UNCITED, UNKNOWN_SOURCE, ENGINE_NUMBER)
 DELIVERABLE = (SUPPORTED, UNCHECKED)
 
 WHY_AR = {
@@ -29,6 +35,7 @@ WHY_AR = {
     UNSUPPORTED: "فيه رقم مش موجود في ملخص المصدر المستشهد بيه",
     UNCITED: "الجملة من غير استشهاد",
     UNKNOWN_SOURCE: "الاستشهاد مش بيرجع لمصدر متحقق في القائمة",
+    ENGINE_NUMBER: "فيه رقم حسبه المحرك، وأرقام المحرك مبتتنسبش لمصدر",
 }
 WHY_EN = {
     SUPPORTED: "bound to its source",
@@ -36,6 +43,7 @@ WHY_EN = {
     UNSUPPORTED: "a number the cited source does not report",
     UNCITED: "no citation",
     UNKNOWN_SOURCE: "the citation matches no verified source in the list",
+    ENGINE_NUMBER: "a number the engine computed itself, which is never attributed to a source",
 }
 
 YEAR = r"(?:1[89]\d{2}|20\d{2})"
@@ -148,29 +156,30 @@ def citations_in(sentence):
     return out
 
 
-def strip_engine_numbers(sentence, numbers):
-    """Take out the numbers the engine itself computed, before the source gate reads the sentence.
+def engine_numbers_in(sentence, numbers):
+    """The engine's own computed values that appear in this sentence, as they are written there.
 
-    A sentence of a results section says two different things at once: what the study reported, and what the engine
-    computed from its own data ("the difference was significant at 0.05"). The computed numbers are not claims about
-    the cited source, so they leave the sentence first; every other number still has to appear in that source.
+    The comparison is by value over whole numeric tokens, so 4.00 in the prose is the 4.0 the engine computed and not
+    a substring of 1945. A value the engine did not compute is not returned, whatever it looks like.
     """
     if not numbers:
-        return sentence
+        return []
     allowed = set()
     for v in numbers:
         try:
-            allowed.add(round(float(v), 6))
+            f = float(v)
         except Exception:
             continue
+        if f == f:                       # NaN is not a value anyone can point at
+            allowed.add(round(f, 6))
     if not allowed:
-        return sentence
-
-    def repl(m):
+        return []
+    hits = []
+    for m in claims.NUM_RE.finditer(claims.normalize_digits(str(sentence or ""))):
         v = claims._value(m.group(0))
-        return " " if (v is not None and round(v, 6) in allowed) else m.group(0)
-
-    return claims.NUM_RE.sub(repl, claims.normalize_digits(sentence))
+        if v is not None and round(v, 6) in allowed:
+            hits.append(m.group(0))
+    return hits
 
 
 def deliverable(record):
@@ -184,11 +193,19 @@ def why(status, lang="ar"):
 def bind_sentence(sentence, sources, engine_numbers=None):
     """One sentence -> its binding record. Nothing is assumed about a source the sentence does not cite."""
     s = str(sentence or "").strip()
-    gate_sentence = strip_engine_numbers(s, engine_numbers)
     rec = {"text": s, "status": UNCITED, "sources": [], "citations": [], "missing": [], "years": [],
            "flags": [], "why": ""}
     cites = citations_in(s)
     rec["citations"] = [c["raw"] for c in cites]
+
+    engine_hits = engine_numbers_in(s, engine_numbers)
+    if engine_hits:
+        rec["status"] = ENGINE_NUMBER
+        rec["flags"].append("engine_numbers:" + ",".join(engine_hits[:4]))
+        rec["why"] = ("the engine's own computed value(s) %s belong in the engine's own sentences, not in a sentence "
+                      "attributed to a source" % ", ".join(engine_hits[:4]))
+        return rec
+
     if not cites:
         rec["why"] = why(UNCITED)
         return rec
@@ -206,20 +223,20 @@ def bind_sentence(sentence, sources, engine_numbers=None):
             rec["flags"].append("year_off:%s" % c["raw"])
     rec["sources"] = [str(x.get("id") or x.get("doi") or "") for x in bound]
 
-    if not bound:
+    # one citation to a work that is not in the verified pool is enough: the sentence now says something about a study
+    # the engine cannot produce, whether or not its other citations are real
+    if unmatched:
         rec["status"] = UNKNOWN_SOURCE
-        rec["why"] = why(UNKNOWN_SOURCE) + (": " + "; ".join(unmatched[:3]) if unmatched else "")
+        rec["why"] = why(UNKNOWN_SOURCE) + ": " + "; ".join(unmatched[:3])
         return rec
 
     with_text = [x for x in bound if str(x.get("text") or "").strip()]
     for src in with_text:
-        ok, missing, years = claims.claim_gate(gate_sentence, src.get("text"))
+        ok, missing, years = claims.claim_gate(s, src.get("text"))
         if ok:
             rec["status"] = SUPPORTED
             rec["years"] = list(years)
             rec["why"] = why(SUPPORTED)
-            if unmatched:
-                rec["flags"].append("also_cites_unmatched:" + ";".join(unmatched[:3]))
             return rec
         rec["missing"] = list(dict.fromkeys(rec["missing"] + list(missing)))
 
@@ -230,7 +247,7 @@ def bind_sentence(sentence, sources, engine_numbers=None):
 
     # no abstract anywhere for the cited work: a number with no provenance cannot pass, a claim with no number is
     # bound but unchecked, and the caller is told which of the two it has
-    asserted = claims.claim_numbers(gate_sentence)
+    asserted = claims.claim_numbers(s)
     if asserted:
         rec["status"] = UNSUPPORTED
         rec["missing"] = asserted

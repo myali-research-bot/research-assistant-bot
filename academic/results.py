@@ -110,9 +110,17 @@ def produce_results_section(topic, results, sources=None, writer=None, lang="ar"
                 keep.append(s)
             else:
                 sec.dropped.append({"kind": "sentence", "what": s, "reason": "; ".join(chk["reasons"])})
-        sec.narrative.text = " ".join(keep).strip()
-        if sec.narrative.text:
-            parts.append(sec.narrative.text)
+        kept_text = " ".join(keep).strip()
+        # the manifest is rebuilt from the text that survived the filter, so it counts the sentences that are in the
+        # document and not the ones that were dropped on the way to it - including when nothing survived
+        again = bind.bind_text(kept_text, sources, lang, engine_numbers=stats.allowed_numbers(sec.computed()))
+        sec.narrative.text = kept_text
+        sec.narrative.counts = again["counts"]
+        sec.narrative.sentences = again["sentences"]
+        sec.narrative.blocked = again["blocked"]
+        sec.narrative.words = len(kept_text.split())
+        if kept_text:
+            parts.append(kept_text)
     if not sec.computed():
         sec.missing.append("no statistical test could be run, so the section carries no results"
                            if en else "مفيش اختبار إحصائي اتعمل، فالقسم مش فيه نتائج")

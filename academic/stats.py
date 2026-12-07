@@ -20,7 +20,11 @@ ALPHA = 0.05
 COMPUTED = "computed"
 NOT_RUN = "not_run"
 
-NUM_RE = re.compile(r"\d+(?:[.,]\d+)?|\.\d+")
+NUM_RE = re.compile(r"\d+(?:[.,]\d+)*|\.\d+")
+THOUSANDS = re.compile(r"^\d{1,3}(?:,\d{3})+$")
+MAX_VALUES = 200000
+MAX_GROUPS = 50
+MAX_TABLE_CELLS = 5000
 SIG_WORDS_AR = ("دال", "دالة", "دالاً", "معنوي", "معنوية", "دلالة إحصائية")
 SIG_WORDS_EN = ("significant", "significance", "significantly")
 
@@ -34,7 +38,17 @@ def _f(x, dp=2):
 
 
 def _canon(tok):
-    t = str(tok).replace("\u066b", ".").replace(",", ".")
+    """A number as the text writes it -> a float. "1,000" is a thousand; "12,5" is twelve and a half.
+
+    A comma between two digits is only a decimal point when it is not a thousands grouping; reading "1,000" as 1.0
+    would let a sample of a thousand pupils be printed as a sample of one.
+    """
+    t = str(tok).strip().replace("\u066b", ".").replace("\u066c", "")
+    t = claims.normalize_digits(t)
+    if THOUSANDS.match(t):
+        t = t.replace(",", "")
+    else:
+        t = t.replace(",", ".")
     try:
         return float(t)
     except Exception:
@@ -56,25 +70,58 @@ def _median(v):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
 
 
+_CTRL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
+REASON_MAX = 240
+
+
+def _clean_reason(reason):
+    """A reason as it may be printed: one plain line, no control characters, no markup, bounded in length.
+
+    A reason reaches the reader unfiltered, so it cannot be whatever an exception happened to say: a newline would
+    break the sentence it lands in, and angle brackets or a code fence would let text from a failing input pose as
+    something other than a reason.
+    """
+    s = _CTRL.sub(" ", str(reason or ""))
+    s = re.sub(r"\s+", " ", s).strip()
+    for a, b in (("<", "("), (">", ")"), ("{", "("), ("}", ")"), ("`", "'"), ("|", "/")):
+        s = s.replace(a, b)
+    if len(s) > REASON_MAX:
+        s = s[:REASON_MAX - 1].rstrip() + "\u2026"
+    return s or "no reason was recorded"
+
+
 def _result(test, inputs, values=None, reason="", note=""):
     return {"test": test, "status": COMPUTED if values is not None else NOT_RUN, "inputs": dict(inputs or {}),
-            "values": dict(values or {}), "reason": reason, "note": note}
+            "values": dict(values or {}), "reason": _clean_reason(reason), "note": note}
 
 
 def _nums(values):
-    return [x for x in (values or []) if isinstance(x, (int, float))]
+    """The numbers in a column, with anything that is not a finite number refused rather than carried along.
+
+    NaN compares False against everything, including itself, so a NaN that reaches a result would pass a tolerance
+    check and print as a number. It never gets that far.
+    """
+    vals = list(values or [])
+    if len(vals) > MAX_VALUES:
+        raise NotRun("the column holds %d values; this engine will not process more than %d in one test"
+                     % (len(vals), MAX_VALUES))
+    out = []
+    for x in vals:
+        if isinstance(x, bool) or not isinstance(x, (int, float)):
+            continue
+        if not math.isfinite(float(x)):
+            raise NotRun("the column holds a value that is not a finite number, so nothing can be computed from it")
+        out.append(float(x))
+    return out
 
 
 # ---------------------------------------------------------------- the recipes: one function per test, recomputable
 def _describe_run(values):
     v = _nums(values)
-    if len(v) < 1:
-        raise NotRun("no values were supplied")
-    out = {"n": len(v), "mean": _mean(v), "median": _median(v), "min": min(v), "max": max(v)}
-    if len(v) >= 2:
-        out["sd"] = _sd(v)
-        out["se"] = _sd(v) / math.sqrt(len(v))
-    return out
+    if len(v) < 2:
+        raise NotRun("a standard deviation needs at least two values; %d was supplied" % len(v))
+    return {"n": len(v), "mean": _mean(v), "median": _median(v), "min": min(v), "max": max(v),
+            "sd": _sd(v), "se": _sd(v) / math.sqrt(len(v))}
 
 
 def _t_run(a, b=None, mu=0.0, paired=False):
@@ -117,13 +164,23 @@ def _t_run(a, b=None, mu=0.0, paired=False):
 
 
 def _anova_run(groups):
-    gs = [_nums(g) for g in (groups or [])]
-    gs = [g for g in gs if g]
+    supplied = list(groups or [])
+    if len(supplied) > MAX_GROUPS:
+        raise NotRun("%d groups were supplied; this engine will not compare more than %d in one test"
+                     % (len(supplied), MAX_GROUPS))
+    gs = [_nums(g) for g in supplied]
     if len(gs) < 2:
         raise NotRun("a one-way ANOVA needs at least two groups; %d were supplied" % len(gs))
+    # an empty group is not dropped: dropping it silently prints a k smaller than the design the student described,
+    # and the degrees of freedom that follow from that k are wrong for their data
+    for i, g in enumerate(gs, 1):
+        if not g:
+            raise NotRun("group %d is empty, so it cannot be compared; fill it in or leave it out of the design" % i)
     for i, g in enumerate(gs, 1):
         if len(g) < 2:
             raise NotRun("group %d has %d value(s); every group needs at least two" % (i, len(g)))
+    if sum(len(g) for g in gs) > MAX_VALUES:
+        raise NotRun("the groups hold more than %d values in total" % MAX_VALUES)
     k = len(gs)
     n = sum(len(g) for g in gs)
     grand = _mean([x for g in gs for x in g])
@@ -138,7 +195,25 @@ def _anova_run(groups):
 
 
 def _chi2_run(table):
-    rows = [[float(x) for x in r] for r in (table or []) if r]
+    supplied = list(table or [])
+    if any(not r for r in supplied):
+        raise NotRun("one of the table's rows is empty, so the table cannot be read as it stands")
+    cells = sum(len(r) for r in supplied)
+    if cells > MAX_TABLE_CELLS:
+        raise NotRun("the table holds %d cells; this engine will not test more than %d at once" % (cells, MAX_TABLE_CELLS))
+    rows = []
+    for i, r in enumerate(supplied, 1):
+        row = []
+        for j, x in enumerate(r, 1):
+            if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(float(x)):
+                raise NotRun("cell %d, %d is not a finite count" % (i, j))
+            if float(x) < 0:
+                raise NotRun("cell %d, %d holds a negative count (%s), so the table is not a contingency table"
+                             % (i, j, x))
+            if int(x) != x:
+                raise NotRun("cell %d, %d holds %s, and a count has to be a whole number" % (i, j, x))
+            row.append(float(x))
+        rows.append(row)
     if len(rows) < 2 or any(len(r) < 2 for r in rows):
         raise NotRun("a chi-square test needs a table of at least two rows and two columns")
     if len({len(r) for r in rows}) != 1:
@@ -189,8 +264,13 @@ def _corr_run(x, y):
 def _reported_run(mean1, sd1, n1, mean2, sd2, n2):
     vals = [mean1, sd1, n1, mean2, sd2, n2]
     for v in vals:
-        if not isinstance(v, (int, float)):
-            raise NotRun("a reported effect needs a number in every position")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+            raise NotRun("a reported effect needs a finite number in every position")
+    if sd1 < 0 or sd2 < 0:
+        raise NotRun("a standard deviation cannot be negative (%s and %s were reported)" % (sd1, sd2))
+    for name, n in (("first", n1), ("second", n2)):
+        if int(n) != n:
+            raise NotRun("the %s group's sample size has to be a whole number of cases; %s was reported" % (name, n))
     if n1 < 2 or n2 < 2:
         raise NotRun("a reported effect needs at least two cases in each group")
     sp2 = ((n1 - 1) * sd1 ** 2 + (n2 - 1) * sd2 ** 2) / float(n1 + n2 - 2)
@@ -198,7 +278,9 @@ def _reported_run(mean1, sd1, n1, mean2, sd2, n2):
         raise NotRun("the reported standard deviations are both zero, so the effect size is undefined")
     sp = math.sqrt(sp2)
     d = (mean1 - mean2) / sp
-    se = math.sqrt(1.0 / n1 + 1.0 / n2)
+    # the standard error of d, not of a mean difference: the effect size's own sampling variance carries the term
+    # d^2 / (2 (n1 + n2)), and leaving it out prints an interval that is too narrow
+    se = math.sqrt(1.0 / n1 + 1.0 / n2 + (d ** 2) / (2.0 * (n1 + n2)))
     lo, hi = d - 1.96 * se, d + 1.96 * se
     return {"mean1": mean1, "sd1": sd1, "n1": n1, "mean2": mean2, "sd2": sd2, "n2": n2, "sp": sp,
             "effect": d, "effect_name": "d", "ci_low": lo, "ci_high": hi}
@@ -219,7 +301,11 @@ def run(test, **inputs):
     except NotRun as ex:
         return _result(test, inputs, None, str(ex))
     except Exception as ex:                       # a malformed input is a reason, never a result
-        return _result(test, inputs, None, "%s: %s" % (type(ex).__name__, str(ex)[:120]))
+        # the exception's own words never reach the reader: they are about this program, not about the student's data,
+        # and they can carry a path, a repr or a fragment of an input into a sentence that is printed in the document
+        res = _result(test, inputs, None, "the inputs could not be read as numbers for this test, so it was not run")
+        res["error"] = {"type": type(ex).__name__, "message": _clean_reason(str(ex))[:120]}
+        return res
     if values.get("p") is not None:
         values["alpha"] = ALPHA
         values["significant"] = bool(values["p"] < ALPHA)
@@ -250,27 +336,73 @@ def reported_effect(mean1, sd1, n1, mean2, sd2, n2):
     return run("reported_effect", mean1=mean1, sd1=sd1, n1=n1, mean2=mean2, sd2=sd2, n2=n2)
 
 
-def from_source(source, mean1, sd1, n1, mean2, sd2, n2):
-    """An effect size recomputed from values a study reports - only when that study's own abstract carries them.
+_NUM = r"\d+(?:[.,]\d+)?"
+LABELS = {
+    "mean": (r"(?:means?|averages?|\bm\b)", r"(?:المتوسط(?:ان|ين)?|متوسط)"),
+    "sd": (r"(?:sd|s\.d\.|standard deviations?)", r"(?:الانحراف المعياري|انحراف معياري|ع\.م)"),
+    "n": (r"(?:\bn\b|samples?|sample sizes?|participants?|pupils?|students?|cases?|children?|teachers?)",
+          r"(?:حالة|حالات|طالب|طلاب|تلميذ|تلاميذ|مشارك|مشاركين|عينة|حجم العينة|أفراد|معلمين)"),
+}
 
-    The values are not taken on trust: each one has to appear in the source text (the same gate the rest of the
-    engine uses for numbers), and the result is labelled as recomputed from reported values, not from the study's
-    data, which the engine has never seen.
+
+def _labelled(text, kind):
+    """The values an abstract attaches to one kind of label: a mean, a standard deviation, or a sample size.
+
+    "40 participants" puts 40 among the sample sizes and nowhere else, so a caller who says 40 is the mean is
+    refused even though 40 does appear in the abstract. A number is only evidence for the quantity it is reported as.
+    """
+    en, ar = LABELS[kind]
+    out = set()
+    body = str(text or "")
+    for lab in (en, ar):
+        after = re.compile(lab + r"[^.\d\n]{0,24}?((" + _NUM + r")(?:\s*(?:and|,|\u060c|\u0648)\s*(" + _NUM + r")){0,5})",
+                           re.I)
+        for m in after.finditer(body):
+            for tok in re.findall(_NUM, m.group(1)):
+                v = _canon(tok)
+                if v is not None:
+                    out.add(round(v, 6))
+        before = re.compile(r"(" + _NUM + r")\s*[^.\d\n]{0,14}?" + lab, re.I)
+        for m in before.finditer(body):
+            v = _canon(m.group(1))
+            if v is not None:
+                out.add(round(v, 6))
+    return out
+
+
+def from_source(source, mean1, sd1, n1, mean2, sd2, n2):
+    """An effect size recomputed from values a study reports - only when that study reports them as those values.
+
+    Each value has to be attached, in the source's own abstract, to the label the caller gives it: a mean has to be
+    reported as a mean, a standard deviation as a standard deviation, a sample size as a count of cases. Merely
+    appearing somewhere is not enough. The result is labelled as recomputed from reported values, never as computed
+    from the study's data, which the engine has never seen.
     """
     text = str((source or {}).get("text") or "")
     if not text.strip():
         return _result("reported_effect", {}, None,
                        "the source has no abstract, so the values it reports cannot be checked")
-    sentence = ("The study reports means of %s and %s, standard deviations of %s and %s, and samples of %s and %s."
-                % (mean1, mean2, sd1, sd2, n1, n2))
-    missing, _years = claims.missing_numbers(sentence, text)
-    if missing:
+    pools = {"mean": _labelled(text, "mean"), "sd": _labelled(text, "sd"), "n": _labelled(text, "n")}
+    wrong = []
+    for label, kind, v in (("a mean", "mean", mean1), ("a standard deviation", "sd", sd1), ("a sample size", "n", n1),
+                           ("a mean", "mean", mean2), ("a standard deviation", "sd", sd2), ("a sample size", "n", n2)):
+        try:
+            val = round(float(v), 6)
+        except Exception:
+            val = None
+        if val is None or val not in pools[kind]:
+            wrong.append("%s of %s" % (label, v))
+    if wrong:
         return _result("reported_effect", {}, None,
-                       "the abstract does not report these values: %s" % ", ".join(missing[:6]))
+                       "the abstract does not report these values as such: %s" % ", ".join(wrong[:6]))
     res = reported_effect(mean1, sd1, n1, mean2, sd2, n2)
-    res["note"] = "recomputed from the values %s reports; the study's own data was never seen" % \
-                  ((source or {}).get("id") or (source or {}).get("doi") or "the source")
+    if res.get("status") != COMPUTED:
+        return res
+    name = (source or {}).get("id") or (source or {}).get("doi") or "the source"
+    res["provenance"] = "source_checked"
     res["source"] = {"id": (source or {}).get("id"), "doi": (source or {}).get("doi")}
+    res["source_text"] = text
+    res["note"] = "recomputed from the values %s reports; the study's own data was never seen" % name
     return res
 
 
@@ -287,7 +419,18 @@ def verify(res):
     if fresh["status"] != res.get("status"):
         return False
     if fresh["status"] == NOT_RUN:
-        return True
+        # a refusal is only a refusal for the reason it was refused: an edited reason would print a lie in the text
+        return _clean_reason(res.get("reason")) == _clean_reason(fresh.get("reason"))
+    if res.get("provenance") == "source_checked":
+        # the label "recomputed from the values the source reports" is only allowed when the check can be re-run
+        text = str(res.get("source_text") or "")
+        if res.get("test") != "reported_effect" or not text.strip():
+            return False
+        again = from_source({"id": (res.get("source") or {}).get("id"), "doi": (res.get("source") or {}).get("doi"),
+                             "text": text}, **{k: (res.get("inputs") or {}).get(k)
+                                               for k in ("mean1", "sd1", "n1", "mean2", "sd2", "n2")})
+        if again.get("status") != COMPUTED:
+            return False
     a, b = res.get("values") or {}, fresh["values"]
     if set(a) != set(b):
         return False
@@ -295,12 +438,15 @@ def verify(res):
         if isinstance(b[k], bool) or isinstance(b[k], str):
             if a.get(k) != b[k]:
                 return False
-        else:
-            try:
-                if abs(float(a.get(k)) - float(b[k])) > 1e-9 * max(1.0, abs(float(b[k]))):
-                    return False
-            except Exception:
-                return False
+            continue
+        try:
+            av, bv = float(a.get(k)), float(b[k])
+        except Exception:
+            return False
+        if not (math.isfinite(av) and math.isfinite(bv)):
+            return False
+        if abs(av - bv) > 1e-9 * max(1.0, abs(bv)):
+            return False
     return True
 
 
@@ -310,15 +456,17 @@ def paragraph(res, lang="ar"):
     en = str(lang).lower().startswith("en")
     v = res.get("values") or {}
     if res.get("status") != COMPUTED:
-        return ("The %s was not run: %s." % (res.get("test"), res.get("reason")) if en
-                else "الاختبار (%s) ماتعملش: %s." % (res.get("test"), res.get("reason")))
+        why = _clean_reason(res.get("reason"))
+        return ("The %s was not run: %s." % (res.get("test"), why) if en
+                else "الاختبار (%s) ماتعملش: %s." % (res.get("test"), why))
     t = res["test"]
     if t == "describe":
-        s = ("%d values, mean %s, standard deviation %s, median %s, range %s to %s."
-             % (v["n"], _f(v["mean"]), _f(v.get("sd", 0)), _f(v["median"]), _f(v["min"]), _f(v["max"])) if en
-             else "%d قيمة، المتوسط %s، الانحراف المعياري %s، الوسيط %s، المدى من %s إلى %s."
-                  % (v["n"], _f(v["mean"]), _f(v.get("sd", 0)), _f(v["median"]), _f(v["min"]), _f(v["max"])))
-        return s
+        if "sd" not in v:
+            return paragraph(_result(t, {}, None, "no standard deviation was computed for these values"), lang)
+        return ("%d values, mean %s, standard deviation %s, median %s, range %s to %s."
+                % (v["n"], _f(v["mean"]), _f(v["sd"]), _f(v["median"]), _f(v["min"]), _f(v["max"])) if en
+                else "%d قيمة، المتوسط %s، الانحراف المعياري %s، الوسيط %s، المدى من %s إلى %s."
+                     % (v["n"], _f(v["mean"]), _f(v["sd"]), _f(v["median"]), _f(v["min"]), _f(v["max"])))
     if t == "t_test":
         if "n1" in v:
             base = ("Independent-samples t test: t(%d) = %s, %s, d = %s, on %d and %d cases (means %s and %s)."
@@ -359,85 +507,186 @@ def paragraph(res, lang="ar"):
                 else "ارتباط بيرسون: r = %s، t(%d) = %s، %s، على %d زوجاً."
                      % (_f(v["r"], 3), v["df"], _f(v["stat"]), dist.p_text(v["p"]), v["n"]))
     if t == "reported_effect":
-        return ("Effect size recomputed from the reported values: d = %s, 95%% CI [%s, %s], from means %s and %s "
-                "with %d and %d cases." % (_f(v["effect"]), _f(v["ci_low"]), _f(v["ci_high"]), _f(v["mean1"]),
-                                           _f(v["mean2"]), v["n1"], v["n2"]) if en
-                else "حجم الأثر معاد حسابه من القيم المعلنة: d = %s، وفترة ثقة 95%% [%s، %s]، من متوسطين %s و%s "
-                     "وعدد حالات %d و%d." % (_f(v["effect"]), _f(v["ci_low"]), _f(v["ci_high"]), _f(v["mean1"]),
-                                              _f(v["mean2"]), v["n1"], v["n2"]))
+        # the phrase "from the values the source reports" is a claim about a check that was run. It is printed only
+        # for a record that came through from_source(), which read that source's abstract; a record built by calling
+        # reported_effect() directly carries numbers nobody checked, and says so
+        if res.get("provenance") == "source_checked":
+            return ("Effect size recomputed from the reported values: d = %s, 95%% CI [%s, %s], from means %s and %s "
+                    "with %d and %d cases." % (_f(v["effect"]), _f(v["ci_low"]), _f(v["ci_high"]), _f(v["mean1"]),
+                                               _f(v["mean2"]), v["n1"], v["n2"]) if en
+                    else "حجم الأثر معاد حسابه من القيم المعلنة: d = %s، وفترة ثقة 95%% [%s، %s]، من متوسطين %s و%s "
+                         "وعدد حالات %d و%d." % (_f(v["effect"]), _f(v["ci_low"]), _f(v["ci_high"]), _f(v["mean1"]),
+                                                  _f(v["mean2"]), v["n1"], v["n2"]))
+        return ("Effect size computed from values supplied to the engine, not checked against any source: d = %s, "
+                "95%% CI [%s, %s], from means %s and %s with %d and %d cases."
+                % (_f(v["effect"]), _f(v["ci_low"]), _f(v["ci_high"]), _f(v["mean1"]), _f(v["mean2"]),
+                   v["n1"], v["n2"]) if en
+                else "حجم الأثر محسوب من قيم اتقدمت للمحرك، من غير أي مصدر اتأكدنا منه: d = %s، وفترة ثقة 95%% "
+                     "[%s، %s]، من متوسطين %s و%s وعدد حالات %d و%d."
+                     % (_f(v["effect"]), _f(v["ci_low"]), _f(v["ci_high"]), _f(v["mean1"]), _f(v["mean2"]),
+                        v["n1"], v["n2"]))
     return paragraph(_result(t, {}, None, "no sentence exists for this test"), lang)
 
 
+NOT_IN_ALLOWED = {"df", "df2", "rows", "cols"}
+
+
 def allowed_numbers(results):
-    """Every number the engine is allowed to see in the section's prose: the ones its own sentences carry."""
-    out = {round(ALPHA, 6)}          # the level the engine itself declares, so prose may name it
+    """The whole values the engine computed: an estimate, a statistic, a p-value, a count it produced.
+
+    Degrees of freedom, the declared level, and a table's dimensions are deliberately absent. They are printed
+    inside the engine's own sentences, which pass this gate as a whole, and they must not become a licence for that
+    digit anywhere else in the prose - "95" from a confidence level, or the "2" of a 2x2 table, is not a finding.
+    """
+    out = set()
     for res in results or []:
-        for tok in NUM_RE.findall(paragraph(res, "ar")):
-            val = _canon(tok)
-            if val is not None:
-                out.add(round(val, 6))
+        for k, v in (res.get("values") or {}).items():
+            if k in NOT_IN_ALLOWED or isinstance(v, bool):
+                continue
+            if isinstance(v, (int, float)) and math.isfinite(float(v)):
+                out.add(round(float(v), 6))
     return out
 
 
-NEGATIONS = ("مش", "غير", "لا ", "ليس", "لم ", "بلا", "not ", "no ", "n't", "without")
+NEGATIONS = ("مش", "غير", "لا", "ليس", "ليست", "لم", "لن", "بلا", "بدون", "not", "no", "never", "without", "n't")
+DIFF_UP = ("أعلى", "اعلى", "أكبر", "اكبر", "أزيد", "يزيد", "يرتفع", "ارتفع", "زيادة", "أفضل", "افضل", "يتفوق",
+           "أقوى", "higher", "greater", "larger", "increase", "increased", "rises", "rose", "better", "best",
+           "outperforms", "outperformed", "more than")
+DIFF_DOWN = ("أقل", "اقل", "أدنى", "ادنى", "ينخفض", "انخفض", "انخفاض", "نقص", "أضعف", "lower", "smaller",
+             "decrease", "decreased", "falls", "fell", "worse", "worst", "less than")
+AR_LETTER = "\w\u0600-\u06ff"
 
 
-def _claims_significance(body, words):
-    """True when the text says something is significant, in a form that is not negated.
+def _word_re(w):
+    """A word as a word: "مش" is not inside "المشاركين", and "لا" is not inside "إلا"."""
+    return re.compile(r"(?<![" + AR_LETTER + r"])" + re.escape(w) + r"(?![" + AR_LETTER + r"])", re.I)
 
-    "النتيجة مش دالة" is the opposite of a significance claim, and a checker that only looks for the word would
-    refuse the one sentence that is honest about a null result.
-    """
+
+def _negated_before(low, i, window=40):
+    before = low[max(0, i - window):i]
+    return any(_word_re(n).search(before) for n in NEGATIONS)
+
+
+def _claims(body, words):
+    """True when the text asserts one of these words, in a form that is not negated in front of it."""
     low = str(body or "").lower()
     for w in words:
-        start = 0
-        while True:
-            i = low.find(w.lower(), start)
-            if i < 0:
-                break
-            before = low[max(0, i - 15):i]
-            if not any(n in before for n in NEGATIONS):
+        for m in _word_re(w).finditer(low):
+            if not _negated_before(low, m.start()):
                 return True
-            start = i + len(w)
     return False
 
 
-def check_text(text, results, lang="ar", sources=None):
-    """Check prose against the results -> {ok, unexplained, significance_claim, reasons}.
+def _claims_significance(body, words):
+    """True when the text says something is significant.
 
-    A number that no computed result carries is refused, and so is the word "significant" when nothing came out
-    significant. Citations are stripped first, so a year in (Hassan, 2020) is never read as a statistic. Numbers a
-    cited source reports are allowed through here because the binder has already checked them against that source's
-    own abstract; this gate is about the statistics, not about repeating the citation check.
+    "النتيجة مش دالة" is the opposite of a significance claim, and a checker that only looks for the substring "مش"
+    would either miss a real claim (the letters inside المشاركين) or read a claim where there is none (the letters
+    inside إلا). Negation is matched as a word, over a window wide enough to hold "not statistically".
     """
-    body = claims.strip_citations(str(text or ""))
+    return _claims(body, words)
+
+
+def _claims_direction(body):
+    """"up" or "down" when the text asserts a direction, else None."""
+    up, down = _claims(body, DIFF_UP), _claims(body, DIFF_DOWN)
+    if up and not down:
+        return "up"
+    if down and not up:
+        return "down"
+    return None
+
+
+def _sentences(text):
+    from . import refs as refparse
+    return [x.strip() for x in refparse._sentences(str(text or "")) if x.strip()]
+
+
+def _citations_in(sentence):
+    from . import bind
+    return bind.citations_in(sentence)
+
+
+def _norm_sent(s):
+    return re.sub(r"\s+", " ", str(s or "")).strip()
+
+
+def check_text(text, results, lang="ar", sources=None):
+    """Check prose against the results -> {ok, unexplained, unattributed, significance_claim, direction_claim, reasons}.
+
+    Three rules, each of them a way the prose could claim more than the engine knows:
+     - a number in a sentence the engine did not write has to be a value the engine computed, whole. The engine's own
+       result sentences pass as they stand: they are the only place degrees of freedom, a confidence level or a table
+       shape may appear;
+     - a number in a sentence that cites a source has to be in that source's own text. It is not enough that the same
+       value came out of the engine's arithmetic: that is how the student's own t and p end up attributed to a
+       published study;
+     - "significant", and any claim about which group is higher, has to agree with what was computed. A test that did
+       not run cannot be called significant, and a direction is checked against the sign of the statistic.
+    """
     allowed = allowed_numbers(results)
+    own = set(_norm_sent(paragraph(r, lang)) for r in (results or []))
+    src_pools = []
     for src in sources or []:
+        vals = set()
         for tok in NUM_RE.findall(str((src or {}).get("text") or "")):
-            val = _canon(tok)
-            if val is not None:
-                allowed.add(round(val, 6))
-    unexplained = []
-    for tok in NUM_RE.findall(body):
-        val = _canon(tok)
-        if val is None:
+            v = _canon(tok)
+            if v is not None:
+                vals.add(round(v, 6))
+        src_pools.append(vals)
+
+    unexplained, unattributed = [], []
+    for sent in _sentences(text):
+        if _norm_sent(sent) in own:
             continue
-        if round(val, 6) not in allowed:
-            unexplained.append(tok)
+        body = claims.strip_citations(sent)
+        if _citations_in(sent):
+            pool = set()
+            for vals in src_pools:
+                pool |= vals
+            for tok in NUM_RE.findall(body):
+                v = _canon(tok)
+                if v is not None and round(v, 6) not in pool:
+                    unattributed.append(tok)
+            continue
+        for tok in NUM_RE.findall(body):
+            v = _canon(tok)
+            if v is not None and round(v, 6) not in allowed:
+                unexplained.append(tok)
+
+    body = claims.strip_citations(str(text or ""))
     words = SIG_WORDS_EN if str(lang).lower().startswith("en") else SIG_WORDS_AR
     said_sig = _claims_significance(body, words)
     any_sig = any((r.get("values") or {}).get("significant") for r in results or [])
     reasons = []
     if unexplained:
-        reasons.append(("numbers no computed result carries: %s" if lang == "en" else
+        reasons.append(("numbers no computed result carries: %s" if str(lang).lower().startswith("en") else
                         "أرقام مفيش نتيجة محسوبة جابتا: %s") % ", ".join(unexplained[:6]))
+    if unattributed:
+        reasons.append(("numbers the cited source does not report: %s" if str(lang).lower().startswith("en") else
+                        "أرقام المصدر المستشهد بيه مبيعلنهاش: %s") % ", ".join(unattributed[:6]))
     if said_sig and not any_sig:
         reasons.append("the text claims significance but no computed result is significant"
-                       if lang == "en" else "النص بيقول إن النتيجة دالة ومفيش نتيجة محسوبة دالة")
+                       if str(lang).lower().startswith("en") else "النص بيقول إن النتيجة دالة ومفيش نتيجة محسوبة دالة")
     if said_sig and any(r.get("status") != COMPUTED for r in results or []) and not any_sig:
         reasons.append("a test that was not run cannot be called significant"
-                       if lang == "en" else "اختبار ماتعملش مينفعش يتقال عليه دال")
-    return {"ok": not reasons, "unexplained": unexplained, "significance_claim": said_sig, "reasons": reasons}
+                       if str(lang).lower().startswith("en") else "اختبار ماتعملش مينفعش يتقال عليه دال")
+
+    want = _claims_direction(body)
+    signs = []
+    for r in results or []:
+        v = r.get("values") or {}
+        for k in ("stat", "effect", "r"):
+            if isinstance(v.get(k), (int, float)) and not isinstance(v.get(k), bool) and v[k] == v[k]:
+                signs.append(1 if v[k] > 0 else (-1 if v[k] < 0 else 0))
+                break
+    if want and signs and all(sg != (1 if want == "up" else -1) for sg in signs):
+        reasons.append("the text says one group is %s but every computed statistic points the other way"
+                       % ("higher" if want == "up" else "lower") if str(lang).lower().startswith("en")
+                       else "النص بيقول إن مجموعة %s والاحصاء المحسوب كله في الاتجاه التاني"
+                            % ("أعلى" if want == "up" else "أقل"))
+    return {"ok": not reasons, "unexplained": unexplained, "unattributed": unattributed,
+            "significance_claim": said_sig, "direction_claim": want, "reasons": reasons}
 
 
 def summary(results, lang="ar"):

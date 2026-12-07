@@ -176,6 +176,65 @@ import json
 json.dumps(m, ensure_ascii=False)
 ok(True, "the whole manifest is JSON-serialisable as it stands")
 
+# ---------------------------------------------------------------- parity compares what is claimed
+en_less = production.produce_section("Vocabulary retention", production.label("lit", "en"), SOURCES,
+                                     Writer("Vocabulary retention rose in 3 schools (Hassan, 2020). " + EN2), lang="en")
+en_less_doc = document.assemble("Vocabulary retention", [en_intro, en_less], lang="en", overlap_fn=CLEAN,
+                                material=SOURCES)
+par_less = document.parity_report(ar_doc, en_less_doc, material=SOURCES)
+ok(par_less["same_citations"] is True, "the same works are cited in both languages", par_less["same_citations"])
+ok(par_less["same_claims"] is False and par_less["ok"] is False,
+   "a number claimed in Arabic and absent from English is a parity failure", par_less)
+ok(any("different numbers" in r for r in par_less["reasons"]), "and the difference is named in numbers",
+   par_less["reasons"])
+ok(document.section_facts(body)["numbers"] == {45.0, 3.0, 250.0, 2020.0, 2019.0},
+   "a section's facts are the numbers it prints, citation years included", document.section_facts(body)["numbers"])
+
+r_ar = results.produce_results_section("التحصيل اللغوي", [stats.t_test([5, 6, 7, 8, 9], [1, 2, 3, 4, 5])], SOURCES,
+                                       Writer(""), lang="ar")
+r_en = results.produce_results_section("Vocabulary retention", [stats.t_test([5, 6, 7, 8, 9], [1, 2, 3, 4, 5])],
+                                       SOURCES, Writer(""), lang="en")
+ok(document.section_facts(r_ar)["results"] == document.section_facts(r_en)["results"],
+   "the same computation is the same result in both languages", document.section_facts(r_ar)["results"])
+r_other = results.produce_results_section("Vocabulary retention", [stats.t_test([5, 6, 7, 8, 9], [2, 3, 4, 5, 6])],
+                                          SOURCES, Writer(""), lang="en")
+ok(document.section_facts(r_other)["results"] != document.section_facts(r_ar)["results"],
+   "a different computation is a different result", document.section_facts(r_other)["results"])
+doc_ar_r = document.assemble("التحصيل اللغوي", [r_ar], lang="ar", overlap_fn=CLEAN, material=SOURCES)
+doc_en_r = document.assemble("Vocabulary retention", [r_other], lang="en", overlap_fn=CLEAN, material=SOURCES)
+par_res = document.parity_report(doc_ar_r, doc_en_r, material=SOURCES)
+ok(par_res["same_claims"] is False and any("different results" in r for r in par_res["reasons"]),
+   "two languages reporting different statistics is a parity failure", par_res["reasons"])
+
+# ---------------------------------------------------------------- the verdict is bound to the text it was given for
+doc_edited = document.assemble("التحصيل اللغوي", [intro, body], lang="ar", overlap_fn=CLEAN, material=SOURCES)
+ok(doc_edited.deliverable() is True and doc_edited.text_sha,
+   "an assembled document carries the hash of the text it was checked on", doc_edited.text_sha)
+doc_edited.text = doc_edited.text.replace("45%", "78%")
+ok(doc_edited.deliverable() is False, "a document whose text was edited after the check is no longer deliverable",
+   doc_edited.counts())
+ok(doc_edited.manifest()["text_sha_ok"] is False, "and the manifest says the text no longer matches its verdict",
+   doc_edited.manifest()["text_sha"])
+
+# ---------------------------------------------------------------- the guard sees the whole document
+calls = []
+def boundary(text, abstracts):
+    calls.append(text)
+    return (0.2, 9, "shared run") if "\n\n" in text else (0.0, 0, "")
+doc_b = document.assemble("التحصيل اللغوي", [intro, body], lang="ar", overlap_fn=boundary, material=SOURCES)
+ok(len(calls) == 1, "the guard is called once, on the assembled document", len(calls))
+ok(doc_b.originality["longest_run"] == 9 and doc_b.originality["clean"] is False,
+   "a copied run that crosses a paragraph boundary is caught", doc_b.originality)
+ok(doc_b.originality["sources_compared"] == 2 and doc_b.originality["sources_total"] == 2,
+   "and the record says how much of the material was compared", doc_b.originality)
+
+# ---------------------------------------------------------------- the material has to cover the document
+doc_gap = document.assemble("التحصيل اللغوي", [intro, body], lang="ar", overlap_fn=CLEAN, material=[SOURCES[0]])
+ok(doc_gap.material_gap == ["10.1/b"], "a source the verified material does not contain is named",
+   doc_gap.material_gap)
+ok(doc_gap.deliverable() is False, "and the document is not deliverable on that material", doc_gap.missing)
+
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":

@@ -67,30 +67,40 @@ def from_openalex(work):
     return inverted_to_text((work or {}).get("abstract_inverted_index"))
 
 
-def from_found(record):
-    """The abstract a discovery step already fetched, in the engine's own shape.
+def from_found(record, verified_doi=""):
+    """The abstract a discovery step already fetched, but only when it belongs to the DOI that was verified.
 
-    The bot's reference finder carries the abstract it saw as plain text; using it costs no request and keeps the
-    evidence tied to the record that was verified.
+    A finder hands back a bundle: a DOI, a title and the abstract it happened to read. Taking that abstract on trust
+    would let the evidence of one work be checked against the claims of another, so the record's DOI has to be the
+    DOI the gate verified. Without that, the answer is no text and a reason - never an abstract of unknown origin.
     """
     r = record or {}
     text = _clean(r.get("abstract"))
+    want = str(verified_doi or "").strip().lower()
+    have = str(r.get("doi") or "").strip().lower()
     if not text:
-        return {"text": "", "source": "", "chars": 0}
-    return {"text": text, "source": str(r.get("src") or "discovery"), "chars": len(text)}
+        return {"text": "", "source": "", "chars": 0, "reason": "the record carries no abstract"}
+    if not want:
+        return {"text": "", "source": "", "chars": 0,
+                "reason": "no verified DOI was supplied, so the abstract cannot be tied to a verified work"}
+    if have != want:
+        return {"text": "", "source": "", "chars": 0,
+                "reason": "the abstract belongs to %s, not to the verified %s" % (have or "no DOI", want)}
+    return {"text": text, "source": str(r.get("src") or "discovery"), "chars": len(text), "reason": ""}
 
 
 def evidence_for(doi, net=None, sources=("crossref", "openalex")):
-    """The abstract for one DOI from the registries, in the order given. -> dict(text, source, chars, checked).
+    """The abstract for one DOI from the registries, in the order given. -> dict(text, source, chars, checked, errors).
 
-    Never raises and never invents: a registry that does not answer, or holds no abstract, contributes nothing and
-    is named in `checked` so the caller can tell "no abstract exists" from "we never asked".
+    Never raises and never invents: a registry that does not answer, or holds no abstract, contributes nothing. A
+    registry that answered is named in `checked`; one whose call raised is named in `errors` and is NOT counted as
+    checked, because "we asked and it failed" is a different fact from "we asked and it had nothing".
     """
     from . import http
     from .sources import crossref, openalex
 
     doi = str(doi or "").strip().lower()
-    out = {"doi": doi, "text": "", "source": "", "chars": 0, "checked": []}
+    out = {"doi": doi, "text": "", "source": "", "chars": 0, "checked": [], "errors": []}
     if not doi:
         return out
     net = net or http.shared()
@@ -100,15 +110,17 @@ def evidence_for(doi, net=None, sources=("crossref", "openalex")):
         if name == "crossref":
             try:
                 rec = crossref.lookup(doi, net)
-            except Exception:
-                rec = None
+            except Exception as ex:
+                out["errors"].append(["crossref", type(ex).__name__])
+                continue
             out["checked"].append("crossref")
             text = from_crossref(getattr(rec, "raw", None)) if rec is not None else ""
         elif name == "openalex":
             try:
                 rec = openalex.lookup(doi, net)
-            except Exception:
-                rec = None
+            except Exception as ex:
+                out["errors"].append(["openalex", type(ex).__name__])
+                continue
             out["checked"].append("openalex")
             text = from_openalex(getattr(rec, "raw", None)) if rec is not None else ""
         else:

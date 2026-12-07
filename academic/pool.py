@@ -78,7 +78,7 @@ def build(found, net=None, allow_single_source=True, verify=None, with_evidence=
         text = ""
         ev_source = ""
         if with_evidence:
-            ev = evidence.from_found(f)
+            ev = evidence.from_found(f, verified_doi=ref["doi"])
             if not ev["text"] and net is not None and ref["doi"]:
                 ev = evidence.evidence_for(ref["doi"], net)
             text = ev["text"]

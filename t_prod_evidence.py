@@ -48,11 +48,26 @@ ok(evidence.from_openalex({"abstract_inverted_index": idx}).startswith("The samp
    "an OpenAlex work carries its abstract")
 ok(evidence.from_openalex({}) == "", "an OpenAlex work with no abstract yields nothing")
 ABS = "A total of 250 pupils took part."
-ok(evidence.from_found({"abstract": ABS})["text"] == ABS and evidence.from_found({"abstract": ABS})["chars"] == len(ABS),
-   "the abstract a finder already fetched is used as it stands", evidence.from_found({"abstract": ABS}))
-ok(evidence.from_found({"title": "no abstract here"})["text"] == "",
+ok(evidence.from_found({"doi": "10.1/a", "abstract": ABS}, verified_doi="10.1/a")["text"] == ABS,
+   "the abstract a finder already fetched is used when its DOI is the verified one",
+   evidence.from_found({"doi": "10.1/a", "abstract": ABS}, verified_doi="10.1/a"))
+ok(evidence.from_found({"doi": "10.1/a", "abstract": ABS}, verified_doi="10.1/a")["chars"] == len(ABS),
+   "and the record says how much text it carries")
+ok(evidence.from_found({"doi": "10.1/other", "abstract": ABS}, verified_doi="10.1/a")["text"] == "",
+   "an abstract whose DOI is a different work is refused",
+   evidence.from_found({"doi": "10.1/other", "abstract": ABS}, verified_doi="10.1/a"))
+ok("not to the verified" in evidence.from_found({"doi": "10.1/other", "abstract": ABS}, verified_doi="10.1/a")["reason"],
+   "and the reason names the mismatch",
+   evidence.from_found({"doi": "10.1/other", "abstract": ABS}, verified_doi="10.1/a")["reason"])
+ok(evidence.from_found({"abstract": ABS})["text"] == "",
+   "an abstract with no verified DOI beside it is not evidence either",
+   evidence.from_found({"abstract": ABS}))
+ok(evidence.from_found({"doi": "10.1/a", "abstract": ABS}, verified_doi="10.1/A")["text"] == ABS,
+   "the DOI comparison ignores case", evidence.from_found({"doi": "10.1/a", "abstract": ABS}, verified_doi="10.1/A"))
+ok(evidence.from_found({"doi": "10.1/a", "title": "no abstract here"}, verified_doi="10.1/a")["text"] == "",
    "a discovery record with no abstract is not given one")
-ok(evidence.from_found({"abstract": "  "})["chars"] == 0, "whitespace is not an abstract")
+ok(evidence.from_found({"doi": "10.1/a", "abstract": "  "}, verified_doi="10.1/a")["chars"] == 0,
+   "whitespace is not an abstract")
 
 
 # ---------------------------------------------------------------- evidence_for: order, fallback, no invention
@@ -99,7 +114,10 @@ class Boom:
 
 ev = evidence.evidence_for("10.1/a", net=Boom())
 ok(ev["text"] == "", "a registry that raises is not a source of text", ev)
-ok("crossref" in ev["checked"], "and the failure is still recorded as an attempt", ev["checked"])
+ok(ev["checked"] == [], "a call that raised is not counted as a registry that answered", ev["checked"])
+ok([e[0] for e in ev["errors"]] == ["crossref", "openalex"], "and each failure is recorded as a failure",
+   ev["errors"])
+ok(all(e[1] == "RuntimeError" for e in ev["errors"]), "with the kind of failure, not a stack of text", ev["errors"])
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))

@@ -27,7 +27,7 @@ SOURCES = [
      "surname": "Okafor", "year": 2019, "status": "verified",
      "text": "A total of 250 pupils in two districts took part."},
 ]
-GOOD = ("كان الفرق بين المجموعتين دالاً إحصائياً عند 0.05 (Hassan, 2020). "
+GOOD = ("كان الفرق بين المجموعتين دالاً إحصائياً (Hassan, 2020). "
         "وشارك 250 تلميذا في الدراسة (Okafor, 2019).")
 
 
@@ -123,12 +123,56 @@ ok(sec_i.deliverable() is True, "the statistics still stand on their own", sec_i
 
 # ---------------------------------------------------------------- English
 sec_en = results.produce_results_section("Intervention effect", [T], SOURCES, Writer(
-    "The difference was significant at 0.05 (Hassan, 2020)."), lang="en")
+    "The difference was significant (Hassan, 2020)."), lang="en")
 ok(sec_en.deliverable() is True, "the English section is deliverable", sec_en.counts())
 ok(sec_en.heading == "Results", "with the English heading", sec_en.heading)
 ok("t(8) = 4.00" in sec_en.text and "significant" in sec_en.text, "and the same two halves", sec_en.text)
 sec_en_none = results.produce_results_section("Intervention effect", [], SOURCES, Writer(""), lang="en")
 ok(results.NO_DATA_EN in sec_en_none.text, "and the no-data sentence in English", sec_en_none.text)
+
+# ---------------------------------------------------------------- the engine's own numbers stay in its own sentences
+BORROWED = "أظهرت النتائج أن الفرق دال عند 0.05 (Hassan, 2020)."
+w_b = Writer(BORROWED, BORROWED)
+sec_b = results.produce_results_section("أثر التدخل", [T], SOURCES, w_b, lang="ar")
+ok("دال عند 0.05" not in sec_b.text,
+   "a sentence that lends the engine's own level to a published study never reaches the section", sec_b.text)
+ok(any(d["kind"] == "sentence" for d in sec_b.dropped), "and the refusal is recorded in the manifest",
+   [d["kind"] for d in sec_b.dropped])
+ok(sec_b.deliverable() is True, "while the computed statistics still stand on their own", sec_b.counts())
+ok(all(x["text"] in sec_b.narrative.text for x in sec_b.narrative.sentences),
+   "the manifest of a filtered section lists only sentences that are in its text",
+   [x["text"] for x in sec_b.narrative.sentences])
+ok(sum(int(v) for v in sec_b.narrative.counts.values()) == len(sec_b.narrative.sentences),
+   "and its counts describe that same text", (sec_b.narrative.counts, len(sec_b.narrative.sentences)))
+
+# ---------------------------------------------------------------- the manifest counts the text that was printed
+m_ok = sec.manifest()
+ok(m_ok["narrative"]["counts"] == dict(sec.narrative.counts),
+   "the manifest carries the counts of the text that survived the filter", m_ok["narrative"]["counts"])
+ok(sum(int(v) for v in m_ok["narrative"]["counts"].values()) == len(sec.narrative.sentences),
+   "and the counts add up to the sentences in the narrative", (m_ok["narrative"]["counts"], len(sec.narrative.sentences)))
+ok(all(s["text"] in sec.narrative.text for s in m_ok["narrative"]["sentences"]),
+   "every sentence the manifest lists is in the text", [s["text"] for s in m_ok["narrative"]["sentences"]])
+ok(all(d["what"] not in sec.narrative.text for d in sec.dropped if d["kind"] == "sentence" and d["what"]),
+   "and nothing it records as dropped is still in the text",
+   [d["what"] for d in sec.dropped if d["kind"] == "sentence"])
+ok(m_ok["narrative"]["counts"].get("uncited", 0) == 0,
+   "the discussion the section kept is entirely cited", m_ok["narrative"]["counts"])
+
+# ---------------------------------------------------------------- a reason the reader gets is not an exception's words
+bad = stats.run("describe", values=[1, 2], surprise=1)      # a call the recipe cannot take at all
+ok(bad["status"] == stats.NOT_RUN, "a malformed call is a refusal", bad)
+ok("TypeError" not in bad["reason"] and "surprise" not in bad["reason"],
+   "and the reason printed for the reader carries no exception text", bad["reason"])
+ok(bad["error"]["type"] == "TypeError", "while the failure's own kind is kept for the manifest, not for the page",
+   bad.get("error"))
+unreadable = stats.run("t_test", a="not numbers", b=[1, 2, 3])
+ok(unreadable["status"] == stats.NOT_RUN, "inputs that cannot be read are a refusal too", unreadable)
+sec_bad = results.produce_results_section("أثر التدخل", [bad, T], SOURCES, Writer(GOOD), lang="ar")
+ok("Error" not in sec_bad.text, "so nothing of that kind reaches the section", sec_bad.text[:200])
+ok(any(str(bad["test"]) in m for m in sec_bad.missing), "the refusal is named in the manifest instead",
+   sec_bad.missing)
+
 
 # ---------------------------------------------------------------- the manifest a document is defended with
 m = sec.manifest()

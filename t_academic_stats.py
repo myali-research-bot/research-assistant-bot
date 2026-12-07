@@ -6,7 +6,7 @@ number typed from the code it is meant to check would prove nothing. The refusal
 a test with no data, a chi-square whose expected counts are too small, and prose that carries a p-value no
 computation produced.
 """
-import os, sys
+import math, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from academic import dist, stats
 
@@ -152,6 +152,146 @@ ok(noabs["status"] == stats.NOT_RUN and "no abstract" in noabs["reason"],
 line = stats.summary([t, n1], "ar")
 ok("1 اختبار اتعمل" in line and "ماتعملوش" in line, "the summary counts what ran and what did not", line)
 ok("at least two" in stats.summary([t, n1], "en"), "and says why in English", stats.summary([t, n1], "en"))
+
+# ---------------------------------------------------------------- a single value has no standard deviation
+one = stats.describe([7])
+ok(one["status"] == stats.NOT_RUN, "a single value is refused instead of given a standard deviation of zero", one)
+ok("two values" in one["reason"], "and the reason says how many it needs", one["reason"])
+ok("0.00" not in stats.paragraph(one, "en"), "so the sentence never prints an SD of 0.00", stats.paragraph(one, "en"))
+nan_run = stats.describe([float("nan"), 1])
+ok(nan_run["status"] == stats.NOT_RUN, "a NaN in the values is refused, not carried into a result", nan_run)
+ok("finite" in nan_run["reason"], "and the reason names what is wrong with them", nan_run["reason"])
+good = stats.describe([1, 2, 3])
+ok(stats.verify(good), "an honest describe record still verifies")
+for field in ("mean", "sd"):
+    tampered = dict(good, values=dict(good["values"]))
+    tampered["values"][field] = float("nan")
+    ok(not stats.verify(tampered), "a %s replaced by NaN fails verification" % field, tampered["values"])
+
+# ---------------------------------------------------------------- the interval of a reported effect
+ci = stats.reported_effect(12, 1, 20, 10, 1, 20)
+ok(ci["status"] == stats.COMPUTED, "an effect of two pooled standard deviations is computed", ci)
+v = ci["values"]
+ok(abs(v["effect"] - 2.0) < 1e-9, "d = 2.00 for a two-point gap on a pooled SD of 1", v["effect"])
+se = math.sqrt(1 / 20.0 + 1 / 20.0 + 4.0 / (2 * 40))
+ok(abs(v["ci_low"] - (2 - 1.96 * se)) < 1e-4 and abs(v["ci_high"] - (2 + 1.96 * se)) < 1e-4,
+   "the interval carries the d^2/(2(n1+n2)) term", (v["ci_low"], v["ci_high"], 2 - 1.96 * se))
+ok(abs(v["ci_low"] - 1.2409) < 1e-3 and abs(v["ci_high"] - 2.7591) < 1e-3,
+   "which is [1.241, 2.759] for d = 2 on 20 cases a side", (v["ci_low"], v["ci_high"]))
+ok(abs(v["ci_high"] - v["ci_low"]) > 1.4, "and is wider than the interval without that term would be",
+   v["ci_high"] - v["ci_low"])
+neg_sd = stats.reported_effect(12, -1, 20, 10, 1, 20)
+ok(neg_sd["status"] == stats.NOT_RUN and "negative" in neg_sd["reason"],
+   "a negative standard deviation is refused", neg_sd)
+frac_n = stats.reported_effect(12, 1, 20.5, 10, 1, 20)
+ok(frac_n["status"] == stats.NOT_RUN and "whole number" in frac_n["reason"],
+   "a fractional sample size is refused", frac_n)
+
+# ---------------------------------------------------------------- the label belongs to the check, not to the record
+direct = stats.reported_effect(12, 1, 20, 10, 1, 20)
+p_en = stats.paragraph(direct, "en")
+ok("not checked against any source" in p_en,
+   "a record built by calling reported_effect() directly does not claim a source check", p_en)
+ok("recomputed from the reported values" not in p_en, "and never prints the recomputed-from-the-source label")
+ok("provenance" not in direct, "because no provenance check ran on it")
+p_ar = stats.paragraph(direct, "ar")
+ok("معاد حسابه من القيم المعلنة" not in p_ar, "the Arabic label is withheld the same way", p_ar)
+ok("معاد حسابه من القيم المعلنة" in stats.paragraph(re_, "ar"),
+   "and printed for the record that did pass the check", stats.paragraph(re_, "ar"))
+ok(stats.verify(re_), "the checked record verifies")
+forged = dict(re_, source_text=SRC["text"].replace("12.5", "9.9"))
+ok(not stats.verify(forged), "a record whose provenance no longer follows from its source text fails verification",
+   forged.get("source_text"))
+claim_only = dict(direct, provenance="source_checked")
+ok(not stats.verify(claim_only), "a claim of provenance with no source text to re-check fails", claim_only.get("provenance"))
+
+dirty = dict(one, reason="first line\nsecond line <b>bold</b> " + "x" * 400)
+p_dirty = stats.paragraph(dirty, "en")
+ok("\n" not in p_dirty and "<b>" not in p_dirty,
+   "a reason with a newline or markup cannot break the sentence it lands in", p_dirty[:160])
+ok(len(p_dirty) < 320, "and a runaway reason is cut to a readable length", len(p_dirty))
+edited = dict(one, reason="the test was fine")
+ok(not stats.verify(edited), "a refusal whose reason was rewritten no longer verifies", edited["reason"])
+
+# ---------------------------------------------------------------- a reported value has to be reported as that value
+participants = {"id": "S3", "doi": "10.1/c", "text": "A total of 40 participants took part in the study."}
+wrong_pos = stats.from_source(participants, 40.0, 1.0, 20, 10.0, 1.0, 20)
+ok(wrong_pos["status"] == stats.NOT_RUN,
+   "a count of participants is not a mean, even though the number appears in the abstract", wrong_pos)
+ok("a mean of 40" in wrong_pos["reason"], "and the reason says which quantity was not reported as such",
+   wrong_pos["reason"])
+shifted = stats.from_source(SRC, 3.2, 12.5, 25, 4.1, 18.0, 25)
+ok(shifted["status"] == stats.NOT_RUN, "the mean and the standard deviation cannot be swapped", shifted)
+ok("standard deviation of 12.5" in shifted["reason"], "and the swap is named", shifted["reason"])
+
+# ---------------------------------------------------------------- negation and direction, read as words
+nonsig = stats.t_test([1, 2, 3, 4, 5], [1.1, 2.1, 3.1, 4.1, 5.1])
+ok(not (nonsig.get("values") or {}).get("significant"), "the fixture result is not significant")
+in_word = stats.check_text("الفرق بين المشاركين دالة إحصائياً.", [nonsig])
+ok(in_word["significance_claim"] is True,
+   "'مش' inside المشاركين is not read as a negation of the claim", in_word)
+ok(in_word["ok"] is False, "so a significance claim with no significant result is refused", in_word)
+illa = stats.check_text("كل المجموعات تحسنت، إلا أن الفرق دالة إحصائياً.", [nonsig])
+ok(illa["significance_claim"] is True, "'لا' inside إلا is not a negation either", illa)
+ok(illa["ok"] is False, "and that claim is refused as well", illa)
+not_sig_en = stats.check_text("The difference was not statistically significant.", [nonsig])
+ok(not_sig_en["ok"] is True and not_sig_en["significance_claim"] is False,
+   "'not statistically significant' is read as the negation it is", not_sig_en)
+neg_ar = stats.check_text("النتيجة مش دالة إحصائياً.", [nonsig])
+ok(neg_ar["ok"] is True, "and so is the Arabic negation", neg_ar)
+down = stats.t_test([1, 2, 3, 4, 5], [5, 6, 7, 8, 9])
+ok(down["values"]["stat"] < 0, "the second fixture's statistic points down")
+up_claim = stats.check_text("المجموعة التجريبية أعلى من الضابطة.", [down])
+ok(up_claim["direction_claim"] == "up" and up_claim["ok"] is False,
+   "a claim that one group is higher is refused when the statistic points the other way", up_claim)
+ok(stats.check_text("المجموعة التجريبية أعلى من الضابطة.", [t])["ok"] is True,
+   "and allowed when it points the same way")
+ok(stats.check_text("المجموعة التجريبية أقل من الضابطة.", [down])["ok"] is True,
+   "the matching direction in the other sense passes")
+ok(stats.check_text("The experimental group scored higher than the control group.", [down])["ok"] is False,
+   "and the English direction claim is checked the same way")
+
+# ---------------------------------------------------------------- numbers, read as numbers
+ok(stats._canon("1,000") == 1000.0, "1,000 is a thousand, not one", stats._canon("1,000"))
+ok(stats._canon("2,500") == 2500.0, "and 2,500 is two and a half thousand", stats._canon("2,500"))
+ok(stats._canon("12,5") == 12.5, "while a comma inside a short number is still a decimal point", stats._canon("12,5"))
+ok(stats._canon("\u0661\u066c\u0660\u0660\u0660") == 1000.0, "and an Arabic thousands separator reads the same way",
+   stats._canon("\u0661\u066c\u0660\u0660\u0660"))
+thousand = stats.reported_effect(12, 1, 1000, 10, 1, 1000)
+big = stats.check_text("شارك 1,000 طالب في الدراسة.", [thousand])
+ok(big["ok"] is True, "a sample of 1,000 is recognised as the 1000 the engine computed", big)
+
+# ---------------------------------------------------------------- designs that cannot be tested as described
+empty_group = stats.anova([[1, 2, 3], [], [4, 5, 6]])
+ok(empty_group["status"] == stats.NOT_RUN, "an empty group is a refusal, not a smaller k", empty_group)
+ok("group 2 is empty" in empty_group["reason"], "and the group is named", empty_group["reason"])
+many = stats.anova([[1, 2]] * 60)
+ok(many["status"] == stats.NOT_RUN and "more than 50" in many["reason"],
+   "a design of 60 groups is refused before it runs", many)
+neg_cell = stats.chi2([[-1, 2], [3, 4]])
+ok(neg_cell["status"] == stats.NOT_RUN and "negative" in neg_cell["reason"], "a negative count is refused", neg_cell)
+frac_cell = stats.chi2([[1.5, 2], [3, 4]])
+ok(frac_cell["status"] == stats.NOT_RUN and "whole number" in frac_cell["reason"],
+   "a fractional count is refused", frac_cell)
+huge = stats.chi2([[1] * 80 for _ in range(80)])
+ok(huge["status"] == stats.NOT_RUN and "cells" in huge["reason"], "a table too large to test is refused", huge)
+
+# ---------------------------------------------------------------- engine numbers live in engine sentences only
+ok(stats.check_text(stats.paragraph(t, "ar"), [t])["ok"] is True,
+   "the engine's own result sentence passes the gate it is checked by", stats.check_text(stats.paragraph(t, "ar"), [t]))
+hassan = {"id": "S1", "doi": "10.1/a", "text": "The intervention raised vocabulary retention by 45% in 3 schools."}
+with_cite = "Hassan (2020) reported " + stats.paragraph(t, "en").split(": ", 1)[1]
+gate = stats.check_text(with_cite, [t], sources=[hassan])
+ok(gate["ok"] is False, "the student's own statistics may not be attributed to a published study", gate)
+ok(gate["unattributed"], "and the numbers the cited source does not report are named", gate["unattributed"])
+df_only = stats.check_text("الفرق دال عند 8 درجات حرية.", [t])
+ok(df_only["ok"] is False and "8" in df_only["unexplained"],
+   "a degree of freedom is not a licence for that number in the prose", df_only)
+ci95 = stats.reported_effect(12, 1, 20, 10, 1, 20)
+ci_gate = stats.check_text("الفترة عند مستوى ثقة 95% ضيقة.", [ci95])
+ok(ci_gate["ok"] is False and "95" in ci_gate["unexplained"],
+   "the 95 of a confidence level is not a computed value", ci_gate)
+
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
