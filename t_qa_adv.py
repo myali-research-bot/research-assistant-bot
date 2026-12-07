@@ -14,7 +14,11 @@ class Fake:
     def put(s,p,d): s.f[p]=json.dumps(d); return True
     def delete(s,p): s.f.pop(p,None); return True
     def listdir(s,prefix): return [json.loads(v) for k,v in sorted(s.f.items()) if k.startswith(prefix+"/")]
+    def get_checked(s,p): return (True,json.loads(s.f[p])) if p in s.f else (True,None)
 F=Fake(); C.S=F; CU.store=F; C._cfg["v"]=None
+import store as _store   # crm.py (and every other module) imports store directly: patch the module itself, so one Fake backs them all
+for _n in ("create","get","get_checked","put","delete","listdir"): setattr(_store,_n,getattr(F,_n))
+_store.ON=True
 n=0
 def chk(name,c,info=""):
     global n; n+=1; print(("PASS " if c else "FAIL ")+name, "" if c else info)
@@ -33,7 +37,9 @@ def btns(cid):
             return [b["callback_data"] for r in json.loads(k["reply_markup"])["inline_keyboard"] for b in r]
     return []
 def clear(): OUT.clear(); STARTED.clear()
-def cb(cid,data): bot.on_callback({"id":None,"message":{"chat":{"id":cid},"message_id":1},"data":data})
+_MID=[1000]
+def cb(cid,data):
+    _MID[0]+=1; bot.on_callback({"id":None,"message":{"chat":{"id":cid},"message_id":_MID[0]},"data":data})
 def msg(cid,text="",**kw):
     m={"chat":{"id":cid},"from":{"id":cid},"message_id":50,"text":text}; m.update(kw); bot.handle(m)
 def run_started(ok=True, builder=None):
@@ -49,6 +55,8 @@ bot.RL_MAX=10**9; bot.OWNER=OWN=1
 OWNER_CMDS=["/acct","/topup X B R9","/refund X 5 r1","/freeze X","/unfreeze X","/pays","/newcode EVIL 500","/delcode WELCOME","/codes","/ban 12345","/unban 12345","/banned","/backup","/restore","/stats","/health","/resetpin X","/adjust X 500"]
 GUARDED=("ledger/","accounts/","accounts_revoked/","names/","pay/","config/","codes_used/","refs/")
 def snap(): return {k:v for k,v in F.f.items() if k.startswith(GUARDED)}
+MONEY=("ledger/","pay/","config/","codes_used/","refs/","accounts_revoked/")
+def msnap(): return {k:v for k,v in F.f.items() if k.startswith(MONEY)}
 F.put("config/codes.json",{"WELCOME":{"value":50,"max":9,"exp":0,"active":True,"ts":1}})
 F.put("pay/pX.json",{"id":"pX","status":"review","kind":"recharge","acct":"X","pack":"B","cid":777,"egp":1500})
 C.topup("X","B","seed")
@@ -96,7 +104,7 @@ for who in (MAL,MERCH,NEWB):
 chk2("malformed callback objects (no data / no message / empty): handled", not exc, exc[:3])
 # ---- giant / hostile messages in every await state
 STATES=["cm:no","cm:code","cm:pin:X","cm:shot:pX","other:trans","other:rewrite","other:sum","other:cite","other:grammar","other:quiz","other:pptx","other:cv","report","rate_text","topic","cf"]
-exc=[]
+exc=[]; mbefore=msnap(); acc_before={k:v for k,v in F.f.items() if k.startswith(("accounts/","names/"))}
 big=["A"*200000,"ب"*100000,"\u202e"*5000,"\x00"*100,"💣"*20000,"\n"*50000," ","","DROP TABLE users; --","{{7*7}} ${7*7} %s %d","/"+"a"*5000]
 for who in (MAL,MERCH,NEWB):
     for aw in STATES:
@@ -106,7 +114,11 @@ for who in (MAL,MERCH,NEWB):
             except Exception as e: exc.append((aw,repr(txt)[:12],repr(e)[:70]))
         bot.state.pop(who,None)
 chk2(f"{3*len(STATES)*len(big)} hostile/giant messages across {len(STATES)} states: no exception escapes", not exc, exc[:3])
-chk2("...and still no money/account/config/ban data changed", snap()==before, [k for k in snap() if snap()[k]!=before.get(k)][:3])
+chk2("...and still no money/payment/config/ban data changed", msnap()==mbefore, [k for k in msnap() if msnap()[k]!=mbefore.get(k)][:3])
+chk2("...and every account that already existed is byte-for-byte unchanged", {k:v for k,v in F.f.items() if k.startswith(("accounts/","names/")) and k in acc_before}==acc_before)
+_newacc=[json.loads(v) for k,v in F.f.items() if k.startswith("accounts/") and k not in acc_before]
+chk2("...and any account a stray message opened is an automatic student account with zero balance",
+     all(a.get("auto") is True and a.get("role")=="s" and C.balance(a["no"])==0 for a in _newacc), _newacc[:2])
 # ---- messages with odd shapes
 exc=[]
 for m in ({"chat":{"id":MAL},"from":{"id":MAL}},{"chat":{"id":MAL},"from":{"id":MAL},"text":None},{"chat":{"id":MAL},"from":{"id":MAL},"document":{}},{"chat":{"id":MAL},"from":{"id":MAL},"photo":[]},{"chat":{"id":MAL},"from":{"id":MAL},"voice":{}},{"chat":{"id":MAL},"from":{"id":MAL},"text":"/start ref_"},{"chat":{"id":MAL},"from":{"id":MAL},"text":"/start ref_99999999999999999999999"},{"chat":{"id":MAL},"from":{"id":MAL},"document":{"file_id":"zz","file_size":10**12}}):
@@ -115,8 +127,10 @@ for m in ({"chat":{"id":MAL},"from":{"id":MAL}},{"chat":{"id":MAL},"from":{"id":
 chk2("odd message shapes (no text, empty document, empty photo, bad ref payload, 1 TB file): handled", not exc, exc[:3])
 # ---- merchant not logged in cannot reach any paid feature (commerce live for everyone, not only the owner)
 F.put('config/commerce.json',{'owner_test_mode':False}); C._cfg['v']=None; C._cfg['ts']=0
+clear(); CU.do_logout(MERCH)          # the hostile-input block above opened an automatic account for this chat: detach it for real
 CU.set_role(MERCH,'m'); bot.active.pop(MERCH,None)
-bot.state.pop(MERCH,None); CU.SESS.pop(MERCH,None)
+bot.state.pop(MERCH,None); CU.SESS.pop(MERCH,None); clear()
+chk2("merchant chat starts this block with no account", CU.acct_of(MERCH) is None and C.account_of_tg(MERCH) is None, CU.acct_of(MERCH))
 for fn in ("translate","summarize","rewrite","pptx","quiz","cite","format","cv_build"):
     clear(); bot.start_or_queue(MERCH,fn,{"msg":{},"text":"x"*500},"t")
     chk2(f"merchant without login: {fn} is NOT started", not STARTED and not bot.active.get(MERCH) and ("cm:login" in btns(MERCH) or "cm:req" in btns(MERCH)))
@@ -126,7 +140,9 @@ before=snap()
 # ---- wrong PIN lockout never reaches the menu
 a,pin=C.create_account("Hacker Target",tg_id=None)
 BAD="99999999" if pin!="99999999" else "11223344"
+CU.do_logout(NEWB); CU.SESS.pop(NEWB,None)   # NEWB is on an automatic account opened by the hostile-input block: log out first
 CU.set_role(NEWB,"m"); clear()
+chk2("PIN block starts from a logged-out chat", CU.acct_of(NEWB) is None and C.account_of_tg(NEWB) is None, CU.acct_of(NEWB))
 for i in range(12):
     bot.state[NEWB]={"await":"cm:no"}; msg(NEWB,"Hacker Target",uid=NEWB)
     bot.state[NEWB]={"await":"cm:pin:"+a if a else ""}; 

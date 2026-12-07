@@ -1,6 +1,6 @@
 import os, sys, json, tempfile, shutil, time
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"; os.environ["NO_SELF_UPDATE"]="1"; os.environ["STORE_LOCAL_DIR"]=tempfile.mkdtemp(); os.environ["BACKUP_KEY"]="indep-key"
-sys.path.insert(0,'/tmp/fix')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the code lives one folder up
 import store, bot, backup, commerce as C
 n=0
 def chk(a,c,i=""):
@@ -64,7 +64,7 @@ bot.download=lambda fid: blob; OUT.clear(); say(1,"",**doc()); chk("preview show
 rid=[b for b in btns(1) if b.startswith("bk:m:")][0].split(":",2)[2]
 OUT.clear(); cb(55,f"bk:m:{rid}"); chk("normal user cannot press the restore button", C.balance(no)==0)
 OUT.clear(); cb(1,f"bk:m:{rid}"); C.ENT.clear(); chk("owner restores: balance and ledger identical", C.balance(no)==bal and sorted(e["id"] for e in C.entries(no))==led and any("تم الاسترجاع" in t for t in texts(1)), (C.balance(no),bal))
-OUT.clear(); cb(1,f"bk:m:{rid}"); chk("same preview cannot be used twice", any("انتهت" in t for t in texts(1)))
+OUT.clear(); time.sleep(1.0); cb(1,f"bk:m:{rid}"); chk("same preview cannot be used twice", any("انتهت" in t for t in texts(1)))
 OUT.clear(); cb(1,"bk:m:nope"); chk("forged restore id refused", any("انتهت" in t for t in texts(1)))
 # login still works after restore with the same PIN hash
 r=C.login("تاجر النسخ","x"*8,9); chk("restored account: a wrong PIN is refused", r[0]!="ok", r)

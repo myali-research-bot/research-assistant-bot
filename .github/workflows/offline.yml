@@ -35,7 +35,29 @@ jobs:
                    t_integrity_note \
                    t_p2_consistency \
                    t_ci_suites \
-                   t_metrics_wording; do
+                   t_metrics_wording \
+                   t_gate_failclosed \
+                   t_logout_guard \
+                   t_gate_direct \
+                   t_security_gate \
+                   t_prod_evidence t_prod_pool t_prod_bind t_prod_section t_prod_litreview \
+                   t_academic_stats t_prod_results t_prod_document t_prod_attribution \
+                   t_prod_round5 t_engine_flag; do
+            if [ ! -f "$t.py" ]; then echo "::error::suite $t.py is named in offline.yml but is not in the tree"; exit 1; fi
+            echo "::group::$t"
+            python -u "$t.py"
+            echo "::endgroup::"
+          done
+      - name: Guard and backup suites (local store, no network)
+        env:
+          PYTHONPATH: ${{ github.workspace }}   # the testdata/ suites import store/bot from the repo root
+          NO_SELF_UPDATE: "1"                    # store.py:6-9: the local store turns on only with this set
+          STORE_LOCAL_DIR: ${{ runner.temp }}/store_local
+          STORE_TOKEN: ""                        # CI must never be able to reach the real private store
+          STORE_REPO: ""
+        run: |
+          set -e
+          for t in testdata/t_guard testdata/t_backup; do
             if [ ! -f "$t.py" ]; then echo "::error::suite $t.py is named in offline.yml but is not in the tree"; exit 1; fi
             echo "::group::$t"
             python -u "$t.py"

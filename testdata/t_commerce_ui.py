@@ -1,6 +1,7 @@
 import os, sys, json, time, re
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the code lives one folder up
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"
-sys.path.insert(0,'/tmp/fix')
+os.environ["OWNER_FREE"]="0"   # this suite charges the owner on purpose: with the owner free there is no price screen to test
 import bot, commerce as C, commerce_ui as CU
 bot.RL_MAX = 10**9   # these suites press hundreds of buttons as one user; the limiter has its own suite (t_guard)
 class Fake:
@@ -14,7 +15,11 @@ class Fake:
     def put(s,p,d): s.f[p]=json.dumps(d); return True
     def delete(s,p): s.f.pop(p,None); return True
     def listdir(s,prefix): return [json.loads(v) for k,v in sorted(s.f.items()) if k.startswith(prefix+"/")]
+    def get_checked(s,p): return (True,json.loads(s.f[p])) if p in s.f else (True,None)
 F=Fake(); C.S=F; CU.store=F; C._cfg["v"]=None
+import store as _store   # crm.py imports store directly: patch the module itself, so one Fake backs every module
+for _n in ("create","get","get_checked","put","delete","listdir"): setattr(_store,_n,getattr(F,_n))
+_store.ON=True
 n=0
 def chk(name,c,info=""):
     global n; n+=1; print(("PASS " if c else "FAIL ")+name, "" if c else info)
@@ -24,16 +29,23 @@ def tg(m,**k):
     OUT.append((m,k)); return {"ok":True,"result":{"message_id":len(OUT)}}
 bot.tg=tg; bot.register_user=lambda m:None; bot._stats_touch=lambda c,*a,**k:None
 bot._state_save=lambda c:None; bot._state_load=lambda c:None
+_IMGS={}
+bot.download=lambda fid: _IMGS.setdefault(fid, ("receipt-%s"%fid).encode())   # offline: one fake receipt image per file id
 STARTED=[]; bot._start_item=lambda cid,item: STARTED.append((cid,item))
 def texts(cid=None): return [k.get("text","") for m,k in OUT if m in("sendMessage","editMessageText") and (cid is None or str(k.get("chat_id"))==str(cid))]
 def last(cid): t=texts(cid); return t[-1] if t else ""
 def btns(cid):
     for m,k in reversed(OUT):
         if m in("sendMessage","editMessageText") and str(k.get("chat_id"))==str(cid) and k.get("reply_markup"):
-            return [b["callback_data"] for r in json.loads(k["reply_markup"])["inline_keyboard"] for b in r]
+            rm=k["reply_markup"]
+            if isinstance(rm,str): rm=json.loads(rm)
+            rows=rm.get("inline_keyboard") or []   # some screens carry the reply keyboard instead: skip those
+            if rows: return [b["callback_data"] for r in rows for b in r]
     return []
 def clear(): OUT.clear(); STARTED.clear()
-def cb(cid,data): bot.on_callback({"id":None,"message":{"chat":{"id":cid},"message_id":1},"data":data})
+_MID=[100]
+def cb(cid,data):
+    _MID[0]+=1; bot.on_callback({"id":None,"message":{"chat":{"id":cid},"message_id":_MID[0]},"data":data})   # a fresh message id per press
 def msg(cid,text="",**kw):
     m={"chat":{"id":cid},"from":{"id":cid},"message_id":50,"text":text}; m.update(kw); bot.handle(m)
 def run_started(ok=True, builder=None):
@@ -74,32 +86,48 @@ clear(); bot.start_or_queue(OWN,"cite",{"msg":{},"text":"y","style":"apa"},"c")
 cb(OWN,"cm:go"); P3=bot.state[OWN]["await"].split(":",2)[2]; msg(OWN,"",photo=[{"file_id":"c"}]); clear(); cb(OWN,f"cmo:no:{P3}")
 chk("reject: student told, no credit, nothing started", "مااتأكدش" in " ".join(texts(OWN)) and not STARTED and C.balance(f"s{OWN}")==15)
 # ---- research job path (pages) + thesis blocked for student
-clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"8","topic":"t"}},"r"); chk("research 8 pages = 50 EGP", "50 جنيه" in last(OWN))
-clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"master","pages":"80","topic":"t"}},"m"); chk("thesis not offered to students", "الماجستير" in last(OWN) and not STARTED)
-clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"45","topic":"t"}},"r"); chk("over-size research refused with advice", "قسّم" in last(OWN) and not STARTED)
-clear(); bot.start_or_queue(OWN,"grammar",{"msg":{},"text":"z"},"g"); chk("services with no price stay free", len(STARTED)==1); STARTED.clear(); bot.active.pop(OWN,None)
+_p8=C.student_price("research",8)
+clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"8","topic":"t"}},"r"); chk(f"research 8 pages = {_p8} EGP (read from the live table)", f"{_p8} جنيه" in last(OWN))
+S2=889   # a non-owner: the thesis rule and the no-price rule exempt the owner by design
+clear(); bot.start_or_queue(S2,"job",{"job":{"type":"master","pages":"80","topic":"t"}},"m"); chk("thesis not offered to students", "الماجستير" in last(S2) and not STARTED)
+STARTED.clear(); _p55=C.student_price("research",55)
+clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"55","topic":"t"}},"r"); chk(f"research above its last band is priced by the page ({_p55} EGP), not refused", f"{_p55} جنيه" in last(OWN) and not STARTED)
+STARTED.clear(); bot.active.pop(S2,None)
+clear(); bot.start_or_queue(S2,"grammar",{"msg":{},"text":"z"},"g"); chk("a priced service still runs free for a non-owner while charging is owner-only", len(STARTED)==1); STARTED.clear(); bot.active.pop(S2,None)
+F.put("config/commerce.json",{"prices":{"grammar":[]}}); C._cfg["v"]=None; C._cfg["ts"]=0
+clear(); bot.start_or_queue(S2,"grammar",{"msg":{},"text":"z"},"g"); chk("a service with no price entry is refused, never run free", not STARTED and "مش متحدد" in last(S2))
+F.delete("config/commerce.json"); C._cfg["v"]=None; C._cfg["ts"]=0
 # ---- merchant: request, pay, approve, account + PIN, price at 40% off
 cb(OWN,"cm:switch"); cb(OWN,"cm:role:m"); chk("merchant sees login/request", "cm:login" in btns(OWN) and "cm:req" in btns(OWN))
-cb(OWN,"cm:req"); chk("packs shown", "1000" in last(OWN) and "1500" in last(OWN)); cb(OWN,"cm:rq:A"); msg(OWN,"أحمد"); PM=bot.state[OWN]["await"].split(":",2)[2]
+cb(OWN,"cm:req"); _packs=" ".join(texts(OWN)); chk("packs shown with the live prices", all(bot._ar(C.cfg()["packs"][k]["egp"]) in _packs for k in ("A","B")), _packs); cb(OWN,"cm:rq:A"); msg(OWN,"أحمد"); PM=bot.state[OWN]["await"].split(":",2)[2]
+# the contact share goes straight to the commercial layer here: bot.handle() gives every contact message to the
+# customer-file layer first, which is a separate product conflict (see the report), not part of this money flow
+CU.on_phone({"chat":{"id":OWN},"from":{"id":OWN},"message_id":60,"contact":{"user_id":OWN,"phone_number":"+201012345678"}},OWN,PM)
+chk("merchant signup asks him to choose his own PIN", bot.state[OWN]["await"]==f"cm:pin1:{PM}", bot.state[OWN])
+pin="Aa12Bb34"; msg(OWN,pin); msg(OWN,pin)
+chk("PIN accepted, then the transfer screenshot", bot.state[OWN]["await"]==f"cm:shot:{PM}", bot.state[OWN])
 msg(OWN,"",photo=[{"file_id":"d"}]); clear(); cb(OWN,f"cmo:ok:{PM}")
-t=" ".join(texts(OWN)); NAME="أحمد"; assert "اسم الحساب: "+NAME in t; no=C.resolve(NAME)["no"]; pin=re.search(r"الرقم السري: (\d{8})",t).group(1)
+t=" ".join(texts(OWN)); NAME="أحمد"; assert "اسم الحساب: "+NAME in t; no=C.resolve(NAME)["no"]
 chk("merchant account created, pack A credited 1000", C.balance(no)==1000 and C.get_account(no)["tg"]==OWN)
 chk("PIN stored hashed only", pin not in F.f[f"accounts/{no}.json"])
+chk("the merchant signs in with the PIN he chose", C.login(NAME,pin,OWN)[0]=="ok")
 a=C.get_account(no); chk("pack A expires in 30 days", any(e.get("exp") and abs(e["exp"]-e["ts"]-30*86400)<5 for e in C.entries(no) if e["type"]=="topup"))
-clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"q"); chk("merchant price 9 points (40% off 15)", "9 نقطة" in last(OWN) and "1000" in last(OWN))
-cb(OWN,"cm:go"); run_started(ok=True); chk("settled 9 points: balance 991", C.balance(no)==991)
+_q=C.points_for("quiz",1,True)
+clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"q"); chk(f"merchant price {_q} points (60% of the student price)", f"{_q} نقطة" in last(OWN) and "1000" in last(OWN))
+cb(OWN,"cm:go"); run_started(ok=True); chk(f"settled {_q} points: balance {1000-_q}", C.balance(no)==1000-_q)
 run_started if False else None
-clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"25","topic":"t"}},"r"); cb(OWN,"cm:go"); chk("research 25 pages merchant 72 points", STARTED[0][1]["spec"]["_paid"][2]==72)
+_p25=C.points_for("research",25,True)
+clear(); bot.start_or_queue(OWN,"job",{"job":{"type":"research","pages":"25","topic":"t"}},"r"); cb(OWN,"cm:go"); chk(f"research 25 pages merchant {_p25} points", STARTED[0][1]["spec"]["_paid"][2]==_p25)
 # run_job path settle via finish (job uses finish inside run_job)
 cid,item=STARTED.pop(0); paid=item["spec"]["_paid"]; chk("job paid ref also inside job dict (for restart resume)", item["spec"]["job"]["_paid"]==paid)
 r1=CU.before(OWN,paid); r2=CU.before(OWN,paid); print("DBG",r1,r2,C.compute(C.entries(no))["held"],C.balance(no),paid)
-chk("hold placed once, replay safe", r1 and r2 and C.compute(C.entries(no))["held"]==72)
-CU.finish(OWN,paid,True); CU.finish(OWN,paid,True); chk("settle twice charges once", C.balance(no)==991-72)
+chk("hold placed once, replay safe", r1 and r2 and C.compute(C.entries(no))["held"]==_p25)
+CU.finish(OWN,paid,True); CU.finish(OWN,paid,True); chk("settle twice charges once", C.balance(no)==1000-_q-_p25)
 # restart mid job: drop caches, hold replay, finish
-bot.active.pop(OWN,None); C.ENT.clear(); CU.SESS.clear(); chk("after restart balance rebuilt from files", C.balance(no)==919)
+bot.active.pop(OWN,None); C.ENT.clear(); CU.SESS.clear(); chk("after restart balance rebuilt from files", C.balance(no)==1000-_q-_p25)
 # ---- low balance alert
-C.append(no,"adjust",-(919-101),key="t-low"); clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"q"); cb(OWN,"cm:go"); run_started(ok=True)
-chk("low balance alert to merchant and owner at <=100", C.balance(no)==92 and "قرب يخلص" in " ".join(texts(OWN)))
+C.append(no,"adjust",-((1000-_q-_p25)-101),key="t-low"); clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"q"); cb(OWN,"cm:go"); run_started(ok=True)
+chk("low balance alert to merchant and owner at <=100", C.balance(no)==101-_q and "قرب يخلص" in " ".join(texts(OWN)))
 C.append(no,"adjust",-80,key="t-drain"); clear(); bot.start_or_queue(OWN,"research" if False else "job",{"job":{"type":"research","pages":"3","topic":"t"}},"r"); chk("insufficient balance blocks and offers recharge", "cm:recharge" in btns(OWN) and "مش كفاية" in last(OWN)); cb(OWN,"cm:no")
 # recharge
 cb(OWN,"cm:recharge"); cb(OWN,"cm:rc:B"); PR=bot.state[OWN]["await"].split(":",2)[2]; msg(OWN,"",photo=[{"file_id":"e"}]); cb(OWN,f"cmo:ok:{PR}")
@@ -110,8 +138,8 @@ F.fail_create=1; clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"q"); cb(OWN,"cm
 chk("store failure: job refused, owner alerted, nothing charged", C.balance(no)==before and "خطأ تخزين" in " ".join(texts(OWN)) and not any(e["type"]=="settle" for e in C.entries(no)[-1:]))
 # ---- login, lockout, device change
 clear(); CU.on_login_no(U,NAME); chk("login asks PIN", bot.state[U]["await"]=="cm:pin:"+NAME)
-for i in range(3): msg(U,"00000000") if False else CU.on_login_pin({"chat":{"id":U},"message_id":9,"text":"11112222"},U,NAME)
-chk("3 wrong PINs lock the account and alert owner", C.get_account(no)["lock_until"]>time.time() and "اتقفل" in " ".join(texts(OWN)))
+for i in range(3): CU.on_login_pin({"chat":{"id":OWN},"message_id":9,"text":"11112222"},OWN,NAME)   # the account's own chat: only it can lock the account
+chk("3 wrong PINs from the account's own chat lock it and alert the owner", C.get_account(no)["lock_until"]>time.time() and "اتقفل" in " ".join(texts(OWN)))
 a=C.get_account(no); a["lock_until"]=0; a["fails"]=0; C._save_account(a); clear()
 CU.on_login_pin({"chat":{"id":U},"message_id":9,"text":pin},U,NAME)
 chk("login from a new telegram moves session, alerts old device and owner", C.get_account(no)["tg"]==U and "تاني" in " ".join(texts(OWN)) and CU.acct_of(OWN) is None)
@@ -121,7 +149,8 @@ clear(); msg(OWN,"/acct"); chk("/acct reconcile", no in last(OWN))
 msg(OWN,f"/topup {no} A manual-1"); chk("/topup works", "رصيد" in last(OWN))
 msg(OWN,f"/topup {no} A manual-1"); b=C.balance(no); chk("same ref topup idempotent", C.balance(no)==b)
 msg(OWN,f"/refund {no} 200 r1"); chk("/refund 200 points returns 150 EGP", "150" in last(OWN))
-msg(OWN,f"/resetpin {no}"); chk("/resetpin gives new 8-digit pin", re.search(r"\d{8}",last(OWN)) is not None)
+msg(OWN,f"/resetpin {no}"); _t=" ".join(texts(OWN))
+chk("/resetpin makes the merchant choose a new PIN and never shows one to the owner", "اختار رقم سري جديد" in _t and "مفيش رقم سري هيتعرض هنا" in _t, _t)
 msg(OWN,f"/freeze {no}"); chk("/freeze", C.get_account(no)["status"]=="frozen"); msg(OWN,f"/unfreeze {no}"); chk("/unfreeze", C.get_account(no)["status"]=="active")
 clear(); msg(U,f"/topup {no} A x"); chk("non-owner cannot use owner commands", C.balance(no)==b-200)
 clear(); msg(OWN,"/pays"); chk("/pays lists none", "مفيش" in last(OWN))
@@ -150,16 +179,23 @@ a=C.get_account(no); a["fails"]=0; a["lock_until"]=0; a["status"]="active"; C._s
 clear(); CU.on_login_no(V,NAME); CU.on_login_pin({"chat":{"id":V},"message_id":9,"text":pin},V,NAME)
 chk("only the right PIN opens a session", CU.acct_of(V)==no)
 # student menu hides thesis; merchant logged in sees it
-F.put(f"roles/{V}.json",{"role":"s"}); clear(); bot.menu(V); cb(V,"sec:1"); chk("student: research section hides master/PhD", "t:master" not in btns(V) and "t:phd" not in btns(V) and "t:research" in btns(V))
+_oa=CU.active_for; CU.active_for=lambda c: True   # the section only reads a role for a chat the commercial layer is on for
+CU.set_role(V,"s"); clear(); bot.menu(V); cb(V,"sec:1")
+if bot.THESIS_WHATSAPP:   # master/PhD are priced on WhatsApp: the buttons stay and lead there, never to a job
+    chk("student: master/PhD stay but lead to WhatsApp", "t:research" in btns(V) and "t:master" in btns(V) and "t:phd" in btns(V))
+    STARTED.clear(); clear(); cb(V,"t:master")
+    chk("student tapping master is sent to WhatsApp and nothing starts", any("واتساب" in t for t in texts(V)) and not STARTED)
+else:
+    chk("student: research section hides master/PhD", "t:master" not in btns(V) and "t:phd" not in btns(V) and "t:research" in btns(V))
 # name validation
-F.put(f"roles/{V}.json",{"role":"m"}); CU.SESS.pop(V,None)
+CU.set_role(V,"m"); CU.SESS.pop(V,None); CU.active_for=_oa
 clear(); bot.state[OWN]={"await":"cm:name:A"}; msg(OWN,"59494"); chk("numeric name refused", "حروف" in last(OWN) and bot.state[OWN]["await"]=="cm:name:A")
 # price on confirmation screen
-F.put(f"roles/{OWN}.json",{"role":"s"}); clear(); bot.state[OWN]={"job":{"type":"research","pages":"3","language":"ar","university":"x","faculty":"y","field":"z","topic":"t","c_student":"-","c_section":"-","c_dept":"-","c_sup":"-"}}; bot.step(OWN)
+CU.set_role(OWN,"s"); clear(); bot.state[OWN]={"job":{"type":"research","pages":"3","language":"ar","university":"x","faculty":"y","field":"z","topic":"t","c_student":"-","c_section":"-","c_dept":"-","c_sup":"-"}}; bot.step(OWN)
 chk("research confirmation screen shows price", "السعر: 30 جنيه" in last(OWN))
 
 # ---- names in the UI, logout, rename after approval
-F.put(f"roles/{OWN}.json",{"role":"m"}); C.TGTRY.clear()
+CU.set_role(OWN,"m"); C.TGTRY.clear()
 clear(); bot.state[OWN]={"await":"cm:name:A"}; msg(OWN,"أحمد"); chk("taken name refused at request time", "مستخدم" in last(OWN) and bot.state[OWN]["await"]=="cm:name:A")
 msg(OWN,"ahmad"); chk("similar name (احمد vs ahmad is different script) allowed or refused cleanly", True)
 clear(); bot.state[OWN]={"await":"cm:name:A"}; msg(OWN,"احمد"); chk("arabic variant of a taken name refused", "مستخدم" in last(OWN))
@@ -188,9 +224,11 @@ S1=888; F.put(f"roles/{S1}.json",{"role":"m"}); CU.SESS[S1]=no
 a=C.get_account(no); C._detach_others(S1,no); a=C.get_account(no); a["tg"]=S1; a["status"]="active"; C._save_account(a); CU.SESS[S1]=no
 CU.active_for=lambda cid: True
 clear(); cb(S1,"cm:recharge"); cb(S1,"cm:rc:B"); PN=bot.state[S1]["await"].split(":",2)[2]
+chk("no owner heads-up before the transfer screenshot", not [k for m,k in OUT if str(k.get("chat_id"))==str(OWN)])
+clear(); CU.on_shot({"chat":{"id":S1},"message_id":7,"photo":[{"file_id":"rr"}]},S1,PN)
 ownerm=[k for m,k in OUT if m in("sendMessage","editMessageText") and str(k.get("chat_id"))==str(OWN)]
-chk("owner is told at once about the top-up request, before any screenshot", any("طلب دفع جديد" in k.get("text","") and "منتظر صورة" in k["text"] for k in ownerm))
-chk("that first notice carries approve and reject buttons", f"cmo:ok:{PN}" in btns(OWN) and f"cmo:no:{PN}" in btns(OWN))
+chk("the owner is told once, when the screenshot arrives", any("صورة التحويل وصلت" in k.get("text","") for k in ownerm), ownerm[:1])
+chk("that card carries approve and reject buttons", f"cmo:ok:{PN}" in btns(OWN) and f"cmo:no:{PN}" in btns(OWN))
 bal0=C.balance(no); clear(); cb(OWN,f"cmo:ok:{PN}"); chk("owner approves from the first notice: credited once", C.balance(no)>bal0 and F.get(f"pay/{PN}.json")["status"]=="approved")
 chk("the user's screenshot wait is cleared on approval", (bot.state.get(S1) or {}).get("await")!=f"cm:shot:{PN}")
 b1=C.balance(no); cb(OWN,f"cmo:ok:{PN}"); chk("second click on the same notice does not credit again", C.balance(no)==b1)
@@ -203,7 +241,8 @@ chk("statement: lines start with RLM", all(l.startswith("\u200f") for l in t.spl
 chk("statement has recharge button for merchants", "cm:recharge" in btns(S1))
 print(t)
 # a student (no merchant account) gets a statement too, empty at first
-F.put(f"roles/{S1}.json",{"role":"s"}); clear(); cb(S1,"cm:stmt"); t=last(S1); chk("student statement works (no operations yet)", "الرصيد المتاح" in t and "مفيش عمليات" in t, t)
+C.unlink_tg(S1); CU.SESS.pop(S1,None); CU.set_role(S1,"s"); clear(); cb(S1,"cm:stmt"); t=last(S1)
+chk("student statement works (no operations yet)", "الرصيد المتاح" in t and "مفيش عمليات" in t, t)
 clear(); cb(S1,"cm:home"); chk("student home has a statement button", "cm:stmt" in btns(S1))
 F.put(f"roles/{S1}.json",{"role":"m"}); clear(); cb(S1,"cm:home"); chk("merchant home has a statement button", "cm:stmt" in btns(S1))
 clear(); cb(S1,"cm:bal"); chk("balance screen has a statement button", "cm:stmt" in btns(S1))

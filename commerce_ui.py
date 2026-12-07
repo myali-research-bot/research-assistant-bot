@@ -77,12 +77,10 @@ OWNER_FREE = os.environ.get("OWNER_FREE", "1").strip() != "0"   # the owner's ow
 
 
 def active_for(cid):
-    try:
-        if not store.ON: return False
-        c = C.cfg()
-        return (cid == B.OWNER) if c.get("owner_test_mode", True) else True
-    except Exception:
-        return False
+    """Charging on/off for this chat. Delegates to active_state so there is one place that reads the config;
+    a check that could not run answers False here (the money path uses active_state and refuses instead)."""
+    st, v = active_state(cid)
+    return bool(v) if st == "ok" else False
 
 
 def signup_on():
@@ -126,14 +124,15 @@ def set_role(cid, role):
     return ok
 
 
-def acct_of(cid):
-    """The merchant account number logged in on this chat, or None."""
+def acct_of(cid, strict=False):
+    """The merchant account number logged in on this chat, or None. strict=True: a failed accounts listing raises
+    instead of reading as 'no account' - acct_state uses it so a broken read can never become the old wallet."""
     no = SESS.get(cid)
     if no:
         a = C.get_account(no)
         if a and a.get("tg") == cid and a.get("status") == "active": return no
         SESS.pop(cid, None)
-    a = C.account_of_tg(cid)
+    a = C.account_of_tg(cid, strict=strict)
     if a: SESS[cid] = a["no"]; return a["no"]
     return None
 
@@ -141,10 +140,11 @@ def acct_of(cid):
 def wallet(cid):
     """The ONE balance a chat reads, is charged from and is credited to: its account number.
 
-    The old per-chat wallet ("s<chat>") is only used while the chat has no account yet, or when
+    The old per-chat wallet ("s<chat>") is only used while the chat has never had an account, or when
     the account was never used and the old wallet still holds the person's balance (nobody loses money).
     """
-    no = acct_of(cid)
+    st, no = acct_state(cid)
+    if st != "ok": return None      # cannot read, or a chat that has had an account: no wallet here at all
     old = f"s{cid}"
     if not no: return old
     try:
@@ -190,10 +190,99 @@ def pay_numbers():
 
 
 # ------------------------------------------------------------------ gate (before a request is created)
+_REFUSE_ALERT = {}   # reason -> last owner alert. One alert per reason per 10 minutes, never a flood.
+def _gate_refuse(cid, why):
+    """A check that decides money could not run: refuse, never grant. Nothing is charged, no order is created and
+    no engine starts. The reason goes to the log with no ids and no numbers; the customer gets one plain line."""
+    try: print("GATE_REFUSED", why, flush=True)
+    except Exception: pass
+    now = time.time()
+    if now - _REFUSE_ALERT.get(why, 0) > 600:
+        _REFUSE_ALERT[why] = now
+        try: alert("شاشة السعر اتوقفت: " + why)
+        except Exception: pass
+    try: say(cid, "معلش، التحقق من حسابك مش شغال دلوقتي، فمش هستلم الطلب عشان محدش يتحاسب بالغلط. جرّب تاني بعد شوية.")
+    except Exception: pass
+    return True
+
+
+def _refuse_unlinked(cid):
+    """The chat has an account but it is not linked right now: refuse the money step and say what to do,
+    instead of charging a second, empty per-chat wallet."""
+    try: print("GATE_REFUSED unlinked_account", flush=True)
+    except Exception: pass
+    try: say(cid, "الشات ده كان له حساب قبل كده، ومش قادر أوصله دلوقتي. تقدر تسجل حساب جديد من «تسجيل حساب طالب»، ولو كان معاك رصيد قديم كلّمنا وهيرجعلك. قبل أي طلب مدفوع ادخل بحسابك الأول (أو كلّمني) عشان محدش يتحاسب مرتين.")
+    except Exception: pass
+    return True
+
+
+def _refuse_no_wallet(cid):
+    st, _ = acct_state(cid)
+    return _refuse_unlinked(cid) if st == "unlinked" else _gate_refuse(cid, "wallet_unreadable")
+
+
+def _cfg_or_error():
+    """('ok', config) / ('error', None). A config read that failed is an error, never 'the file is missing'."""
+    gc = getattr(C, "cfg_checked", None)
+    if callable(gc):
+        try:
+            ok, c = gc()
+        except Exception:
+            return "error", None
+        return ("ok", c) if ok else ("error", None)
+    try:
+        return "ok", C.cfg()
+    except Exception:
+        return "error", None
+
+
+_READ_OK = {}   # path -> (value, ts): a SUCCESSFUL read only. A failure is never remembered.
+def _read_ok(path, ttl=60, cache_missing=True):
+    """(ok, value) from the store, remembering a success for `ttl` seconds and never a failure.
+    A failure is re-read on the next decision, so a broken store cannot hide behind a cached 'looks fine'."""
+    now = time.time()
+    hit = _READ_OK.get(path)
+    if hit is not None and now - hit[1] < ttl: return True, hit[0]
+    gc = getattr(store, "get_checked", None)
+    if not callable(gc): return True, None
+    ok, v = gc(path)
+    if not ok: return False, None
+    if v or cache_missing: _READ_OK[path] = (v, now)
+    return True, v
+
+
+def acct_state(cid):
+    """('ok', account number or None) when the lookup ran; ('error', None) when it could not run.
+    'no account' and 'cannot read' are different answers and the money path must not mix them."""
+    try:
+        if not store.ON: return "error", None
+        ok, _ = _read_ok("crm/index.json")      # a small canary: if the store cannot serve one file it cannot serve the lookup
+        if not ok: return "error", None
+        no = acct_of(cid, strict=True)          # the accounts listing must raise on a failed read, never look empty
+        if no: return "ok", no
+        # this chat has had an account before: never fall back to the old per-chat wallet.
+        # A marker is never removed, so its presence is cached; its absence is always re-read.
+        ok, mark = _read_ok(f"links/{cid}.json", cache_missing=False)
+        if not ok: return "error", None
+        if mark: return "unlinked", None
+        return "ok", None
+    except Exception:
+        return "error", None
+
+
+def active_state(cid):
+    """('ok', True/False) when the check actually ran; ('error', None) when it could not run at all.
+    Anything that decides money must treat 'error' as a refusal, never as 'free'."""
+    if not store.ON: return "error", None
+    st, c = _cfg_or_error()
+    if st == "error": return "error", None
+    return "ok", ((cid == B.OWNER) if c.get("owner_test_mode", True) else True)
+
+
 def gate(cid, fn, spec, label):
     """True = this request was taken over (price screen etc.); False = go on as usual (free)."""
     try:
-        if not store.ON or spec.get("_paid"): return False     # no store, nothing to charge against (offline)
+        if spec.get("_paid"): return False     # already paid for: nothing left to decide here
         svc = service_of(fn, spec)
         if fn == "job" and ((spec.get("job") or {}).get("type") in ("master", "phd")
            or any(j.get("type") in ("master", "phd") for j in (spec.get("jobs") or []))):
@@ -206,14 +295,20 @@ def gate(cid, fn, spec, label):
             say(cid, "الخدمة دي لسه سعرها مش متحدد عندنا، فمش هينفع أنفذها دلوقتي عشان محدش يتحاسب بالغلط.\nكلّمني وأنا أقولك السعر وأفعّلها لك.")
             return True
         if OWNER_FREE and cid == B.OWNER: return False   # the owner's own account never reaches a hold or a ledger entry
+        # a paid request with no reachable store is a doubt, not a free run: refuse and say so
+        if not store.ON: return _gate_refuse(cid, "store_off")
         # a merchant without an account must log in first, even while owner-test mode keeps everyone else free:
         # a merchant pays from a balance, so a free run for one is work given away
-        if get_role(cid) == "m" and not acct_of(cid):
-            PENDING[cid] = {"fn": fn, "spec": spec, "label": label}; merchant_entry(cid); return True
+        _role = get_role(cid); _ano = None
+        if _role == "m":
+            _ast, _ano = acct_state(cid)
+            if _ast == "error": return _gate_refuse(cid, "acct_unreadable")   # cannot read, not "no account"
+            if not _ano:
+                PENDING[cid] = {"fn": fn, "spec": spec, "label": label}; merchant_entry(cid); return True
         # a merchant who paid for a balance is charged even while owner-test mode keeps everyone else free
-        if not active_for(cid) and not (get_role(cid) == "m" and acct_of(cid)): return False
-        if get_role(cid) == "m" and not acct_of(cid):
-            PENDING[cid] = {"fn": fn, "spec": spec, "label": label}; merchant_entry(cid); return True
+        _st, _act = active_state(cid)
+        if _st == "error": return _gate_refuse(cid, "active_check_failed")   # the check itself failed: refuse
+        if not _act and not (_role == "m" and _ano): return False
         role = get_role(cid)
         PENDING[cid] = {"fn": fn, "spec": spec, "label": label}
         if role is None: first_screen(cid); return True
@@ -261,14 +356,17 @@ def price_screen(cid):
         _u = spec.get("_unit") or "صفحة"
         size = f" (فوق {B._ar(C.cfg()['prices'][svc][-1][0])} {_u})" if mx is None else f" (لحد {B._ar(mx)} {_u})"
     if role == "m":
-        no = acct_of(cid)
+        _st, no = acct_state(cid)
+        if _st == "error": return _gate_refuse(cid, "acct_unreadable")
         if not no: return merchant_entry(cid)
         pts = C.points_for(svc, u, True); bal = C.balance(no)
         txt = f"{NAMES[svc]}{size}\nالتكلفة: {pts} نقطة\nرصيدك: {bal} نقطة"
         rows = [[("✅ موافق وابدأ", "cm:go")]] if bal >= pts else [[("➕ شحن رصيد", "cm:recharge")]]
         if bal < pts: txt += "\nرصيدك مش كفاية للطلب ده."
     else:
-        credit = C.balance(wallet(cid))   # the same balance the statement and the charge read
+        _w = wallet(cid)                  # the same balance the statement and the charge read
+        if _w is None: return _refuse_no_wallet(cid)
+        credit = C.balance(_w)
         txt = f"{NAMES[svc]}{size}\nالسعر: {egp} جنيه"
         if credit >= egp: txt += f"\nعندك رصيد {credit} جنيه من قبل، هيتخصم منه."
         rows = [[("✅ موافق" + (" وابدأ" if credit >= egp else " وأدفع"), "cm:go")]]
@@ -314,12 +412,14 @@ def go(cid):
     fn, spec = p["fn"], p["spec"]; svc = service_of(fn, spec); u = units_of(fn, spec); role = get_role(cid)
     hid = f"j{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
     if role == "m":
-        no = acct_of(cid)
+        _st, no = acct_state(cid)
+        if _st == "error": return _gate_refuse(cid, "acct_unreadable")
         if not no: return merchant_entry(cid)
         pts = C.points_for(svc, u, True)
         if C.balance(no) < pts: return price_screen(cid)
         PENDING.pop(cid, None); _close_price(cid, p); return _start(cid, p, ["m", no, pts, hid])
     egp = C.student_price(svc, u); acct = wallet(cid)
+    if acct is None: return _refuse_no_wallet(cid)
     if C.balance(acct) >= egp:
         PENDING.pop(cid, None); _close_price(cid, p); return _start(cid, p, ["s", acct, egp, hid])
     P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
@@ -482,13 +582,27 @@ def _owner_decide(cq_cid, act, P):
     try:
         kind = rec["kind"]
         if kind == "job":
+            _w = wallet(cid)
+            if _w is None:   # the wallet cannot be read: nothing is written at all, so a retry works
+                say(B.OWNER, f"الدفع {_code(P)} لسه مستني: محفظة العميل مش مقروءة. اضغط موافقة تاني بعد شوية.")
+                return _refuse_no_wallet(cid)
+            try:
+                # The credit comes first and the claim after it. append() is keyed by pay-{P}, so a retry reuses
+                # the same entry instead of crediting twice. The claim cannot come first: a claim written before
+                # a write that can fail would stay behind when the store is down (and the delete that was meant
+                # to free it fails with it), so the retry would say "already started" and the customer would
+                # never be credited.
+                C.append(_w, "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
+            except Exception:
+                traceback.print_exc()
+                say(B.OWNER, f"الدفع {_code(P)} لسه مستني: ماقدرتش أسجّل الرصيد. اضغط موافقة تاني بعد شوية.")
+                return
             if not _claim_started(P, cid):
-                return say(B.OWNER, "الشغل ده بدأ قبل كده، مابدأتوش تاني.")
-            C.append(wallet(cid), "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
+                return say(B.OWNER, "الشغل ده بدأ قبل كده، مابدأتوش تاني.")   # the credit is in once; the job already ran
             rec["status"] = "approved"
             if store.put(f"pay/{P}.json", rec) is not True: alert(f"الدفع {_code(P)} اتسجل في الرصيد بس حالته ماتحفظتش. ماتوافقش عليه تاني.")
             say(cid, "✅ التحويل اتأكد. بدأت شغلك.")
-            _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", wallet(cid), rec["egp"], f"j{P}"]); promo_paid(cid)
+            _start(cid, {"fn": rec["fn"], "spec": rec["spec"], "label": rec["label"]}, ["s", _w, rec["egp"], f"j{P}"]); promo_paid(cid)
         elif kind == "merch":
             try: no, pin = C.create_account(rec.get("name") or "", tg_id=cid, phone=rec.get("phone"), pin_rec=rec.get("pin"))
             except C.Refused as ex:
@@ -766,7 +880,8 @@ def on_npin2(msg, cid, no, text):
         return say(cid, "حصلت مشكلة مؤقتة. جرب تاني بعد شوية.")
     B.state.pop(cid, None)
     alert(f"الحساب {no} غيّر رقمه السري بكود استرجاع (شات {cid}).")
-    say(cid, "تم ✅ الرقم السري اتغير. ادخل بيه من «دخول بحسابي».")
+    say(cid, "تم ✅ الرقم السري اتسجل. تقدر تدخل بيه من «دخول بحسابي» في أي وقت.")
+    if acct_of(cid) == str(no): return home(cid)   # he was logged in and only wanted a PIN: no reason to send him to a login screen
     return student_entry(cid) if get_role(cid) == "s" else merchant_entry(cid)
 
 
@@ -808,6 +923,7 @@ def ask_shot(cid, rec):
 
 def show_balance(cid):
     no = wallet(cid)
+    if no is None: return _refuse_no_wallet(cid)
     ents = C.entries(no); c = C.compute(ents)
     lines = [f"رصيدك المتاح: {B._ar(c['available'])} نقطة", f"محجوز لطلبات شغالة: {B._ar(c['held'])} نقطة"]
     exps = [b for b in c["buckets"] if b.get("exp") and b["rem"] > 0]
@@ -848,8 +964,12 @@ def statement_text(acct, who=""):
     return "\n".join((B._RLM + l) if l else "" for l in L)
 def statement(cid):
     role = get_role(cid)
-    if role == "m" and not acct_of(cid): return merchant_entry(cid)
+    if role == "m":
+        _st, _no = acct_state(cid)
+        if _st == "error": return _gate_refuse(cid, "acct_unreadable")
+        if not _no: return merchant_entry(cid)
     acct, who = wallet(cid), ""   # one ledger for the person: the account, never a second empty wallet
+    if acct is None: return _refuse_no_wallet(cid)
     try: txt = statement_text(acct, who)
     except Exception:
         traceback.print_exc(); return say(cid, "مقدرتش أجيب الكشف دلوقتي، جرّب تاني بعد شوية.")
@@ -897,6 +1017,8 @@ def how_billing_text():
 def how_billing(cid):
     B.ask(cid, how_billing_text(), [[("🎓 خدمات الطلاب", "cm:role:s")], [("🏪 خدمات التجار (خصم 40%)", "cm:role:m")]])
 def home(cid):
+    if not store.ON or _cfg_or_error()[0] == "error":   # the account and the wallet cannot be read: say it, never show an empty account as if it were the truth
+        return say(cid, "معلش، قاعدة البيانات مش متاحة دلوقتي فمش قادر أقرأ حسابك. حسابك ورصيدك زي ما هما، جرّب تاني بعد شوية.")
     role = get_role(cid)
     if role is None: return first_screen(cid)
     sw = [("🔄 تغيير النوع (طالب/تاجر)", "cm:switch")]
@@ -910,11 +1032,30 @@ def home(cid):
 
 
 # ------------------------------------------------------------------ callbacks
+def _auto_no_pin(cid):
+    """The account this chat is on, when it was opened automatically and has no PIN yet (None otherwise).
+    Logging out of one of those leaves a balance nobody can enter: it is the one logout worth stopping."""
+    try:
+        no = acct_of(cid)
+        if not no: return None
+        a = C.get_account(no) or {}
+        return no if (a.get("auto") and not a.get("h")) else None
+    except Exception:
+        return None
+
+
+def _pin_first_screen(cid):
+    """Stop a logout that would lock him out of his own money, and offer the one step that makes it safe."""
+    return B.ask(cid, "الحساب ده اتفتح تلقائي وملوش رقم سري.\nلو خرجت منه مش هتعرف تدخل تاني، وأي رصيد فيه هيفضل مكانه لحد ما تكلّمنا.\nحدّد رقم سري الأول (٨ خانات: حروف أو أرقام إنجليزي)، وبعدها تقدر تخرج وتدخل براحتك.",
+                  [[("🔑 أحدد رقم سري الأول", "cm:setpin")], [("❌ إلغاء", "cm:cancel")]])
+
+
 def logout_confirm(cid):
     """Ask before any state change: the words only open the decision, the button does the logout."""
     if not get_role(cid) and not acct_of(cid):
         say(cid, "انت مش مسجل دخول بحساب دلوقتي، فمفيش حاجة تتسجل خروجها.")
         return first_screen(cid)
+    if _auto_no_pin(cid): return _pin_first_screen(cid)   # no PIN: a logout would lock him out of his own balance
     return B.ask(cid, "متأكد إنك عايز تسجّل الخروج من حسابك؟\nلو خرجت، هتحتاج تدخل تاني بالاسم والرقم السري.",
                   [[("🚪 تسجيل خروج", "cm:logout")], [("❌ إلغاء", "cm:cancel")]])
 
@@ -947,6 +1088,15 @@ def switch_account(cid):
     return B.ask(cid, "اختار الحساب اللي عايز تدخل بيه:", [[("🔑 دخول بحسابي", "cm:login"), ("🆕 تسجيل حساب طالب", "cm:sreg")]])
 
 
+def set_pin_first(cid):
+    """'حدّد رقم سري الأول' from the logout guard: the same PIN step the reset flow uses, then back to the account."""
+    no = _auto_no_pin(cid)
+    if not no:   # it already has a PIN, or there is no account on this chat: nothing to set here
+        return home(cid) if (get_role(cid) or acct_of(cid)) else first_screen(cid)
+    B.state[cid] = {"await": f"cm:npin1:{no}"}
+    return say(cid, "اكتب رقم سري جديد: ٨ خانات بالظبط، حروف أو أرقام إنجليزي بس (A-Z 0-9). هامسح رسالتك بعدها.")
+
+
 def do_logout(cid):
     """The real logout: the chat is unlinked from the account, the role is cleared, the session dropped.
 
@@ -955,6 +1105,7 @@ def do_logout(cid):
     if not get_role(cid) and not acct_of(cid):
         say(cid, "انت مش مسجل دخول بحساب دلوقتي، فمفيش حاجة تتسجل خروجها.")
         return first_screen(cid)
+    if _auto_no_pin(cid): return _pin_first_screen(cid)   # the same guard as the words: the menu button cannot skip it
     try: C.unlink_tg(cid)
     except Exception:
         traceback.print_exc(); alert("فشل تسجيل خروج تاجر (خطأ تخزين).")
@@ -981,6 +1132,7 @@ def on_cb(cid, v):
     if k == "forgot": return forgot_start(cid)
     if k == "login": B.state[cid] = {"await": "cm:no"}; return say(cid, "اكتب اسم حسابك أو رقم الموبايل اللي سجلته.")
     if k == "logout": return do_logout(cid)
+    if k == "setpin": return set_pin_first(cid)
     if k == "accsw": return switch_account(cid)
     if k == "cancel": return home(cid)
     if k == "bal": return show_balance(cid)
@@ -995,10 +1147,13 @@ def on_cb(cid, v):
     if k == "rq":
         B.state[cid] = {"await": f"cm:name:{rest}"}; return say(cid, "اختار اسم لحسابك (حروف وأرقام، عربي أو إنجليزي، من 3 لـ 24 حرف). هتدخل بيه كل مرة.")
     if k == "recharge":
-        if not acct_of(cid): return merchant_entry(cid)
+        _st, _no = acct_state(cid)
+        if _st == "error": return _gate_refuse(cid, "acct_unreadable")
+        if not _no: return merchant_entry(cid)
         return packs_screen(cid, "rc")
     if k == "rc":
-        no = acct_of(cid)
+        _st, no = acct_state(cid)
+        if _st == "error": return _gate_refuse(cid, "acct_unreadable")
         if not no: return merchant_entry(cid)
         P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
         return ask_shot(cid, {"id": P, "cid": cid, "kind": "recharge", "acct": no, "pack": rest, "egp": C.cfg()["packs"][rest]["egp"], "status": "await_shot", "ts": time.time()})

@@ -1,4 +1,5 @@
 import os, sys, json, tempfile, zipfile, re
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the code lives one folder up
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"
 sys.path.insert(0,'/tmp/fix')
 import bot
@@ -15,7 +16,9 @@ def last(cid):
     for m,k in reversed(OUT):
         if str(k.get("chat_id"))==str(cid) and m in("sendMessage","editMessageText"): return k
 def btns(k): return [d for r in json.loads(k.get("reply_markup") or '{"inline_keyboard":[]}')["inline_keyboard"] for _t,d in [(b["text"],b["callback_data"]) for b in r]]
-def cb(c,d): bot.on_callback({"id":None,"message":{"chat":{"id":c},"message_id":1},"data":d})
+_MID=[100]
+def cb(c,d):
+    _MID[0]+=1; bot.on_callback({"id":None,"message":{"chat":{"id":c},"message_id":_MID[0]},"data":d})   # a fresh message id per press
 def say(c,t): bot.handle({"chat":{"id":c},"from":{"id":c},"message_id":1,"text":t})
 BASE={"pages":"5","language":"ar","university":"جامعة س","faculty":"كلية ص","field":"ص","topic":"أثر التعلم"}
 U=700

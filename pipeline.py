@@ -455,3 +455,143 @@ def _learned(lang="ar"):
         return ("\n" + b) if b else ""
     except Exception:
         return ""
+
+
+# ---------------------------------------------------------------- the production engine behind the same door
+def _engine_sources(found):
+    """The verified references as the engine's source records: an id, the DOI, the names, and the abstract as the text
+    a sentence may be built from. Only a reference the registry verified reaches this list."""
+    out = []
+    for i, r in enumerate(found or []):
+        names = []
+        for a in r.get("authors") or []:
+            if isinstance(a, (tuple, list)) and len(a) == 2:
+                giv, fam = str(a[0] or "").strip(), str(a[1] or "").strip()
+                names.append(("%s, %s" % (fam, giv)).strip(", ") if (fam or giv) else "")
+            else:
+                names.append(str(a or "").strip())
+        out.append({"id": "S%d" % (i + 1), "doi": str(r.get("doi") or ""), "title": str(r.get("title") or ""),
+                    "authors": [n for n in names if n], "year": r.get("year"), "status": "verified",
+                    "venue": str(r.get("venue") or ""), "text": str(r.get("abstract") or ""), "text_ar": ""})
+    return out
+
+
+def build_with_engine(topic, field, kind, pages, lang, meta, workdir, progress=lambda m: None, cache=None,
+                      avoid=None, custom=None):
+    """The same job as build(), written by the production engine: same arguments, same returned dict.
+
+    The writer only ever sees sources a registry verified, every sentence it writes is bound to the source it came
+    from, and what cannot be bound is dropped and counted instead of printed. Nothing here decides what the reader
+    gets: the keys, their types and their meaning are build()'s, so the caller never branches on which path ran.
+    """
+    import custommethod, docgen, integrity, llm, refs, unitpl
+    from concurrent.futures import ThreadPoolExecutor
+    from academic import document as adoc
+    from academic import production
+
+    _cm = custommethod.parse(custom)
+    if _cm.get("max_pages"):
+        pages = max(1, min(int(pages), int(_cm["max_pages"])))
+    cache = {} if cache is None else cache
+    _pref = llm.get_pref()          # pool threads use the build thread's provider rotation
+    os.makedirs(workdir, exist_ok=True)
+
+    def memo(key, fn):
+        try:
+            if key in cache:
+                return cache[key]
+        except Exception:
+            pass
+        v = fn()
+        try:
+            cache[key] = v
+        except Exception:
+            pass
+        return v
+
+    progress("أضع الخطة...")
+    pl = memo("plan", lambda: plan(topic, field, kind, pages, lang, avoid))
+    pl["title"] = re.split(r"[:：]", pl["title"])[0].strip() or pl["title"]
+    heads = [strip_prefix(h) for h in pl["sections"]]
+
+    progress("أبحث عن المراجع وأتحقق من كل DOI...")
+    want = max(8, pages)
+    found = memo("refs", lambda: keep_relevant(topic, refs.find_references(pl.get("queries") or [], want)))
+    cap = 6 if pages <= 6 else (12 if pages <= 12 else max(12, pages))
+    ordered = refs.sort_refs(sorted(found, key=lambda r: not r.get("ar"))[:cap]) if len(found) > cap \
+        else refs.sort_refs(found)
+    sources = _engine_sources(ordered)
+
+    refs_pages = max(1, -(-len(ordered) // 9))
+    avail = max(1.0, pages - 3 - refs_pages)
+    concl_w = int(230 * 0.45)
+    intro_w = 300
+    body_pages = max(0.6, avail - 0.12 * len(heads))
+    body_w = int(230 * body_pages / max(1, len(heads)))
+
+    def writer(prompt, system=None):
+        llm.set_pref(_pref)
+        return llm.ask(prompt, system, temperature=0.7)
+
+    def one(heading, words, key):
+        return production.produce_section(topic, heading, sources, writer, lang=lang, words=words, key=key,
+                                          max_sources=6, compose_missing=True)
+
+    en = str(lang).lower().startswith("en")
+    progress("أكتب المقدمة و%s مباحث والخاتمة بالتوازي..." % len(heads))
+    with ThreadPoolExecutor(3) as ex:
+        fi = ex.submit(one, "Introduction" if en else "المقدمة", intro_w, "intro")
+        fs = [ex.submit(one, h, body_w, "sec:" + h) for h in heads]
+        fc = ex.submit(one, "Conclusion" if en else "الخاتمة", concl_w, "concl")
+        intro_sec = fi.result()
+        body_secs = [f.result() for f in fs]
+        concl_sec = fc.result()
+
+    doc = adoc.assemble(topic, [intro_sec] + body_secs + [concl_sec], lang=lang, title=pl["title"], material=sources)
+    cited = {str(s.get("doi") or "") for s in (doc.sources or [])}
+    listed = [r for r in ordered if str(r.get("doi") or "") in cited] or list(ordered)
+    fmt = [refs.fmt_apa(r) for r in listed]
+    intro_t = str(intro_sec.text or "")
+    secs_t = [(s.heading, str(s.text or "")) for s in body_secs]
+    concl_t = str(concl_sec.text or "")
+    print("[engine] document deliverable=%s missing=%d counts=%s" % (doc.deliverable(), len(doc.missing or []),
+                                                                    doc.counts()), flush=True)
+
+    path = os.path.join(workdir, "research.docx")
+
+    def render():
+        docgen.build_docx(path, meta, intro_t, secs_t, concl_t, "\n".join(fmt), logo=meta.get("logo"), lang=lang,
+                          tmpl=unitpl.get(meta.get("university") or ""))
+        pdf = docgen.to_pdf(path)
+        return pdf, docgen.pdf_pages(pdf)
+
+    _viol = []
+    if _cm:      # custom method: enforce mechanically, then verify the output against it before delivery
+        try:
+            def _rl(t):
+                u = integrity.used_indices(t, listed)
+                return [refs.fmt_apa(listed[i]) for i in sorted(u)]
+            intro_t, secs_t, concl_t = custommethod.enforce(_cm, intro_t, secs_t, concl_t, _rl)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            _viol = ["enforce_failed"]
+    pdf, n = render()
+    if _cm and not _viol:
+        try:
+            _viol = custommethod.check(_cm, intro_t, secs_t, concl_t, n)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            _viol = ["check_failed"]
+    try:
+        rep_i = integrity.final_report([intro_t] + [t for _h, t in secs_t] + [concl_t], listed, listed)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        rep_i = {}
+    path, pdf = titled_paths(path, pdf, pl["title"])
+    return dict(integrity=rep_i, docx=path, pdf=pdf, pages=n, refs=len(fmt),
+                refs_ar=sum(1 for r in fmt if re.search(r'[\u0600-\u06FF]', r)),
+                refs_en=sum(1 for r in fmt if not re.search(r'[\u0600-\u06FF]', r)),
+                title=pl["title"], heads=list(heads), custom_violations=_viol)

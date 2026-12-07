@@ -126,31 +126,46 @@ def race_settle_release(i):
     th=[threading.Thread(target=s),threading.Thread(target=r)]; [x.start() for x in th]; [x.join() for x in th]
     c=C.compute(C.entries(a)); return (c["held"]==0 and c["available"] in (900,1000)) or (c["held"],c["available"])
 t("settle and release racing: hold always ends cleared", race_settle_release)
-# ---- pricing
+# ---- pricing: every expectation is read from the live table, never copied into the test
+def want(svc,u):
+    """The price the table promises: the band that holds u, or the last band plus the per-page tail, or None."""
+    tiers=C.cfg()["prices"][svc]
+    for mx,egp in tiers:
+        if u<=mx: return egp
+    return tiers[-1][1]+C.TAIL_EGP*(u-tiers[-1][0]) if svc in C.TAILED else None
 def pricing(i):
-    bad=[]
-    exp={1:30,5:30,6:50,10:50,11:80,20:80,21:120,30:120}
-    for u,p in exp.items():
-        if C.student_price("research",u)!=p: bad.append(("s",u))
-        if C.points_for("research",u,True)!=round(p*0.6): bad.append(("m",u))
-    for u in (31,100,10**9):
-        if C.student_price("research",u) is not None: bad.append(("big",u))
+    bad=[]; fac=C.cfg()["merchant_factor"]; tiers=C.cfg()["prices"]["research"]
+    for idx,(mx,egp) in enumerate(tiers):
+        for u in ([mx] + ([tiers[idx-1][0]+1] if idx else [1])):
+            if C.student_price("research",u)!=egp: bad.append(("s",u,C.student_price("research",u),egp))
+            if C.points_for("research",u,True)!=int(round(egp*fac)): bad.append(("m",u))
+    for u in (tiers[-1][0]+1,tiers[-1][0]+50,10**9):
+        if C.student_price("research",u)!=want("research",u): bad.append(("tail",u,C.student_price("research",u)))
     return not bad or bad
-t("research price table: every tier boundary, student and merchant", pricing)
+t("research price table: every tier boundary and the page tail, student and merchant", pricing)
 def pricing_odd(i):
-    bad=[]
+    bad=[]; low=C.cfg()["prices"]["research"][0][1]
     for u in (0,-1,float("nan"),None,"5",True):
         try: p=C.student_price("research",u)
         except TypeError: continue
-        if p is not None and u in (0,-1,float("nan")) and p<30: bad.append((u,p))
+        if p is not None and u in (0,-1,float("nan")) and p<low: bad.append((u,p))
     return not bad or bad
 t("price of 0, negative, NaN pages is never below the lowest tier", pricing_odd)
 def tiers_flat(i):
-    for svc,p in (("cv",60),("pptx",50),("format",25),("cite",25),("quiz",15)):
-        if C.student_price(svc,1)!=p: return svc
-        if C.points_for(svc,1,True)!=round(p*0.6): return svc+"m"
+    fac=C.cfg()["merchant_factor"]; pr=C.cfg()["prices"]
+    for svc in ("cv","pptx","format","cite","quiz"):
+        tiers=pr[svc]
+        if len(tiers)!=1: return svc+" is no longer flat"
+        mx,egp=tiers[0]
+        if C.student_price(svc,1)!=egp: return svc
+        if C.points_for(svc,1,True)!=int(round(egp*fac)): return svc+"m"
+        if svc not in C.TAILED and C.student_price(svc,mx+1) is not None: return svc+" sells above its only band"
     for svc in ("translate","summarize","rewrite"):
-        if (C.student_price(svc,5),C.student_price(svc,6),C.student_price(svc,15),C.student_price(svc,16))!=(20,40,40,None): return svc
+        for mx,egp in pr[svc]:
+            if C.student_price(svc,mx)!=egp: return svc+str(mx)
+        last_mx,last_egp=pr[svc][-1]
+        if svc in C.TAILED and C.student_price(svc,last_mx+1)!=last_egp+C.TAIL_EGP: return svc+" tail"
+        if svc not in C.TAILED and C.student_price(svc,last_mx+1) is not None: return svc+" above table"
     return True
 t("flat and 2-tier services price correctly", tiers_flat)
 t("no price for thesis/unknown service", lambda i: C.student_price("master",10) is None and C.student_price("nope",1) is None)

@@ -1,4 +1,5 @@
 import os, sys, json, time, tempfile
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the code lives one folder up
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"
 os.environ["NO_SELF_UPDATE"]="1"; os.environ["STORE_LOCAL_DIR"]=tempfile.mkdtemp()
 sys.path.insert(0,'/tmp/fix')
@@ -13,16 +14,18 @@ def tg(m,**k): OUT.append((m,k)); return {"ok":True,"result":{"message_id":1}}
 bot.tg=tg; bot._state_save=lambda c:None; bot._state_load=lambda c:None; bot.register_user=lambda m:None; bot._stats_touch=lambda c,*a,**k:None
 def lastk(cid,m=None):
     for mm,k in reversed(OUT):
-        if str(k.get("chat_id"))==str(cid) and (m is None or mm==m): return k
-def btns(k): return [(b["text"],b["callback_data"]) for r in json.loads(k["reply_markup"])["inline_keyboard"] for b in r]
-def cb(c,d): bot.on_callback({"id":None,"message":{"chat":{"id":c},"message_id":1},"data":d})
+        if mm in ("sendMessage","editMessageText") and str(k.get("chat_id"))==str(cid) and (m is None or mm==m): return k
+def btns(k): return [(b["text"],b["callback_data"]) for r in (json.loads(k.get("reply_markup") or "{}").get("inline_keyboard") or []) for b in r]
+_MID=[100]
+def cb(c,d):
+    _MID[0]+=1; bot.on_callback({"id":None,"message":{"chat":{"id":c},"message_id":_MID[0]},"data":d})   # a fresh message id per press
 U=500; V=501
 cb(U,"o:history"); k=lastk(U); chk("empty history says so, honestly", "لسه مفيش" in k["text"] and not [d for _t,d in btns(k) if d.startswith("hs:")])
 # simulate 12 delivered jobs (file ids) for U, 1 for V
 for i in range(12):
-    bot._HOUT[U]=[{"fid":f"F{i}","name":f"r{i}.docx","cap":"Word"},{"fid":f"P{i}","name":f"r{i}.pdf","cap":"PDF"}]
+    bot._HOUT.setdefault(U,[]).extend([{"fid":f"F{i}","name":f"r{i}.docx","cap":"Word"},{"fid":f"P{i}","name":f"r{i}.pdf","cap":"PDF"}])
     chk(f"commit job {i}", bot.hist_commit(U,"research" if i%2==0 else "summarize",f"عنوان {i}"))
-bot._HOUT[V]=[{"fid":"VF","name":"v.docx","cap":""}]; bot.hist_commit(V,"master","ماجستير V")
+bot._HOUT.setdefault(V,[]).append({"fid":"VF","name":"v.docx","cap":""}); bot.hist_commit(V,"master","ماجستير V")
 its=bot._hist_items(U); chk("only the last 10 kept", len(its)==10 and its[0]["title"]=="عنوان 2" and its[-1]["title"]=="عنوان 11", [x["title"] for x in its])
 chk("users are separate", [x["title"] for x in bot._hist_items(V)]==["ماجستير V"])
 OUT.clear(); cb(U,"o:history"); k=lastk(U); b=btns(k); hs=[x for x in b if x[1].startswith("hs:")]
@@ -45,7 +48,7 @@ class R:
     status_code=200
 requests.post=lambda *a,**k: R()
 p=os.path.join(tempfile.mkdtemp(),"out.docx"); open(p,"wb").write(b"x"*100)
-bot.hist_begin(U); chk("sendfile ok", bot.sendfile(U,p,"Word")); chk("file id captured", bot._HOUT[U][0]["fid"]=="ABC123")
+bot.hist_begin(U); chk("sendfile ok", bot.sendfile(U,p,"Word")); chk("file id captured", bot._HOUT.get(U)[0]["fid"]=="ABC123")
 chk("size of one history entry is tiny (bytes)", len(json.dumps({"items":bot._hist_items(U)}))<8000, len(json.dumps({"items":bot._hist_items(U)})))
 # run_feature end to end
 f=os.path.join(tempfile.mkdtemp(),"q.docx"); open(f,"wb").write(b"y"*50)
