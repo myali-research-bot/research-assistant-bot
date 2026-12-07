@@ -16,6 +16,7 @@ import os, re, shutil, subprocess, tempfile
 
 UNC = "[؟]"
 LOW_CONF = 30          # a word the engine is this unsure about is marked, never trusted
+UNCLEAR_KIND = 0.15    # this share of unsure words is not a clean printed read, and the doc must not say it is
 PSM = 3                # fully automatic page segmentation, no orientation/script detection (prep already deskewed)
 _TIMEOUT = 180
 _TOKEN = re.compile(r"[\w\u0600-\u06FF]+", re.UNICODE)
@@ -177,7 +178,13 @@ def to_doc(result):
         blocks.append({"type": "paragraph", "align": align, "text": txt, "uncertain": uncertain})
     flush_rows()
     uncertain = sum(1 for b in blocks for s in ([b.get("text") or ""] + [x for r in (b.get("rows") or []) for x in r] + [g.get("text", "") for g in (b.get("segments") or [])]) if UNC in s)
-    return {"kind": "printed", "language": "mixed", "border": False, "uncertain": uncertain, "blocks": blocks}
+    # The kind is what the engine measured, never a constant: a page it could not read is not reported as a clean
+    # printed page. It cannot tell handwriting from a bad photo, so it says "unclear" and lets the caller say why.
+    words = result.get("words") or []
+    bad = sum(1 for w in words if isinstance(w.get("conf"), (int, float)) and 0 <= w["conf"] < LOW_CONF)
+    ratio = (bad / float(len(words))) if words else 0.0
+    return {"kind": "unclear" if ratio >= UNCLEAR_KIND else "printed", "language": "mixed", "border": False,
+            "uncertain": uncertain, "unclear_ratio": round(ratio, 3), "blocks": blocks}
 
 
 def containment(source, candidate):

@@ -172,7 +172,7 @@ def _finish(kind, lang, blocks, border=False):
     blocks = _merge_row_runs([x for x in (_norm_block(b) for b in blocks[:MAX_BLOCKS]) if x])
     unc = sum(b["text"].count(UNC) + sum(c.count(UNC) for r in b["rows"] for c in r)
               + sum(g["text"].count(UNC) for g in b.get("segments", [])) for b in blocks)
-    kind = kind if kind in ("printed", "handwritten", "mixed") else (
+    kind = kind if kind in ("printed", "handwritten", "mixed", "unclear") else (
         "handwritten" if blocks and all(b["handwritten"] for b in blocks) else
         "mixed" if any(b["handwritten"] for b in blocks) else "printed")
     if lang not in ("ar", "en", "mixed"):
@@ -294,6 +294,7 @@ def extract(image_bytes, mime="image/jpeg", ask=None, prep=True, verify=True, tr
                         except Exception:
                             pass
                     d["_prep"] = dict(info or {}, engine="tesseract", langs=r.get("langs"))
+                    d["unclear_ratio"] = r.get("unclear_ratio")
                     return d
     except Exception:
         pass
@@ -335,6 +336,23 @@ def _engine_guard(eng_text, doc):
         return ocr_engine.containment(eng_text, to_text(doc)) >= 0.9
     except Exception:
         return False
+
+
+READ_UNCLEAR_MIN = 0.15    # the share of unsure words that makes a page worth warning about
+
+
+def reading_notes(doc):
+    """What can honestly be said about how the page was read, in the customer's language.
+
+    The handwriting note is only for a page a model that saw the image marked as handwritten. The second note is for a
+    page the engine itself could not read: it names the measurement it has (a high share of unread words) and the two
+    things that cause it, and it never claims to know which one it was."""
+    out, d = [], (doc or {})
+    if d.get("kind") in ("handwritten", "mixed"):
+        out.append("✍️ فيه خط يد في المستند ده. قريته بأقصى دقة، والكلمات اللي مش واضحة علّمت عليها [؟] بدل ما أخمّن.")
+    if d.get("kind") == "unclear" or float(d.get("unclear_ratio") or 0) >= READ_UNCLEAR_MIN:
+        out.append("⚠️ الصفحة دي المحرك مش واثق في قراءتها (نسبة الكلمات اللي مش مقروءة عالية). لو فيها خط يد أو التصوير وحش، ارفعها أوضح وأنا أقراها تاني.")
+    return out
 
 
 def _sane_verify(a, b):
@@ -586,9 +604,15 @@ def merge_pages(docs):
     for i, d in enumerate(x for x in docs if x):
         if i and blocks: blocks.append({"type": "pagebreak"})
         blocks += d["blocks"]; kinds.add(d.get("kind")); langs.add(d.get("language"))
-    kind = "printed" if kinds <= {"printed"} else ("handwritten" if kinds <= {"handwritten"} else "mixed")
+    kinds = {k for k in kinds if k}
+    # handwriting wins, then a page the engine could not read, then a clean printed page: "mixed" is never used to mean
+    # "printed and unclear", because a reader of this field takes it as handwriting.
+    kind = ("handwritten" if kinds == {"handwritten"} else "mixed" if "handwritten" in kinds else
+            "unclear" if "unclear" in kinds else "printed")
     lang = langs.pop() if len(langs) == 1 else "mixed"
-    return _finish(kind, lang, blocks, any(x.get("border") for x in docs if x))
+    out = _finish(kind, lang, blocks, any(x.get("border") for x in docs if x))
+    out["unclear_ratio"] = max([float(x.get("unclear_ratio") or 0) for x in docs if x] or [0.0])
+    return out
 
 
 def render(raw, docx_path):

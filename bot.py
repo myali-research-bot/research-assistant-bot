@@ -1793,9 +1793,7 @@ def _ocr_offer(cid, doc):
     OCR_DOCS[cid] = {"doc": doc, "ts": time.time()}
     for k in [k for k, v in OCR_DOCS.items() if time.time() - v["ts"] > 6 * 3600]: OCR_DOCS.pop(k, None)
     tid = tr_save(cid, text) or "0"
-    notes = []
-    if doc.get("kind") in ("handwritten", "mixed"):
-        notes.append("✍️ فيه خط يد في المستند ده. قريته بأقصى دقة، والكلمات اللي مش واضحة علّمت عليها [؟] بدل ما أخمّن.")
+    notes = ocr_layout.reading_notes(doc)
     if int(doc.get("uncertain") or 0) > 0:
         notes.append(f"فيه {_ar(int(doc['uncertain']))} مكان مش واضح علّمت عليه [؟]، راجعهم مع الأصل (خصوصاً الأرقام والأسماء).")
     ask(cid, "✅ قريت الصورة وحافظت على ترتيب السطور والفقرات والجداول.\n" + ("\n".join(notes) + "\n" if notes else "") + "\nتحب النتيجة إزاي؟",
