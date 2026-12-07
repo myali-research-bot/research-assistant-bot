@@ -538,7 +538,7 @@ SECTIONS = [
     (6, "👤 حسابي والمساعدة", [("💳 حسابي والدفع", "cm:home"), ("💲 الأسعار", "cm:prices"), ("ℹ️ مساعدة", "m:help"), ("🐞 الإبلاغ عن مشكلة", "m:report"), ("📊 إحصائيات البوت", "m:stats")]),
 ]
 THESIS_WHATSAPP = True      # master's / PhD: shown in the lists, but the customer is sent to WhatsApp (no in-bot order). Set False to restore the old flow.
-THESIS_WA_NUMBER = "01212961683"
+THESIS_WA_NUMBER = ""       # read from config/commerce.json (pay.whatsapp) at send time: no copy in the code
 _THESIS_RX = re.compile(r"ماجستير|ماچستير|دكتوراه|دكتوراة|\bmaster'?s?\b|\bphd\b|\bdissertation\b|\bdoctoral\b", re.I)
 def _thesis_decide(text, kind):
     """What to do with a request the classifier called a thesis. 'wa' = explicit master's/PhD, send to WhatsApp;
@@ -548,8 +548,15 @@ def _thesis_decide(text, kind):
     return "wa" if _THESIS_RX.search(text or "") else "research"
 def _thesis_wa(cid):
     state.pop(cid, None)
+    try:
+        import commerce as _C; num = _C.pay_numbers()["whatsapp"]
+    except Exception:
+        try: alert("رقم الواتساب مش موجود في config/commerce.json — رسالة الماجستير اتوقفت.")
+        except Exception: pass
+        num = ""
+    tail = ("\n\n" + num) if num else "\n\n(الرقم مش متاح دلوقتي، كلّم الإدارة.)"
     ask(cid, "رسائل الماجستير والدكتوراه بنتفق عليها معاك مباشرة، لأن كل رسالة ليها تفاصيلها 🎓\n"
-             "كلمني على واتساب وابعتلي موضوعك وهرد عليك:\n\n" + THESIS_WA_NUMBER, [])
+             "كلمني على واتساب وابعتلي موضوعك وهرد عليك:" + tail, [])
 def menu(cid):
     try: _tr("menu", c=_ct(cid), had_state=int(bool(state.get(cid))), by=_callers(5, 2))
     except Exception: pass

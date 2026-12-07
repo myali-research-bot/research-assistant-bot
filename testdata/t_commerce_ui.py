@@ -15,6 +15,7 @@ class Fake:
     def delete(s,p): s.f.pop(p,None); return True
     def listdir(s,prefix): return [json.loads(v) for k,v in sorted(s.f.items()) if k.startswith(prefix+"/")]
 F=Fake(); C.S=F; CU.store=F; C._cfg["v"]=None
+F.put("config/commerce.json", {"pay": {"vodafone": "01000000001", "orange": "01000000002", "instapay": "01000000003", "whatsapp": "01000000004"}})
 n=0
 def chk(name,c,info=""):
     global n; n+=1; print(("PASS " if c else "FAIL ")+name, "" if c else info)
@@ -54,7 +55,7 @@ clear(); bot.menu(OWN); chk("main menu shows sections after role chosen", "sec:1
 clear(); cb(OWN,"sec:6"); chk("account section has the account button", "cm:home" in btns(OWN))
 # ---- student: price before creation, pay by screenshot, approve, charge on delivery
 clear(); bot.start_or_queue(OWN,"quiz",dict(Q),"❓ أسئلة"); chk("student sees price 15 EGP before anything starts", "15 جنيه" in last(OWN) and not STARTED and "cm:go" in btns(OWN))
-clear(); cb(OWN,"cm:go"); chk("payment numbers shown", "01065504154" in last(OWN) and "01212961683" in last(OWN) and bot.state[OWN]["await"].startswith("cm:shot:"))
+clear(); cb(OWN,"cm:go"); chk("payment numbers shown", "01000000001" in last(OWN) and "01000000002" in last(OWN) and bot.state[OWN]["await"].startswith("cm:shot:"))
 P=bot.state[OWN]["await"].split(":",2)[2]
 clear(); msg(OWN,"hi"); chk("text instead of picture is refused politely", "صورة" in last(OWN) and F.get(f"pay/{P}.json")["status"]=="await_shot")
 clear(); msg(OWN,"",photo=[{"file_id":"a"}]); chk("screenshot forwarded to owner with approve/reject", any(m=="copyMessage" for m,k in OUT) and f"cmo:ok:{P}" in btns(OWN) and f"cmo:no:{P}" in btns(OWN) and F.get(f"pay/{P}.json")["status"]=="review")

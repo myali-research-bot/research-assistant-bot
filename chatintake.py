@@ -233,7 +233,7 @@ def _validate(j, text):
 
 _Q_TEXT = {
     "diff": "الفرق بسيط: البحث ورقة أكاديمية بمقدمة وأقسام وخاتمة وقائمة مراجع، بنسلّمها ملف Word و PDF. "
-            "رسالة الماجستير أو الدكتوراه شغل أكبر وطويل، وبتتفق على تفاصيله وسعره مع الأستاذ على واتساب: 01212961683.",
+            "رسالة الماجستير أو الدكتوراه شغل أكبر وطويل، وبتتفق على تفاصيله وسعره مع الأستاذ على واتساب.",
     "how": "بشتغل بالخطوات: تبعتلي الطلب (بحث، تلخيص، ترجمة، تفريغ صوت أو صورة، تنسيق، عرض تقديمي)، أقولك السعر قبل ما أبدأ، "
            "وبعد ما توافق أبدأ وأبعتلك النتيجة. تحب نبدأ بإيه؟",
     "services": "بقدر أعمل: بحث، رسالة ماجستير أو دكتوراه، تلخيص، ترجمة، تنسيق، عرض تقديمي، اختبار، فحص تشابه، تفريغ صوت وصورة، تحويل ملفات. وللتجار نفس الحاجات بخصم 40%.",
@@ -347,13 +347,21 @@ def _front_answer(text):
     return loose_service(text)
 
 
+def _wa():
+    """The WhatsApp number, from config/commerce.json only. Empty when the config has none."""
+    try:
+        import commerce as _C; return _C.pay_numbers()["whatsapp"]
+    except Exception:
+        return ""
+
+
 def _question_answer(text):
     """A pure information question gets an answer, never an order."""
     t = _norm(text)
     if not _QUESTION_RE.search(t):
         return None
     if re.search(r"الفرق\s+بين|ايه\s+الفرق|إيه\s+الفرق", t):
-        body = _Q_TEXT["diff"]
+        body = _Q_TEXT["diff"] + ((" رقم الواتساب: " + _wa()) if _wa() else "")
     elif re.search(r"بتعملوا|بتعملو|بتقدروا|بتعرف\s+تعمل|تعرف\s+تعمل|بتعرفوا|تعمل\s+(?:ايه|اي|إيه)|بتعمل\s+(?:ايه|اي|إيه)|تعملوا\s+ايه|بتشتغل|بتقدم|عندكم|عندكو|الخدمات|help|مساعدة", t):
         body = _Q_TEXT["services"]
     else:

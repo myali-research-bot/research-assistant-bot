@@ -12,7 +12,7 @@ DEFAULT_CFG = {
     "student_signup": True,                       # students may open an account and log in; charging stays gated by owner_test_mode
     "point_egp": 1,                               # 1 point = 1 EGP of student price
     "merchant_factor": 0.60,                      # 40% off the student price
-    "pay": {"vodafone": "01065504154", "orange": "01212961683", "instapay": "01212961683"},
+    "pay": {"vodafone": "", "orange": "", "instapay": "", "whatsapp": ""},   # real numbers live in config/commerce.json only
     "packs": {"A": {"egp": 1000, "points": 1000, "days": 30}, "B": {"egp": 1200, "points": 1000, "days": 0},
               "VIP": {"egp": 2200, "points": 2500, "days": 0}},
     "refund_fee_egp": 50,
@@ -47,6 +47,18 @@ def cfg():
                 else: c[k] = v
     except Exception: pass
     _cfg["v"], _cfg["ts"] = c, time.time(); return c
+
+PAY_KEYS = ("vodafone", "orange", "instapay", "whatsapp")
+
+
+def pay_numbers():
+    """The payment and WhatsApp numbers, read from config/commerce.json and nowhere else. Raises when one is
+    missing: an empty number would leave a customer on a screen he cannot pay from, so it fails loudly instead."""
+    p = cfg().get("pay") or {}
+    missing = [k for k in PAY_KEYS if not str(p.get(k) or "").strip()]
+    if missing: raise Refused("pay_numbers_missing:" + ",".join(missing))
+    return p
+
 
 # ---------------------------------------------------------------- prices
 TAIL_EGP = 5          # per extra page above the last band, for the services that have a tail

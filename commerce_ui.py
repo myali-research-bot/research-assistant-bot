@@ -185,8 +185,19 @@ def tier_text(svc, units):
 
 
 def pay_numbers():
-    p = C.cfg()["pay"]
+    p = C.pay_numbers()
     return f"• فودافون كاش: {p['vodafone']}\n• أورنج كاش وإنستا باي: {p['orange']}"
+
+
+def pay_text():
+    """The two numbers as one screen line. If the config is missing them the payment screen stops with a plain
+    message and the owner is told: no half-filled screen and no empty number ever reaches a customer."""
+    try:
+        return pay_numbers()
+    except Exception:
+        try: B.alert("أرقام الدفع مش موجودة في config/commerce.json — شاشة الدفع اتوقفت.")
+        except Exception: pass
+        return "⚠️ الدفع متوقف مؤقتًا، كلّم الأستاذ على واتساب."
 
 
 # ------------------------------------------------------------------ gate (before a request is created)
@@ -199,7 +210,9 @@ def gate(cid, fn, spec, label):
            or any(j.get("type") in ("master", "phd") for j in (spec.get("jobs") or []))):
             # priced by design outside the bot: master/PhD work goes through WhatsApp
             if cid == B.OWNER: return False
-            say(cid, "رسائل الماجستير والدكتوراه بتتعمل على واتساب: 01212961683. كلّم الأستاذ هناك وهو يقولك التفاصيل والسعر.")
+            try: _wa = C.pay_numbers()["whatsapp"]
+            except Exception: _wa = ""
+            say(cid, "رسائل الماجستير والدكتوراه بتتعمل على واتساب" + (": " + _wa if _wa else "") + ". كلّم الأستاذ هناك وهو يقولك التفاصيل والسعر.")
             return True
         if not svc or not C.cfg()["prices"].get(svc):   # a service with no price entry never runs free
             if cid == B.OWNER: return False
@@ -329,7 +342,7 @@ def go(cid):
         return say(cid, "حصلت مشكلة مؤقتة عندي، جرّب تاني بعد شوية.")
     PENDING.pop(cid, None); _close_price(cid, p)
     B.state[cid] = {"await": f"cm:shot:{P}"}
-    say(cid, f"المبلغ المطلوب: {egp} جنيه\nحوّل على أي رقم من دول:\n{pay_numbers()}\n\nبعد التحويل ابعتلي صورة التحويل هنا (سكرين شوت). هنراجعها وأول ما تتأكد الشغل يبدأ.")
+    say(cid, f"المبلغ المطلوب: {egp} جنيه\nحوّل على أي رقم من دول:\n{pay_text()}\n\nبعد التحويل ابعتلي صورة التحويل هنا (سكرين شوت). هنراجعها وأول ما تتأكد الشغل يبدأ.")
 
 
 # ------------------------------------------------------------------ payment screenshot -> owner review
@@ -802,7 +815,7 @@ def ask_shot(cid, rec):
     if not store.put(f"pay/{P}.json", rec):
         alert("فشل حفظ طلب دفع."); return say(cid, "حصلت مشكلة مؤقتة، جرّب تاني بعد شوية.")
     B.state[cid] = {"await": f"cm:shot:{P}"}
-    say(cid, f"المبلغ: {rec['egp']} جنيه\nحوّل على:\n{pay_numbers()}\n\nوابعت صورة التحويل هنا، والطلب محفوظ لحد ما تبعت الصورة.")
+    say(cid, f"المبلغ: {rec['egp']} جنيه\nحوّل على:\n{pay_text()}\n\nوابعت صورة التحويل هنا، والطلب محفوظ لحد ما تبعت الصورة.")
     # The owner is notified exactly once: when the screenshot actually arrives (on_shot). No heads-up before that.
 
 
