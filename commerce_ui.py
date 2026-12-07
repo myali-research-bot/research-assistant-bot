@@ -373,7 +373,8 @@ def price_screen(cid):
     if spec.get("_units"):
         txt += f"\n(الملف: {spec['_units']} {spec.get('_unit') or 'صفحات'}، السعر محسوب على حجمه الفعلي)"
     elif fn in ("translate", "summarize", "rewrite") and not spec.get("text"):
-        txt += "\n(السعر على أول 5 صفحات، وبيتحدد على حجم الملف)"
+        _first = C.cfg()["prices"][svc][0][0]      # the real first tier of this service, never a fixed 5
+        txt += f"\n(السعر على أول {B._ar(_first)} {spec.get('_unit') or 'صفحة'}، وبيتحدد على حجم الملف)"
     B.ask(cid, txt, rows + [[("❌ إلغاء", "cm:no")]], push=False)
 
 
