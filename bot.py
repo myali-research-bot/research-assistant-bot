@@ -821,18 +821,28 @@ SNAP_KEEP = 10                 # the last ten orders only: the snapshot is a sta
 SNAP_ROWS = {}                 # cid -> the rows last sent, kept in memory so the store gets no write for this at all
 SNAP_LAST = {}                 # (cid, key) -> (state, why, service) as last sent, so nothing repeats
 
-def _miniapp_cfg():
+_MINIAPP_CACHE = [0.0, False, None]   # [read ts, was read, (url, secret) or None]: read on every order stage
+
+def _miniapp_cfg(ttl=120):
     """Where the Mini App lives and the secret it shares with us, from the private store (like config/engine.json).
-    Returns None when the Mini App is not set up yet, and then nothing is sent anywhere and no button appears."""
+    Returns None when the Mini App is not set up yet, and then nothing is sent anywhere and no button appears.
+    Cached for two minutes: it is read on every order stage and on every orders screen, and each miss is a store read
+    on a budget the whole bot shares. Rotating the secret costs at most that window, and a snapshot missed in it is
+    resent on the next real change, because SNAP_LAST only advances on a push that succeeded."""
+    now = time.time()
+    if _MINIAPP_CACHE[1] and now - _MINIAPP_CACHE[0] < ttl: return _MINIAPP_CACHE[2]
+    def done(v):
+        _MINIAPP_CACHE[0], _MINIAPP_CACHE[1], _MINIAPP_CACHE[2] = now, True, v
+        return v
     try:
         d = store.get("config/miniapp.json") if store.ON else None
-        if not isinstance(d, dict): return None
+        if not isinstance(d, dict): return done(None)
         url = str(d.get("url") or "").strip().rstrip("/")
         sec = str(d.get("secret") or "").strip()
-        if not url.startswith("https://") or len(sec) < 20: return None
-        return url, sec
+        if not url.startswith("https://") or len(sec) < 20: return done(None)
+        return done((url, sec))
     except Exception:
-        traceback.print_exc()
+        traceback.print_exc()   # never cached: a failed read must not switch the screen off for the next two minutes
         return None
 
 def _miniapp_link(cid, cfg=None):
