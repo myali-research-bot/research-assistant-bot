@@ -106,6 +106,9 @@ def _provider_url(p):
     return p["url"].replace("{acct}", os.environ.get(p.get("env2") or "", "").strip())
 
 
+def providers_with_keys():
+    """Names of the fallback providers that have a key set right now. Names only, never a value: for the boot log."""
+    return [p["name"] for p in PROVIDERS if _provider_key(p)]
 def active_providers():
     return [p["name"] for p in PROVIDERS if _provider_key(p)]
 
@@ -132,6 +135,7 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
     for p in _rot(PROVIDERS):
         key = _provider_key(p)
         if not key: continue
+        if not router.allowed(p["name"]): continue    # a free tier that trains on what it is given never sees a customer's content
         if img:
             try: router.assert_allowed(p["name"])   # a customer's image is file content: a denied provider never sees it
             except PermissionError: continue

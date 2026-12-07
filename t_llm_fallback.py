@@ -64,14 +64,14 @@ check(any("groq" in u for u in CALLS), "groq vision called for the image")
 os.environ.pop("OPENROUTER_API_KEY", None); os.environ.pop("NVIDIA_API_KEY", None)
 
 # 5) oversize prompt skipped for groq (TPM cap) but openrouter takes it (mistral is dropped: no paid plan)
-os.environ["OPENROUTER_API_KEY"] = "or"; CALLS.clear(); llm.FAIL.clear(); llm.PFAIL.clear()
+os.environ["CF_API_TOKEN"] = "cf"; os.environ["CF_ACCOUNT_ID"] = "acct"; CALLS.clear(); llm.FAIL.clear(); llm.PFAIL.clear()
 r = llm.ask("ب" * 20000)
-check(r == "نص بديل" and llm.last_provider[0].startswith("openrouter:"), "oversize prompt skips groq, uses openrouter")
+check(r == "نص بديل" and llm.last_provider[0].startswith("cloudflare:"), "oversize prompt skips groq, uses cloudflare")
 
 # 6) groq 429 -> cooldown, next provider answers; second call skips groq entirely
 MODE["groq"] = 429; CALLS.clear(); llm.FAIL.clear(); llm.PFAIL.clear()
 r = llm.ask("hi")
-check(llm.last_provider[0].startswith("openrouter:"), "groq 429 -> openrouter answers")
+check(llm.last_provider[0].startswith("cloudflare:"), "groq 429 -> cloudflare answers")
 n = sum("groq" in u for u in CALLS); CALLS.clear(); llm.FAIL.clear()
 llm.ask("hi again")
 check(not any("groq" in u for u in CALLS) and n >= 1, "groq in cooldown is not hammered")
@@ -93,6 +93,22 @@ def post2(url, **kw):
     return R(500)
 llm.requests.post = post2; CALLS.clear()
 check(llm.ask("x") == "gemini" and not any("groq" in u for u in CALLS), "Gemini stays first when healthy")
-check(llm.active_providers() == ["groq", "openrouter"], "active_providers lists only keyed providers")
+check(llm.active_providers() == ["groq", "cloudflare"], "active_providers lists only keyed providers")
+# 10) a customer's own text never goes to a provider that trains on it, in any loop
+import intent, router
+MODE["gemini"] = 503; llm.requests.post = post; requests.post = post
+os.environ.pop("GROQ_API_KEY", None); os.environ.pop("CF_API_TOKEN", None); os.environ["OPENROUTER_API_KEY"] = "or"
+llm.PFAIL.clear(); llm.FAIL.clear(); CALLS.clear()
+try: llm.ask("x"); check(False, "text with only a denied provider raises")
+except llm.LLMError: check(True, "text with only a denied provider raises")
+check(not any("openrouter" in u for u in CALLS), "text never sent to openrouter " + str(CALLS))
+check(router.allowed("gemini") and router.allowed("groq") and router.allowed("cloudflare"), "allowed: gemini, groq, cloudflare")
+check(not router.allowed("openrouter") and not router.allowed("nvidia"), "denied: openrouter, nvidia")
+os.environ["GROQ_API_KEY"] = "k"
+CALLS.clear(); llm.PFAIL.clear(); MODE["groq"] = 429
+intent._quick_call("لخصلي الملف ده")
+check(not any("openrouter" in u for u in CALLS), "intent never sends the customer's words to openrouter " + str(CALLS))
+check(any("groq" in u for u in CALLS), "intent still tries groq " + str(CALLS))
+check(set(llm.providers_with_keys()) <= {p["name"] for p in llm.PROVIDERS} and "groq" in llm.providers_with_keys(), "providers_with_keys returns provider names only " + str(llm.providers_with_keys()))
 print("FAILURES:", len(FAILS)); print("ALL FALLBACK CHECKS PASSED" if not FAILS else "SOME FAILED")
 sys.exit(1 if FAILS else 0)

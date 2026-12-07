@@ -4854,6 +4854,8 @@ def _reap_stuck():
 CU.init(sys.modules[__name__])
 CRM.init(sys.modules[__name__])
 def main():
+    print("[boot] fallback providers with a key: " + (", ".join(llm.providers_with_keys()) or "none")
+          + " | content filter skips: " + ", ".join(sorted(router.NEVER_CONTENT)), flush=True)
     base = os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("PUBLIC_URL")
     port = int(os.environ.get("PORT", 7860))
     if base:   # webhook mode: host may sleep when idle; Telegram wakes it
