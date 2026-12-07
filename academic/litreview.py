@@ -81,9 +81,13 @@ def _norm(text):
 
 
 def _denied(t, pos):
-    """True when the word at this position sits inside a denial: "was not longitudinal", "did not run a trial"."""
+    """True when the word at this position sits inside a denial: "was not longitudinal", "did not run a trial".
+
+    The scope is the sentence, and two denials in one sentence cancel. The test itself lives in stats, next to the
+    direction and comparison rules that need the same answer.
+    """
     from . import stats
-    return bool(stats._negated(t, pos, "en") or stats._negated(t, pos, "ar"))
+    return bool(stats._denied_in(t, pos))
 
 
 def designs_in(text):
@@ -222,9 +226,19 @@ def table(sources):
 
 
 def _cites(rows, ids):
-    """The citations for these ids, or nothing at all: a printed line never carries an empty bracket."""
+    """The citations for these ids, or nothing at all: a printed line never carries an empty bracket.
+
+    A row whose own citation is empty contributes nothing, so a line built from it does not print "(, )".
+    """
     by = {r["id"]: r for r in rows}
-    return "; ".join(by[i]["cite"] for i in ids if i in by)
+    # a citation with no name in it is not a citation: "(, 2021)" tells the reader nothing and looks like a defect
+    return "; ".join(str(by[i]["cite"]).strip() for i in ids
+                     if i in by and re.search(r"[^\W\d_]", str(by[i]["cite"])))
+
+
+def _with_cites(text, cites):
+    """The sentence with its citations in brackets, or the sentence alone when there is nothing to cite."""
+    return "%s (%s)" % (text, cites) if cites else text
 
 
 def _label(row, lang):
@@ -260,25 +274,26 @@ def comparison(rows, lang="ar"):
     for key in [k for k, _a, _e, _w in DESIGNS if k in groups]:
         ids = groups[key]
         label = _design_label(key, lang)
+        cites = _cites(rows, ids)
         if len(ids) >= 2:
-            text = ("%s was used in %d of the studies (%s)." % (label.capitalize(), len(ids), _cites(rows, ids))
-                    if en else "استُخدم %s في %d من الدراسات (%s)." % (label, len(ids), _cites(rows, ids)))
+            base = ("%s was used in %d of the studies" % (label.capitalize(), len(ids))) if en else \
+                ("\u0627\u0633\u062a\u064f\u062e\u062f\u0645 %s \u0641\u064a %d \u0645\u0646 \u0627\u0644\u062f\u0631\u0627\u0633\u0627\u062a" % (label, len(ids)))
             kind = "design_shared"
         else:
-            text = ("%s was used by a single study (%s)." % (label.capitalize(), _cites(rows, ids))
-                    if en else "اقتصر %s على دراسة واحدة (%s)." % (label, _cites(rows, ids)))
+            base = ("%s was used by a single study" % label.capitalize()) if en else \
+                ("\u0627\u0642\u062a\u0635\u0631 %s \u0639\u0644\u0649 \u062f\u0631\u0627\u0633\u0629 \u0648\u0627\u062d\u062f\u0629" % label)
             kind = "design_single"
+        text = _with_cites(base, cites) + "."
         lines.append({"text": text, "kind": kind, "ids": list(ids),
                       "check": {"kind": kind, "design": key, "ids": list(ids)}})
     with_sample = [r for r in rows if r["sample"]]
     if len(rows) >= 2 and with_sample:
-        text = ("%d of the %d studies report a sample size; the largest is %s (%s)."
-                % (len(with_sample), len(rows), with_sample and max(with_sample, key=lambda r: r["sample"])["sample_phrase"],
-                   _cites(rows, [max(with_sample, key=lambda r: r["sample"])["id"]] if with_sample else []))
-                if en else
-                "%d من %d دراسة ذكرت حجم العينة، وأكبرها %s (%s)."
-                % (len(with_sample), len(rows), with_sample and max(with_sample, key=lambda r: r["sample"])["sample_phrase"],
-                   _cites(rows, [max(with_sample, key=lambda r: r["sample"])["id"]] if with_sample else [])))
+        biggest = max(with_sample, key=lambda r: r["sample"])
+        base = ("%d of the %d studies report a sample size; the largest is %s"
+                % (len(with_sample), len(rows), biggest["sample_phrase"])) if en else \
+            ("%d \u0645\u0646 %d \u062f\u0631\u0627\u0633\u0629 \u0630\u0643\u0631\u062a \u062d\u062c\u0645 \u0627\u0644\u0639\u064a\u0646\u0629\u060c \u0648\u0623\u0643\u0628\u0631\u0647\u0627 %s"
+             % (len(with_sample), len(rows), biggest["sample_phrase"]))
+        text = _with_cites(base, _cites(rows, [biggest["id"]])) + "."
         lines.append({"text": text, "kind": "samples", "ids": [r["id"] for r in with_sample],
                       "check": {"kind": "samples", "count": len(with_sample), "studies": len(rows)}})
     return lines

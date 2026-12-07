@@ -11,7 +11,7 @@ Every sentence here is one that reached a page in an earlier round, or one the s
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from academic import bind, compose, document, litreview, production, stats
+from academic import bind, claims, compose, document, litreview, production, stats
 
 FAIL, N = [], [0]
 def ok(c, n, x=""):
@@ -479,6 +479,95 @@ class _BadSection:
 _c = document.Document(text="x", sections=[_BadSection()]).counts()
 ok(_c.get("sections_count_unread") == 1 and _c.get("count_errors"),
    "a section whose counts cannot be read is counted as unread, with the error kept", _c)
+
+# ================================================================ 17. the eighth review: a denial, a sentence, a unit
+# G1. a denied comparison is not a comparison the study made, in either language
+NEG_EN = "Group 1 did not score higher than Group 2."
+ok(stats._label_claims(NEG_EN) == [] and stats._label_denials(NEG_EN) == [(1, "up", 2)],
+   "a denied comparison ranks nobody, and is kept as a denial",
+   (stats._label_claims(NEG_EN), stats._label_denials(NEG_EN)))
+NEG_AR = "\u0644\u0645 \u062a\u062d\u0635\u0644 \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 1 \u0639\u0644\u0649 \u0646\u062a\u064a\u062c\u0629 \u0623\u0639\u0644\u0649 \u0645\u0646 \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 2."
+ok(stats._label_claims(NEG_AR) == [] and stats._label_denials(NEG_AR) == [(1, "up", 2)],
+   "and the same in Arabic", (stats._label_claims(NEG_AR), stats._label_denials(NEG_AR)))
+DENIES = src(80, "Okafor", 2019, NEG_EN)
+for claim in ("Okafor (2019) found that Group 1 scored higher than Group 2.",
+              "Okafor (2019) found that Group 2 scored higher than Group 1.",
+              "Okafor (2019) found that Group 1 did not score higher than Group 2."):
+    r = bind.bind_sentence(claim, [DENIES], lang="en")
+    ok(r["status"] == bind.UNSUPPORTED,
+       "no ranking is licensed by an abstract that denies the comparison: %s" % claim[24:66], r)
+DENIES_AR = src(82, "Okafor", 2019, NEG_AR)
+r = bind.bind_sentence("\u062d\u0635\u0644\u062a \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 1 \u0639\u0644\u0649 \u0646\u062a\u064a\u062c\u0629 \u0623\u0639\u0644\u0649 \u0645\u0646 \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0629 2 (Okafor, 2019).",
+                      [DENIES_AR], lang="ar")
+ok(r["status"] == bind.UNSUPPORTED, "and the Arabic sentence is refused the same way", r)
+ASSERTS = src(81, "Okafor", 2019, "Group 1 scored higher than Group 2 (p = 0.01).")
+r = bind.bind_sentence("Okafor (2019) found that Group 1 did not score higher than Group 2.", [ASSERTS], lang="en")
+ok(r["status"] == bind.UNSUPPORTED and any(f.startswith("groups") and "denied" in f for f in r["flags"]),
+   "a sentence that denies a comparison the abstract makes is refused, and the record says it was a denial", r)
+
+# G2. a design word in a denial, in a contrast, or about another study, is not this study's design
+for text, want in (("We did not, at any point during the two years of data collection, run a randomized trial.", []),
+                   ("Unlike a longitudinal study, this was a survey of 200 teachers.", ["survey"]),
+                   ("Previous longitudinal studies were reviewed; our survey covered 200 teachers.", ["survey"]),
+                   ("The study was cross-sectional rather than longitudinal.", ["survey"])):
+    got = [d["key"] for d in litreview.designs_in(text)]
+    ok(got == want, "the design this abstract asserts is the only one read: %s" % text[:52], got)
+NO_TRIAL = src(83, "Hassan", 2017, "We did not, at any point during the two years of data collection, run a "
+                                    "randomized trial.")
+rec_nt = compose.build(NO_TRIAL, "en")
+ok("experimental" not in rec_nt["text"].lower()
+   and "\u062a\u062c\u0631\u064a\u0628" not in compose.build(NO_TRIAL, "ar")["text"],
+   "and the engine does not tell the reader it was an experiment", rec_nt["text"])
+ok(compose.verify({"text": "From Hassan (2017): experimental design; reported values: 2 years.",
+                   "fields": {"design": "experiment"}}, NO_TRIAL) is False,
+   "a sentence claiming the trial the abstract denies is refused")
+
+# G3. a denial in the sentence before says nothing about this one, and two denials cancel
+for text, want in (("The study was not a trial. It was longitudinal.", ["longitudinal"]),
+                   ("There was no evidence that the study was not longitudinal.", ["longitudinal"])):
+    got = [d["key"] for d in litreview.designs_in(text)]
+    ok(got == want, "a design the abstract asserts survives a denial that is not about it: %s" % text[:50], got)
+
+# G4. a unit the abstract does not give a number is not a licence to give it one
+NO_UNIT = src(84, "Salem", 2021, "Scores rose by 12 after the programme.")
+for text in ("From Salem (2021): reported values: 12%.", "From Salem (2021): reported values: 12 points."):
+    ok(compose.verify({"text": text, "fields": {}}, NO_UNIT) is False,
+       "a unit added to a number the abstract gives none is refused: %s" % text[-12:])
+ok(compose.verify({"text": "From Salem (2021): reported values: 12.", "fields": {}}, NO_UNIT) is True,
+   "while the number with no unit at all is what the abstract says")
+
+# G5. an empty citation is not printed
+BLANK = [{"id": "S85", "doi": "", "cite": "", "year": 0, "design": "survey", "design_ar": "", "design_en": "",
+          "sample": 0, "sample_phrase": "", "has_evidence": True, "missing": []}]
+HALF = [{"id": "S86", "doi": "", "cite": ", 2021", "year": 2021, "design": "survey", "design_ar": "",
+         "design_en": "", "sample": 0, "sample_phrase": "", "has_evidence": True, "missing": []}]
+for rows8, what in ((BLANK, "no citation at all"), (HALF, "a citation with no name in it")):
+    blank_lines = [ln["text"] for ln in litreview.comparison(rows8, "en")]
+    ok(blank_lines and not any("(" in t for t in blank_lines),
+       "a line built from a study with %s prints no bracket" % what, blank_lines)
+ok(litreview._cites(BLANK, ["S85"]) == "" and litreview._cites(HALF, ["S86"]) == "",
+   "and the citation helper returns nothing for either")
+
+# G6. a section's counts are read whether they are a method or an attribute
+class _DictCounts:
+    counts = {"supported": 2}
+    def deliverable(self):
+        return True
+_c6 = document.Document(text="x", sections=[_DictCounts()]).counts()
+ok(_c6.get("supported") == 2, "a section whose counts are a mapping contributes them", _c6)
+
+# G7. a word the number reader cannot parse does not take the sentence down
+_orig = claims.word_numbers_in
+try:
+    claims.word_numbers_in = lambda w: (_ for _ in ()).throw(RuntimeError("boom"))
+    try:
+        got = stats._coverage("Hassan (2020) reported widgets in the study.", ["The study reported widgets by 45%."],
+                              "en", {"hassan"})
+    except Exception as ex:
+        got = ex
+    ok(isinstance(got, list), "an unreadable number word is checked as a word instead of raising", got)
+finally:
+    claims.word_numbers_in = _orig
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))

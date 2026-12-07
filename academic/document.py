@@ -192,9 +192,9 @@ class Document:
         c = {"sections": len(self.sections), "sources": len(self.sources)}
         for s in self.sections:
             fn = getattr(s, "counts", None)
-            if callable(fn):
+            if fn is not None:
                 try:
-                    for k, v in (fn() or {}).items():
+                    for k, v in ((fn() if callable(fn) else fn) or {}).items():
                         c[k] = c.get(k, 0) + int(v) if isinstance(v, int) else v
                 except Exception as ex:
                     # a section whose counts cannot be read is counted as unread, never passed over in silence: the

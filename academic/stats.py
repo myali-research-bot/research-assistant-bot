@@ -692,6 +692,54 @@ def _negated(text, pos, lang):
     return False
 
 
+# a word that sets a design apart from this study: the design named after it belongs to something else
+CONTRAST_MARKERS = ("unlike", "rather than", "instead of", "as opposed to", "in contrast to")
+# a word that puts a design on other studies, not on this one
+OTHER_STUDY_MARKERS = ("previous", "prior", "earlier", "other studies", "other research", "the literature",
+                       "past studies", "\u062f\u0631\u0627\u0633\u0627\u062a \u0633\u0627\u0628\u0642\u0629",
+                       "\u0627\u0644\u062f\u0631\u0627\u0633\u0627\u062a \u0627\u0644\u0633\u0627\u0628\u0642\u0629",
+                       "\u062f\u0631\u0627\u0633\u0627\u062a \u0623\u062e\u0631\u0649", "\u0627\u0644\u0623\u062f\u0628\u064a\u0627\u062a")
+SENTENCE_ENDS = ".!?;\u061f\u061b"
+
+
+def _sentence_start(text, pos):
+    """Where the sentence holding this position starts. A decimal point is not the end of a sentence."""
+    t = _plain(text)
+    for i in range(min(pos, len(t)) - 1, -1, -1):
+        if t[i] not in SENTENCE_ENDS:
+            continue
+        if t[i] == "." and 0 < i < len(t) - 1 and t[i - 1].isdigit() and t[i + 1].isdigit():
+            continue
+        return i + 1
+    return 0
+
+
+def _denied_in(text, pos):
+    """True when the word at this position is denied in its own sentence.
+
+    The scope is the sentence, not the clause: "We did not, at any point during the two years of data collection, run a
+    randomized trial" denies the trial, and a comma does not end that. Two denials in one sentence cancel: "there was
+    no evidence that the study was not longitudinal" reports a longitudinal study, and "the study was not a trial. It
+    was longitudinal" says nothing about the second sentence.
+    """
+    t = _plain(text)
+    window = t[_sentence_start(t, pos):pos].lower()
+    count = 0
+    for w, _s, _e in _words(window):
+        if _is_neg(w, "en") or _is_neg(w, "ar"):
+            count += 1
+    for m in CONTRAST_MARKERS:
+        i = window.rfind(m)
+        # a contrast word denies the design named right after it, not everything in the sentence: "unlike a
+        # longitudinal study, this was a survey" is a survey
+        if i >= 0 and "," not in window[i + len(m):] and len(window) - (i + len(m)) <= 25:
+            count += 1
+    for m in OTHER_STUDY_MARKERS:
+        if m in window:
+            count += 1
+    return count % 2 == 1
+
+
 def _asserted(text, lang, kind):
     """Every place the text asserts something of this kind, and is not negated in its own clause."""
     out = [(w, s) for w, s, _e in _words(text) if _matches(w, kind, lang) and not _negated(text, s, lang)]
@@ -1133,10 +1181,11 @@ def _coverage(body, texts, lang, names=()):
         if any(_matches(wl, k, lg) for k in ("sig", "up", "down", "dir") for lg in ("ar", "en")):
             continue
         try:
-            if claims.word_numbers_in(wl):
-                continue                  # a number written in words is checked as a number, not as a word
-        except (TypeError, ValueError):
-            pass                          # not a number word: the word check below decides, and anything else raises
+            numbers = claims.word_numbers_in(wl)
+        except Exception:
+            numbers = []                  # unreadable as a number, so it is checked as the word it is
+        if numbers:
+            continue                      # a number written in words is checked as a number, not as a word
         if wl in pool or _ar_strip(wl) in pool:
             continue
         if any(_ar_key(p) == _ar_key(wl) for p in pool):
@@ -1309,17 +1358,21 @@ CLAUSE_BREAKS = (";", ".", "!", "?", "\u061f", "\u060c", "\u061b", " but ", " ho
                  " although ")
 
 
-def _label_claims(text):
-    """(higher, "up", lower) for every pair of labelled groups the text actually compares.
+def _label_pairs(text):
+    """(asserted, denied) comparisons between two labelled groups.
 
     A comparison is two groups named next to each other, in one clause, with a direction word between them. Reading
     every pair of mentions instead let a direction word that belonged to one comparison rank a third group that was
     only listed: "Group 1, Group 2 and Group 3 took part; Group 2 scored higher than Group 1" is a comparison between
     Group 2 and Group 1, and says nothing about where Group 3 stands.
+
+    A denied direction word is not a comparison the text makes: "Group 1 did not score higher than Group 2" ranks
+    nobody, and the denial is kept so that a sentence asserting it can be refused.
     """
-    toks = _label_tokens(text)
+    spans = [(m.group(0).lower(), m.start(), m.end()) for m in _TOK_RE.finditer(_plain(text))]
+    toks = [w for w, _s, _e in spans]
     labels = _label_mentions(text)
-    out = []
+    said, denied = [], []
     for a in range(len(labels) - 1):
         i, A = labels[a]
         j, B = labels[a + 1]
@@ -1332,14 +1385,27 @@ def _label_claims(text):
         for k in range(i, min(len(toks), j + 1)):
             if _matches(toks[k], "up", "en") or _matches(toks[k], "up", "ar"):
                 kind = "up"
-                break
-            if _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
+            elif _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
                 kind = "down"
-                break
-        if not kind:
-            continue
-        out.append((A, "up", B) if kind == "up" else (B, "up", A))
-    return list(dict.fromkeys(out))
+            if not kind:
+                continue
+            if _denied_in(text, spans[k][1]):
+                denied.append((A, kind, B) if kind == "up" else (B, "up", A))
+                kind = None
+                continue
+            said.append((A, "up", B) if kind == "up" else (B, "up", A))
+            break
+    return list(dict.fromkeys(said)), list(dict.fromkeys(denied))
+
+
+def _label_claims(text):
+    """The comparisons the text makes between two labelled groups."""
+    return _label_pairs(text)[0]
+
+
+def _label_denials(text):
+    """The comparisons the text denies between two labelled groups."""
+    return _label_pairs(text)[1]
 
 
 def _label_singles(text):
@@ -1391,6 +1457,9 @@ def _label_problems(body, texts):
         ranked = any(x == a for x, _k2, _y in theirs) if k == "up" else any(y == a for _x, _k2, y in theirs)
         if not ranked:
             out.append(str(a))
+    for a, k, b in _label_denials(body):
+        if (a, k, b) in theirs:
+            out.append("%s>%s denied" % (a, b))
     return out
 
 

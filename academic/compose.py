@@ -109,8 +109,8 @@ def verify(rec, src):
         known = set(axes) - {"?"}
         if unknown and "?" not in theirs.get(value, set()):
             return False
-        if known and theirs.get(value) and not (known & theirs[value]):
-            return False
+        if known and not (known & theirs.get(value, set())):
+            return False          # the sentence gives this number a unit the abstract does not give it
     for word in ("اتجاه", "دلالة", "direction", "significan"):
         if word in text.lower():
             return False          # the engine composes no claim about direction or significance at all
