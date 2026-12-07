@@ -10,6 +10,7 @@ import os, sys, json, time
 os.environ["TELEGRAM_TOKEN"] = "123:abc"; os.environ["OWNER_ID"] = "1"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bot, commerce as C, commerce_ui as CU
+import crm
 
 FAIL = []
 def ok(cond, name, extra=""):
@@ -27,7 +28,7 @@ class Fake:
     def delete(s, p): s.f.pop(p, None); return True
     def listdir(s, prefix): return [json.loads(v) for k, v in sorted(s.f.items()) if k.startswith(prefix + "/")]
 
-F = Fake(); C.S = F; CU.store = F; C._cfg["v"] = None
+F = Fake(); C.S = F; CU.store = F; crm.store = F; C._cfg["v"] = None
 bot.store = F
 F.put("config/limits.json", {"per_hour": 0, "per_day": 0})
 bot.RL_MAX = 10 ** 9
