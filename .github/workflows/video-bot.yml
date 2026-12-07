@@ -2,6 +2,10 @@ name: video-bot
 
 # بوت تحميل الفيديوهات: بيشتغل في لوب، كل رن ٥ ساعات و٥٠ دقيقة وبيسلّم النوبة لرن جديد.
 # concurrency group مختلف عن workflow البوت الأكاديمي عشان مايتخانقوش.
+#
+# قواعد التسليم:
+#   • مفيش dispatch لو البوت قعد أقل من ٦٠ ثانية (يعني وقع أو التوكن ناقص).
+#   • الـschedule كل ٣٠ دقيقة خطة إنقاذ بس: بيلقط البوت لو الرن اتقتل قبل ما يسلّم النوبة.
 
 on:
   workflow_dispatch:
@@ -26,6 +30,15 @@ jobs:
     steps:
       - name: سحب الكود
         uses: actions/checkout@v4
+
+      - name: التأكد إن فيه توكن
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          if [ -z "$BOT_TOKEN" ]; then
+            echo "::error::مفيش BOT_TOKEN في Secrets الريبو — البوت مش هيشتغل، والرن ده فاشل."
+            exit 1
+          fi
 
       - name: بايثون
         uses: actions/setup-python@v5
@@ -83,18 +96,34 @@ jobs:
           docker logs video-bot-api 2>&1 | tail -20 || true
 
       - name: تشغيل البوت
+        id: bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           TG_API_URL: ${{ steps.api.outputs.url }}
           WORK_DIR: ${{ github.workspace }}/video_bot/downloads
         run: |
           mkdir -p "$WORK_DIR"
-          timeout --signal=INT 21000 python video_bot/bot.py 2>&1 | tee video_bot.log || true
+          start=$(date +%s)
+          set +e
+          timeout --signal=INT 21000 python video_bot/bot.py 2>&1 | tee video_bot.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          seconds=$(( $(date +%s) - start ))
           echo "--- آخر 20 سطر من اللوج ---"
           tail -20 video_bot.log || true
+          echo "البوت قعد ${seconds} ثانية وخرج بكود ${rc}"
+          if [ "$seconds" -lt 60 ]; then
+            echo "::error::البوت خرج بعد ${seconds} ثانية بس — مش هعمل dispatch لرن جديد."
+            exit 1
+          fi
+          # 124 = خلص الـtimeout الطبيعي (٥ ساعات و٥٠ دقيقة) و130 = قفلة بـSIGINT: تسليم نوبة عادي.
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 130 ]; then
+            echo "::error::البوت وقع بكود ${rc} بعد ${seconds} ثانية."
+            exit "$rc"
+          fi
 
       - name: تسليم النوبة لرن جديد
-        if: success() || failure()
+        if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
