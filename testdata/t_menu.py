@@ -1,5 +1,6 @@
 import os, sys, re, json
 os.environ["TELEGRAM_TOKEN"]="123:abc"; os.environ["OWNER_ID"]="1"
+os.environ["DEB_WIN"]="0"   # the button debounce has its own suite; these suites drive many buttons in a row
 sys.path.insert(0,'/tmp/fix')
 import bot
 bot.RL_MAX = 10**9   # these suites press hundreds of buttons as one user; the limiter has its own suite (t_guard)
@@ -14,6 +15,7 @@ def tg(m,**k):
     return {"ok":True}
 TG_USER=["tagropa_2026_bot"]
 bot.tg=tg
+bot.send_banner=lambda cid,caption="": False   # offline suite: never upload a photo here
 chk("all command names valid for Telegram (latin lowercase, 1-32)", all(re.fullmatch(r"[a-z0-9_]{1,32}",c) for c,_t,_d in bot.CMDS))
 chk("descriptions 3-256 chars and Arabic", all(3<=len(t)<=256 and re.search("[\u0600-\u06FF]",t) for _c,t,_d in bot.CMDS))
 chk("no duplicate commands", len({c for c,_t,_d in bot.CMDS})==len(bot.CMDS))
