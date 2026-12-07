@@ -1,0 +1,103 @@
+name: video-bot
+
+# بوت تحميل الفيديوهات: بيشتغل في لوب، كل رن ٥ ساعات و٥٠ دقيقة وبيسلّم النوبة لرن جديد.
+# concurrency group مختلف عن workflow البوت الأكاديمي عشان مايتخانقوش.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: video-bot
+  cancel-in-progress: false
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: سحب الكود
+        uses: actions/checkout@v4
+
+      - name: بايثون
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: ffmpeg والمكتبات
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q -r video_bot/requirements.txt
+          echo "مساحة القرص:"
+          df -h / | tail -1
+
+      - name: ملف الكوكيز (اختياري)
+        env:
+          COOKIES_B64: ${{ secrets.COOKIES_B64 }}
+        run: |
+          if [ -n "$COOKIES_B64" ]; then
+            printf '%s' "$COOKIES_B64" | base64 -d > video_bot/cookies.txt
+            echo "COOKIES_FILE=video_bot/cookies.txt" >> "$GITHUB_ENV"
+            echo "ملف الكوكيز جاهز"
+          fi
+
+      - name: سيرفر Bot API محلي
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
+            echo "مفيش api_id/api_hash: هنشتغل على api.telegram.org بحد 50 ميجا"
+            exit 0
+          fi
+          mkdir -p data/bot-api
+          docker run -d --name video-bot-api -p 8081:8081 \
+            -v "$PWD/data/bot-api:/var/lib/telegram-bot-api" \
+            -e TELEGRAM_API_ID -e TELEGRAM_API_HASH -e TELEGRAM_LOCAL=1 \
+            aiogram/telegram-bot-api:latest
+
+      - name: التأكد إن السيرفر المحلي شغال
+        id: api
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf -o /dev/null "http://127.0.0.1:8081/bot${BOT_TOKEN}/getMe"; then
+              echo "url=http://127.0.0.1:8081" >> "$GITHUB_OUTPUT"
+              echo "السيرفر المحلي شغال (حد 2000 ميجا)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "url=" >> "$GITHUB_OUTPUT"
+          echo "السيرفر المحلي مش شغال: هرجع لـapi.telegram.org بحد 50 ميجا"
+          docker logs video-bot-api 2>&1 | tail -20 || true
+
+      - name: تشغيل البوت
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          TG_API_URL: ${{ steps.api.outputs.url }}
+          WORK_DIR: ${{ github.workspace }}/video_bot/downloads
+        run: |
+          mkdir -p "$WORK_DIR"
+          timeout --signal=INT 21000 python video_bot/bot.py 2>&1 | tee video_bot.log || true
+          echo "--- آخر 20 سطر من اللوج ---"
+          tail -20 video_bot.log || true
+
+      - name: تسليم النوبة لرن جديد
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run video-bot.yml --ref "$GITHUB_REF_NAME" \
+            && echo "اتعمل dispatch لرن جديد" \
+            || echo "الـdispatch فشل، الـschedule هيلقطه خلال 30 دقيقة"

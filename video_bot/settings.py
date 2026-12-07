@@ -1,0 +1,83 @@
+"""إعدادات البوت: كل قيمة بتيجي من متغير بيئة أو من ملف .env جانب bot.py."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+# api.telegram.org بيسمح للبوت بـ50 ميجا. السيرفر المحلي (telegram-bot-api --local)
+# بيسمح بـ2000 ميجا، حسب توثيق تليجرام الرسمي.
+PUBLIC_UPLOAD_LIMIT_MB = 50
+LOCAL_UPLOAD_LIMIT_MB = 2000
+DEFAULT_API_URL = "https://api.telegram.org"
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def load_dotenv(path: Path | None = None) -> None:
+    """قراءة .env بدون مكتبات خارجية. القيم اللي في البيئة بتغلب الملف."""
+    path = path or (BASE_DIR / ".env")
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+@dataclass(frozen=True)
+class Settings:
+    token: str
+    api_url: str
+    is_local: bool
+    max_bytes: int
+    work_dir: Path
+    cookies_file: Path | None
+    allowed_users: frozenset[int]
+    max_items: int
+    keep_files: bool
+
+
+def load_settings(require_token: bool = True) -> Settings:
+    load_dotenv()
+    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    if not token and require_token:
+        raise SystemExit("مفيش توكن: حط TELEGRAM_BOT_TOKEN في ملف .env (شوف .env.example).")
+
+    api_url = (os.environ.get("TG_API_URL") or "").strip().rstrip("/") or DEFAULT_API_URL
+    is_local = api_url != DEFAULT_API_URL
+    ceiling = LOCAL_UPLOAD_LIMIT_MB if is_local else PUBLIC_UPLOAD_LIMIT_MB
+    try:
+        max_mb = int(os.environ.get("MAX_FILE_MB") or ceiling)
+    except ValueError:
+        max_mb = ceiling
+    max_mb = max(1, min(max_mb, ceiling))
+
+    cookies = (os.environ.get("COOKIES_FILE") or "").strip()
+    cookies_file = Path(cookies).expanduser() if cookies else None
+    if cookies_file and not cookies_file.is_absolute():
+        cookies_file = (BASE_DIR / cookies_file).resolve()
+
+    raw_users = (os.environ.get("ALLOWED_USERS") or "").replace(" ", "")
+    allowed = frozenset(int(x) for x in raw_users.split(",") if x.isdigit())
+
+    work_dir = Path(os.environ.get("WORK_DIR") or (BASE_DIR / "downloads")).expanduser()
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        max_items = max(1, min(int(os.environ.get("MAX_ITEMS") or 10), 20))
+    except ValueError:
+        max_items = 10
+
+    return Settings(
+        token=token,
+        api_url=api_url,
+        is_local=is_local,
+        max_bytes=max_mb * 1024 * 1024,
+        work_dir=work_dir,
+        cookies_file=cookies_file if cookies_file and cookies_file.is_file() else None,
+        allowed_users=allowed,
+        max_items=max_items,
+        keep_files=(os.environ.get("KEEP_FILES") or "").strip().lower() in {"1", "true", "yes"},
+    )
