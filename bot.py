@@ -3174,8 +3174,10 @@ def on_callback(cq):
     try: return _on_callback_run(cid, data, cq)
     finally:
         with _INFL_L: _INFL.discard(_ik)
+OWNER_ONLY_CB = {"o:ask", "m:stats"}   # the destinations _offer() hides from a customer: the tap itself must be refused too
 def _on_callback_run(cid, data, cq):
     EDIT[cid] = cq["message"]["message_id"]
+    if data in OWNER_ONLY_CB and cid != OWNER: return menu(cid)   # a forwarded message keeps its buttons, a stale screen keeps its data
     k, _, v = data.partition(":")
     if k == "cm": return CU.on_cb(cid, v)
     if k == "sec": return section_screen(cid, v)
