@@ -156,6 +156,11 @@ ok(sec8b.manifest()["writer_error"] == "writer_failed:RuntimeError",
 ok(production._scrub(RuntimeError("POST https://api.example.com/v1?key=SECRET123 boom")) ==
    "POST <url> boom",
    "the log's copy drops the URL and everything it carried", production._scrub(RuntimeError("x")))
+_js = production._scrub(RuntimeError('{"api_key": "SECRET123", "model": "x"}'))
+ok("SECRET123" not in _js and "<redacted>" in _js,
+   "and a key written the JSON way is scrubbed out of the log's copy too", _js)
+ok('"api_key": "<redacted>"' in _js, "with the key's name kept and only its value gone", _js)
+ok('"model": "x"' in _js, "while the field beside it stays readable", _js)
 
 sec9 = production.produce_section("التحصيل اللغوي", "الدراسات السابقة", SOURCES, Writer(""), lang="ar")
 ok(sec9.deliverable() is False, "an empty answer is not a section", sec9.counts)

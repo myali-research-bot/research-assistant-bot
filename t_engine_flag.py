@@ -70,14 +70,49 @@ class Build:
 
 
 OLD, ENGINE = Build("old"), Build("engine")
-pick_off = flag.pick(OLD, ENGINE, {}, path=tmp_cfg(GOOD_OFF))
-pick_on = flag.pick(OLD, ENGINE, {}, path=tmp_cfg(GOOD_ON))
+pick_off = flag.pick(OLD, ENGINE, 1, {}, path=tmp_cfg(GOOD_OFF))
+pick_on = flag.pick(OLD, ENGINE, 1, {}, path=tmp_cfg(GOOD_ON))
 ok(pick_off is OLD, "with the switch off the job calls the old writer")
 ok(pick_on is ENGINE, "with the switch on the job calls the engine's writer")
 pick_off("t")
 ok(OLD.calls == 1 and ENGINE.calls == 0, "and the engine is never called on the off path", (OLD.calls, ENGINE.calls))
 pick_on("t")
 ok(ENGINE.calls == 1 and OLD.calls == 1, "and the old writer is never called on the on path", (OLD.calls, ENGINE.calls))
+
+# ---------------------------------------------------------------- the allowlist
+ON_111 = json.dumps({"production_engine": {"enabled": True, "chats": [111]}})
+ON_NONE = json.dumps({"production_engine": {"enabled": True, "chats": []}})
+ON_MISSING = json.dumps({"production_engine": {"enabled": True}})
+OFF_LIST = json.dumps({"production_engine": {"enabled": False, "chats": [111]}})
+BAD_CHATS = [json.dumps({"production_engine": {"enabled": True, "chats": "111"}}),
+             json.dumps({"production_engine": {"enabled": True, "chats": [111, "222"]}}),
+             json.dumps({"production_engine": {"enabled": True, "chats": [True]}}),
+             json.dumps({"production_engine": {"enabled": True, "chats": {"a": 1}}})]
+
+ok(flag.enabled_for(111, {}, path=tmp_cfg(OFF_LIST)) is False,
+   "a stored false closes it for a chat the list names")
+ok(flag.enabled_for(111, {}, path=tmp_cfg(ON_111)) is True, "a listed chat is answered by the engine")
+ok(flag.enabled_for(222, {}, path=tmp_cfg(ON_111)) is False, "and an unlisted chat stays on the old writer")
+ok(flag.enabled_for(111, {}, path=tmp_cfg(ON_NONE)) is True, "an empty list opens it to every chat")
+ok(flag.enabled_for(222, {}, path=tmp_cfg(ON_NONE)) is True, "the second chat as well")
+ok(flag.enabled_for(222, {}, path=tmp_cfg(ON_MISSING)) is True, "a list that is not in the file opens it to every chat")
+for bad in BAD_CHATS:
+    ok(flag.enabled_for(111, {}, path=tmp_cfg(bad)) is False,
+       "a chat list that is not a list of ids closes it: %s" % bad, flag.enabled_for(111, {}, path=tmp_cfg(bad)))
+
+P_OFF, P_ON = Build("old2"), Build("engine2")
+ok(flag.pick(P_OFF, P_ON, 111, {}, path=tmp_cfg(OFF_LIST)) is P_OFF,
+   "the picker honours a stored false even for a listed chat")
+ok(flag.pick(P_OFF, P_ON, 111, {}, path=tmp_cfg(ON_111)) is P_ON, "the picker sends a listed chat to the engine")
+ok(flag.pick(P_OFF, P_ON, 222, {}, path=tmp_cfg(ON_111)) is P_OFF, "and an unlisted chat to the old writer")
+ok(flag.pick(P_OFF, P_ON, 222, {}, path=tmp_cfg(ON_NONE)) is P_ON, "with an empty list every chat goes to the engine")
+
+scope2 = {}
+p_scope = tmp_cfg(ON_111)
+ok(flag.enabled_for(111, scope2, path=p_scope) is True, "the allowlist reads the store once per request")
+os.remove(p_scope)
+ok(flag.enabled_for(111, scope2, path=p_scope) is True, "and the same request keeps the answer it already read")
+ok(flag.enabled_for(111, {}, path=p_scope) is False, "while the next request reads the store and sees it gone")
 
 # ---------------------------------------------------------------- the config file in the store carries no secret
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -86,7 +121,9 @@ ok(os.path.isfile(CFG), "the switch has a file in the store")
 data = json.loads(io.open(CFG, encoding="utf-8").read())
 ok(set(data) == {"production_engine"}, "and it holds nothing but the engine's own block", list(data))
 node = data["production_engine"]
-ok(set(node) <= {"enabled", "version"}, "the block holds the switch and its version, nothing else", list(node))
+ok(set(node) <= {"enabled", "version", "chats"}, "the block holds the switch, its version and the chat list, nothing else",
+   list(node))
+ok(node.get("chats") == [], "and the shipped list is empty, so nothing is opened by name", node.get("chats"))
 ok(isinstance(node.get("enabled"), bool), "the switch is a real boolean in the file", node.get("enabled"))
 text = io.open(CFG, encoding="utf-8").read()
 ok(not re.search(r"(?i)(ghp_|github_pat_|sk-|api[_-]?key|token|secret|password|\b\d{8,}\b)", text),
@@ -112,8 +149,8 @@ ok(bool(KB) and KB == KE, "both writers return the same keys", (KB, KE))
 
 # ---------------------------------------------------------------- the same door in the bot
 BOT = io.open(os.path.join(ROOT, "bot.py"), encoding="utf-8").read()
-ok("engine_flag.pick(pipeline.build, pipeline.build_with_engine)" in BOT,
-   "the bot asks the store which writer to call")
+ok("engine_flag.pick(pipeline.build, pipeline.build_with_engine, cid)" in BOT,
+   "the bot asks the store which writer may answer this chat")
 ok('_build(job["topic"], job["field"], job["type"], int(job["pages"])' in BOT,
    "and passes the same arguments it always passed")
 ok("res = pipeline.build(" not in BOT, "with no direct call left beside it")

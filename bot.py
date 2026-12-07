@@ -1216,7 +1216,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
             try:
                 _avoid = {"title": str(job.get("_avoid_title") or ""), "heads": [str(h) for h in (job.get("_avoid_heads") or [])][:20]} if job.get("_variant") else None
                 # the store decides which writer answers this job, and both return the same shape
-                _build = engine_flag.pick(pipeline.build, pipeline.build_with_engine)
+                _build = engine_flag.pick(pipeline.build, pipeline.build_with_engine, cid)
                 res = _build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
                                      {"university": job.get("university") if job.get("university") != "-" else "", "faculty": job.get("faculty") if job.get("faculty") != "-" else "", "logo": logo_for(job.get("university")), **cover_meta(job)}, tempfile.mkdtemp(), prog, cache, avoid=_avoid, custom=job.get("custom")); break
             except llm.LLMError as ex:
