@@ -1810,6 +1810,13 @@ def _prep_translate(cid, spec):
     if not path: send(cid, "مقدرتش أنزّل الملف. ابعته تاني."); return False
     import filetr
     kind, n = filetr.count_units(path)
+    why = filetr.unreadable(path, kind)
+    if why:
+        # nothing to read in this file: say so before any price screen and before any hold, and charge nothing
+        send(cid, {"empty": "الملف فاضي ومفيش فيه أي محتوى أقراه، ومش هيتخصم منك حاجة. ابعت الملف الصح.",
+                   "locked": "الملف مقفول بكلمة سر ومقدرتش أفتحه، ومش هيتخصم منك حاجة. شيل كلمة السر وابعته تاني.",
+                   "broken": "الملف تالف أو مش سليم فمقدرتش أفتحه، ومش هيتخصم منك حاجة. ابعته تاني أو حوّله PDF الأول."}.get(why, "مقدرتش أفتح الملف ده، ومش هيتخصم منك حاجة."))
+        return False
     if kind == "pdf":
         import modB_convert
         if n > modB_convert.MAX_SCAN_PAGES and filetr.pdf_is_scan(path):

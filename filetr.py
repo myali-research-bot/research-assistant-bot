@@ -32,9 +32,43 @@ def count_units(path):
         if p.endswith((".jpg", ".jpeg", ".png", ".webp")): return "image", 1
     except Exception: pass
     return "other", 1
+def unreadable(path, kind):
+    """Why this file cannot be read at all (empty, broken, locked with a password), or "" when it can be read.
+    A scan or a picture is readable (it goes through OCR), so only the cases with nothing to read are named. Never raises."""
+    try:
+        if os.path.getsize(path) == 0: return "empty"
+    except Exception: return "empty"
+    if kind == "pdf":
+        try:
+            from pypdf import PdfReader
+        except Exception:
+            return ""          # no reader on this box: judge nothing rather than refuse a readable file
+        try:
+            r = PdfReader(path)
+            if getattr(r, "is_encrypted", False):
+                try:
+                    if not r.decrypt(""): return "locked"     # a password is needed: an owner-only password opens with ""
+                except Exception: return "locked"
+            if len(r.pages) < 1: return "empty"
+        except Exception: return "broken"
+        return ""
+    if kind == "txt":
+        try: return "" if open(path, encoding="utf-8", errors="ignore").read().strip() else "empty"
+        except Exception: return "broken"
+    return ""
 def _pdf_pages(path):
-    out = subprocess.run(["pdfinfo", path], capture_output=True, timeout=30).stdout.decode("utf-8", "ignore")
-    m = re.search(r"^Pages:\s+(\d+)", out, re.M); return int(m.group(1)) if m else 0
+    """Page count from pdfinfo, and from pypdf when pdfinfo is not on the box (it is an extra binary, not always there)."""
+    try:
+        out = subprocess.run(["pdfinfo", path], capture_output=True, timeout=30).stdout.decode("utf-8", "ignore")
+        m = re.search(r"^Pages:\s+(\d+)", out, re.M)
+        if m: return int(m.group(1))
+    except Exception:
+        pass
+    try:
+        from pypdf import PdfReader
+        return len(PdfReader(path).pages)
+    except Exception:
+        return 0
 def pdf_is_scan(path):
     """True when the PDF has no copyable text on its first and last page (a picture scan). Never raises."""
     try:

@@ -2,6 +2,7 @@ requests
 python-docx
 python-pptx
 pdfplumber
+pypdf
 Pillow
 lxml
 pymupdf
