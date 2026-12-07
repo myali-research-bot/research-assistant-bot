@@ -1,0 +1,19 @@
+# Cloudflare Workers, free plan: static screen + a small API, no domain needed (https://<name>.workers.dev/v1/).
+name = "rab-mini"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[assets]
+directory = "../web"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[vars]
+API_VERSION = "1"
+MAX_UPLOAD_MB = "20"
+
+# Secrets, set by the owner in the Cloudflare dashboard (never in this file, never in the screen):
+#   BOT_TOKEN     the bot token, used only to verify Telegram initData (HMAC), never sent to the client
+#   STORE_REPO    owner/repo of the store the bot writes (same repo, same branch)
+#   STORE_TOKEN   fine-grained GitHub token: Contents read+write on that one repo only
+#   STORE_BRANCH  branch the store lives on (default main)

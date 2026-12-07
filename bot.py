@@ -779,11 +779,42 @@ def _queue_save(cid):
         if items: store.put(f"queue/{cid}.json", {"cid": cid, "items": items})
         else: store.delete(f"queue/{cid}.json")
     except Exception: _elog()
+SNAP_MAX_BYTES = 4000          # one snapshot is a few hundred bytes; anything bigger is shortened, never written whole
+SNAP_KEEP = 10                 # the last ten orders only: the snapshot is a state board, not an archive
+
+def _orders_snapshot(cid, key, label, state, why=None):
+    """Write this customer's order states to the store so the Mini App reads the same truth the bot shows. One write
+    point, called only when a state really changes, and a failure here never touches the order: the work carries on."""
+    try:
+        path = "orders/%s.json" % cid
+        cur = store.get(path) or {}
+        rows = list(cur.get("orders") or [])
+        row = {"id": str(key), "service": str(label)[:80], "state": str(state),
+               "updated": _cairo(time.time()), "why": (str(why)[:160] if why else "")}
+        for i, r in enumerate(rows):
+            if str(r.get("id")) == str(key):
+                if (r.get("state") == row["state"] and r.get("why") == row["why"]
+                        and r.get("service") == row["service"]):
+                    return False                      # nothing changed: no write, no commit
+                rows[i] = row
+                break
+        else:
+            rows.append(row)
+        rows = rows[-SNAP_KEEP:]
+        while rows and len(json.dumps({"orders": rows}, ensure_ascii=False).encode()) > SNAP_MAX_BYTES:
+            rows = rows[1:]                           # shorten from the oldest, never truncate a live state
+        store.put(path, {"orders": rows})
+        return True
+    except Exception:
+        traceback.print_exc()                         # logged, never raised: a broken snapshot must not break an order
+        return False
+
 def _order_note(cid, key, label, state_key=None, reason=None, nxt=None, rows=None, text=None):
     """One card per order, edited in place as the order moves: received, then running, then done or failed. A new
     message per stage would be noise in the chat, and two cards for one order leave the customer guessing which one is
     true. An edit keeps the order's own card as the one place that says where it stands now."""
     body = text or UI.order_card(state_key, label, reason=reason, nxt=nxt)
+    if state_key: _orders_snapshot(cid, key, label, state_key, reason)
     mid = ORDER_MSG.get((cid, key))
     if mid:
         r = tg("editMessageText", chat_id=cid, message_id=mid, text=body[:4000], reply_markup=kb(rows or []))

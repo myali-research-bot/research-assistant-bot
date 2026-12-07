@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>طلباتي</title>
+<style>
+  :root { --bg:#0b1220; --card:#111c31; --line:#1e2c47; --txt:#eaf0fb; --dim:#93a3bd; --ok:#39d98a; --warn:#ffb020; --bad:#ff6b6b; --btn:#1f6feb; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:16px/1.6 "Segoe UI", Tahoma, sans-serif; padding:16px 14px 28px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:10px; }
+  .row { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
+  .label { font-weight:600; }
+  .state { font-size:13px; padding:2px 10px; border-radius:999px; border:1px solid var(--line); color:var(--dim); white-space:nowrap; }
+  .state.run { color:var(--ok); border-color:#1d4f3a; }
+  .state.wait { color:var(--warn); border-color:#4d3c14; }
+  .state.fail { color:var(--bad); border-color:#4d1f1f; }
+  .why { color:var(--dim); font-size:13px; margin-top:6px; }
+  .when { color:var(--dim); font-size:12px; margin-top:8px; }
+  .empty { color:var(--dim); text-align:center; padding:28px 8px; }
+  .btn { display:block; width:100%; text-align:center; background:var(--btn); color:#fff; border:0; border-radius:12px; padding:12px; font:inherit; font-weight:600; margin-top:10px; text-decoration:none; }
+  .btn.ghost { background:transparent; border:1px solid var(--line); color:var(--txt); font-weight:500; }
+  .note { font-size:13px; color:var(--dim); margin-top:8px; }
+  .err { background:#2a1414; border-color:#4d1f1f; }
+  .err .label { color:var(--bad); }
+  .hide { display:none; }
+</style>
+</head>
+<body>
+  <h1>طلباتي</h1>
+  <div class="sub">حالة كل طلب زي ما البوت عارفه بالظبط. الدفع والتأكيد في البوت.</div>
+
+  <div id="list"><div class="empty">بجيب طلباتك…</div></div>
+
+  <div id="offline" class="card err hide">
+    <div class="label">مش قادر أوصل دلوقتي</div>
+    <div class="why">الشاشة مش واصلة للخدمة. طلباتك في البوت زي ما هي، وشوف حالتها من هناك.</div>
+    <a class="btn" id="tobot" href="#">افتح البوت</a>
+    <button class="btn ghost" id="retry" type="button">حاول تاني</button>
+  </div>
+
+  <div id="stale" class="card hide">
+    <div class="label">فيه نسخة أحدث من الشاشة</div>
+    <div class="why">اقفل الشاشة وافتحها تاني من البوت.</div>
+  </div>
+
+<script>
+const API = "/v1";
+const MAX_MB = 20;
+const ALLOWED = [".pdf", ".docx", ".doc", ".pptx", ".txt", ".jpg", ".jpeg", ".png"];
+const $ = (id) => document.getElementById(id);
+const tg = window.Telegram && window.Telegram.WebApp;
+const initData = (tg && tg.initData) || "";
+
+const LABEL = { waiting: "في الانتظار", running: "جاري التنفيذ", review: "جاري المراجعة",
+                done: "مكتمل", failed: "متعذر", canceled: "ملغي" };
+const CLASS = { waiting: "wait", running: "run", review: "run", failed: "fail" };
+
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+function card(o) {
+  const st = String(o.state || "").toLowerCase();
+  const label = LABEL[st] || "—";
+  const why = o.why ? '<div class="why">' + esc(o.why) + "</div>" : "";
+  // Every card shows its time, so no card looks unfinished next to the others.
+  const when = '<div class="when">آخر تحديث: ' + esc(o.updated || "مش متسجل") + "</div>";
+  const canUpload = st !== "done" && st !== "canceled";
+  const up = canUpload
+    ? '<button class="btn ghost" type="button" data-order="' + esc(o.id) + '">ارفع ملف للطلب ده</button>'
+    : "";
+  return '<div class="card" data-card="' + esc(o.id) + '"><div class="row"><span class="label">' + esc(o.service || "طلب") +
+         '</span><span class="state ' + (CLASS[st] || "") + '">' + esc(label) + "</span></div>" + why + when + up +
+         '<div class="note" data-msg="' + esc(o.id) + '"></div></div>';
+}
+
+function render(orders) {
+  const list = $("list");
+  if (!orders || !orders.length) {
+    list.innerHTML = '<div class="card empty">لسه مفيش طلبات. أي حاجة تطلبها من البوت هتظهر هنا بحالتها.</div>';
+    return;
+  }
+  list.innerHTML = orders.map(card).join("");
+  list.querySelectorAll("button[data-order]").forEach((b) => { b.onclick = () => pick(b.getAttribute("data-order")); });
+}
+
+function offline() { $("list").innerHTML = ""; $("offline").classList.remove("hide"); }
+
+async function load() {
+  $("offline").classList.add("hide");
+  try {
+    const r = await fetch(API + "/orders", { headers: { "x-init-data": initData }, cache: "no-store" });
+    if (!r.ok) { offline(); return; }
+    const j = await r.json();
+    render(j.orders);
+    checkVersion();
+  } catch (e) { offline(); }
+}
+
+async function checkVersion() {
+  try {
+    const r = await fetch(API + "/health", { cache: "no-store" });
+    const j = await r.json();
+    if (String(j.v) !== "1") $("stale").classList.remove("hide");
+  } catch (e) { /* the offline card already covers this */ }
+}
+
+function msgFor(id) { const el = document.querySelector('[data-msg="' + id + '"]'); return el || null; }
+
+function pick(orderId) {
+  const inp = document.createElement("input");
+  inp.type = "file";
+  inp.accept = ALLOWED.join(",");
+  inp.onchange = () => send(inp.files && inp.files[0], orderId);
+  inp.click();
+}
+
+async function send(f, orderId) {
+  const box = msgFor(orderId);
+  if (!f || !box) return;
+  const ext = f.name.toLowerCase().slice(f.name.lastIndexOf("."));
+  if (!ALLOWED.includes(ext)) { box.textContent = "الصيغة دي مش مدعومة. PDF, Word, PowerPoint, صور, نص."; return; }
+  if (f.size > MAX_MB * 1024 * 1024) { box.textContent = "الملف أكبر من ٢٠ ميجا. قسّمه أو ابعته في البوت."; return; }
+  box.textContent = "برفع…";
+  const buf = new Uint8Array(await f.arrayBuffer());
+  let bin = ""; for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+  try {
+    const r = await fetch(API + "/upload", {
+      method: "POST",
+      headers: { "x-init-data": initData, "content-type": "application/json" },
+      body: JSON.stringify({ order_id: orderId, name: f.name, size: f.size, data_b64: btoa(bin) }),
+    });
+    const j = await r.json();
+    box.textContent = j.message || (r.ok ? "وصل." : "مش قادر أرفع دلوقتي. جرّب من البوت.");
+  } catch (e) { box.textContent = "مش قادر أوصل دلوقتي. جرّب من البوت."; }
+}
+
+$("retry").onclick = load;
+$("tobot").onclick = () => { if (tg) tg.close(); };
+if (tg) { tg.ready(); tg.expand(); }
+load();
+</script>
+</body>
+</html>
