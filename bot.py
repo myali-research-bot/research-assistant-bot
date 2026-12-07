@@ -765,6 +765,7 @@ def section_screen(cid, n):
 active = {}
 QUEUE = {}
 ORDER_MSG = {}   # (cid, qid) -> the one card message that walks with the order: received, running, done or failed
+ORDER_OF = {}    # cid -> (qid, label) of the order running right now, so a delay can be said on its own card
 QLOCK = threading.Lock()
 QMAX = 10
 def _queue_save(cid):
@@ -788,6 +789,34 @@ def _order_note(cid, key, label, state_key=None, reason=None, nxt=None, rows=Non
     mid = (r.get("result") or {}).get("message_id")
     if mid: ORDER_MSG[(cid, key)] = mid
     return mid
+
+def _delay_why(cid, why):
+    """Say on the order's own card why it is taking longer. Only ever called from a place that saw the condition itself:
+    a provider that did not answer, a retry after one, a step that reported waiting. Nothing here invents a reason, and
+    an order that never reported one says nothing at all."""
+    a = active.get(cid)
+    if not isinstance(a, dict) or not why: return False
+    if a.get("why") == why: return False
+    a["why"] = why
+    qid, label = ORDER_OF.get(cid) or (None, None)
+    if qid: _order_note(cid, qid, label or "", "running", nxt=why)
+    return True
+
+def _review_note(cid, m):
+    """The check that runs on the finished file before delivery. «أضبط عدد الصفحات» is a real stage of the build, and
+    when it has to try again the order's card says so instead of leaving the customer with a bar that stopped moving."""
+    _pm = re.search(r"محاولة (\d+): الحالي (\d+) والمطلوب (\d+)", m)
+    if _pm and int(_pm.group(1)) > 1:
+        return _order_stage(cid, "review", "براجع الملف قبل التسليم، والفحص أعاد المحاولة (%s): الصفحات %s والمطلوب %s"
+                            % (_ar(_pm.group(1)), _ar(_pm.group(2)), _ar(_pm.group(3))))
+    return _order_stage(cid, "review", "براجع الملف قبل التسليم (عدد الصفحات).")
+
+def _order_stage(cid, state_key, nxt=None):
+    """Move the running order's own card to another of the six states, for a stage the run really entered."""
+    qid, label = ORDER_OF.get(cid) or (None, None)
+    if not qid: return False
+    _order_note(cid, qid, label or "", state_key, nxt=nxt)
+    return True
 
 HEAVY_FNS = {"job"}          # research/master/phd builds: the expensive jobs
 HEAVY_MAX = 1                # one heavy build at a time, first come first served across users (others queue)
@@ -1212,7 +1241,13 @@ def _exec_item(cid, item):
         if paid and not CU.before(cid, paid):
             active.pop(cid, None); _pump_queue(cid); return
         CU.OUTCOME.pop(cid, None)
-        BUILDERS[item["fn"]](cid, item.get("spec") or {})
+        _prev_wait = llm.on_wait[0]
+        def _exec_wait(m):   # a provider that keeps the request waiting is a real delay, and it is said as one
+            _delay_why(cid, "المزوّد بطيء في الرد، ومستني منه")
+            if _prev_wait: _prev_wait(m)
+        llm.on_wait[0] = _exec_wait
+        try: BUILDERS[item["fn"]](cid, item.get("spec") or {})
+        finally: llm.on_wait[0] = _prev_wait
         if W["dead"]: CU.OUTCOME.pop(cid, None)   # the watchdog already failed and released this request: never charge it
         elif paid and item["fn"] != "job": CU.finish(cid, paid, CU.OUTCOME.pop(cid, False))
         if not W["dead"] and item.get("qid"):
@@ -1230,6 +1265,7 @@ def _exec_item(cid, item):
         send(cid, (_e + "\n" if _e else "") + "لو كان فيه ملف مرفوع، ابعته تاني من فضلك.")
         _pump_queue(cid)
     finally:
+        ORDER_OF.pop(cid, None)
         watchdog.end(cid, W)
         if item["fn"] in HEAVY_FNS:
             with QLOCK: HEAVY_ACT[0] = max(0, HEAVY_ACT[0] - 1)
@@ -1256,6 +1292,7 @@ def _pump_queue(cid):
         else: QUEUE.pop(cid, None)
         _queue_save(cid)
         active[cid] = {}   # reserve before the thread starts
+        if item.get("qid"): ORDER_OF[cid] = (item["qid"], item.get("label") or "")
     if item.get("qid"):
         _order_note(cid, item["qid"], item.get("label") or "", "running", nxt="هبعتلك الملفات في رسالة لوحدها أول ما تخلص.")
     else:
@@ -1351,17 +1388,17 @@ def status_text(a, t0, est):
     parts = a.get("parts") or ()
     d, t = (parts[0], parts[1]) if len(parts) == 2 else (0, 0)
     lines = [f"⏳ {last}"]
+    if a.get("why"): lines.append("السبب: " + str(a["why"]))   # only a reason the execution itself reported
     if t and d > 0:
         p = 100 if d >= t else max(1, int(100 * d / t))
-        lines.append("▓" * (p // 10) + "░" * (10 - p // 10) + f" {p}%  ({d} من {t})")
+        lines.append("▓" * (p // 10) + "░" * (10 - p // 10) + " " + _ar("%d%%  (%d من %d)" % (p, d, t)))
         if d >= t:
             lines.append("المتبقي: لحظات")
         elif a.get("tw0"):
-            left = int((time.time() - a["tw0"]) / d * (t - d))
-            lines.append(f"المتبقي تقريباً {left // 60} د {left % 60:02d} ث (محسوب من سرعة التنفيذ الفعلية)" if left >= 60 else "المتبقي: لحظات")
+            lines.append(_left_text(int((time.time() - a["tw0"]) / d * (t - d))))
     else:
         lines.append("من غير نسبة مئوية: الخدمة دي مش بتبلّغني بأجزاء قابلة للقياس، فمش هخترعلك رقم.")
-    lines.append(f"مضى {el // 60}:{el % 60:02d}")
+    lines.append("مضى " + _ar("%d:%02d" % (el // 60, el % 60)))
     return "\n".join(lines)
 def run_job(cid, job, jid=None, cache0=None, resumed=0):
     hist_begin(cid)
@@ -1380,11 +1417,12 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         threading.Thread(target=beat, daemon=True).start()
         def prog(m):
             a["last"] = m; a["waiting"] = False
+            if "أضبط عدد الصفحات" in m: _review_note(cid, m)   # the real check before delivery, not a made-up stage
             if "أضبط" in m and not a.get("t88"): a["t88"] = time.time()
             if "أكتب المقدمة" in m and not a.get("tw0"): a["tw0"] = time.time()
             mm = re.match(r"@w (\d+)/(\d+)", m)
             if mm:
-                d, t = int(mm.group(1)), int(mm.group(2)); a["parts"] = (d, t); a["last"] = f"أكتب الأجزاء: خلّصت {d} من {t}"; a["pct"] = max(a["pct"], 40 + int(45 * d / t)); m = a["last"]
+                d, t = int(mm.group(1)), int(mm.group(2)); a["parts"] = (d, t); a["last"] = "أكتب الأجزاء: خلّصت %s من %s" % (_ar(d), _ar(t)); a["pct"] = max(a["pct"], 40 + int(45 * d / t)); m = a["last"]
             for key, p in (("الخطة", 10), ("المراجع", 25), ("أكتب المقدمة", 40), ("أضبط", 88)):
                 if key in m: a["pct"] = max(a["pct"], p)
             if mid: tg("editMessageText", chat_id=cid, message_id=mid, text=status_text(a, t0, est))
@@ -1397,6 +1435,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         _wflag = [False]; _wsum = [0.0]
         def _note_wait(m):
             _wflag[0] = True; a["last"] = m; a["waiting"] = True
+            _delay_why(cid, "المزوّد بطيء في الرد، ومستني منه")
         llm.on_wait[0] = _note_wait
         waits = [30, 60, 120, 300, 300, 300, 300, 300]; nw = 0; other = 0; deadline = time.time() + 75 * 60
         while True:
@@ -1411,6 +1450,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
                 if nw >= len(waits) or time.time() > deadline: raise
                 w = waits[nw]; nw += 1; d, t = a.get("parts", (0, 0))
                 a["waiting"] = True; _wflag[0] = True; _wsum[0] += w
+                _delay_why(cid, "مفيش رد من المزوّد، بحاول تاني")
                 for k in range(w, 0, -5):
                     a["last"] = f"⏳ جاري التجهيز، لسه شوية بسيطة" + (f" (محفوظ لحد دلوقتي: {d} من {t} جزء)" if t else "")
                     time.sleep(5)
@@ -2160,6 +2200,14 @@ def _order_fail(cid, label, why=""):
     except Exception:
         _elog(); return False
 
+def _left_text(left):
+    """How much time is left, in the one wording the bot uses everywhere. «٠٠ ث» reads as two dots in Arabic, so
+    seconds only appear when they carry meaning, and every digit goes through _ar like the rest of the bot."""
+    if left < 60: return "المتبقي: لحظات"
+    mins, secs = left // 60, left % 60
+    span = (_ar(mins) + " د " + _ar(secs) + " ث") if secs else (_ar(mins) + " دقايق")
+    return "المتبقي تقريباً %s (محسوب من سرعة التنفيذ الفعلية)" % span
+
 def _eta_measured(a):
     """The remaining time, only from parts the job itself reported (d of t) and the speed those parts measured. No
     parts, no number: a clock that fills a bar by itself is a promise the bot cannot keep."""
@@ -2167,12 +2215,7 @@ def _eta_measured(a):
     if len(parts) != 2: return None
     d, t = parts
     if not t or not d or d >= t or not a.get("tw0"): return None
-    left = int((time.time() - a["tw0"]) / d * (t - d))
-    if left < 60: return "المتبقي: لحظات"
-    mins, secs = left // 60, left % 60
-    # «٠٠» بيقرأ في العربي كنقطتين، فالثانية بتتكتب بس لما يكون ليها معنى
-    span = (_ar(mins) + " د " + _ar(secs) + " ث") if secs else (_ar(mins) + " دقايق")
-    return "المتبقي تقريباً %s (محسوب من سرعة التنفيذ الفعلية)" % span
+    return _left_text(int((time.time() - a["tw0"]) / d * (t - d)))
 
 def orders_screen(cid):
     """«📦 طلباتي»: one place where the customer sees every order and where it stands. Running and waiting first, then
