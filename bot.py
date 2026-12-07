@@ -1,6 +1,6 @@
 import hmac, sys, re, os, time, json, random, threading, traceback, requests, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import llm, router, pipeline, store, tq, backup, watchdog, unitpl
+import llm, router, pipeline, store, tq, backup, watchdog, unitpl, usage
 from academic import flag as engine_flag
 import commerce_ui as CU
 import crm as CRM
@@ -3439,6 +3439,25 @@ def limits_cmd(cid, text):
                 + " · " + (_ar(c["per_day"]) + " في اليوم" if c["per_day"] else "مفيش حد في اليوم")
                 + "\nغيّره بـ: /limits 5 20")
 
+
+def _usage_name(cid):
+    """The customer's name for the counter screen; empty when there is no record (the screen then shows the id tail)."""
+    try:
+        r = CRM.get_cid(cid) or {}
+        return str(r.get("name") or "")
+    except Exception:
+        return ""
+
+
+def usage_cmd(cid, text):
+    """Owner: /usage (or /عداد) - what the bot actually spent today: per provider, per service and per client."""
+    if cid != OWNER: return menu(cid)          # owner-only: it names clients
+    try: usage.flush()                          # show what is counted now, not what was written last time
+    except Exception: _elog()
+    try: active = llm.active_providers()
+    except Exception: active = []
+    return send(cid, usage.report_ar(active=active, name_of=_usage_name))
+
 # ------------------------------------------------------------------ owner ban/unban + per-user rate limit
 RL_MAX = 20; RL_WINDOW = 60.0; RL_NOTICE_GAP = 30.0
 _RL = {}; _RL_NOTE = {}; _BAN = [None]; _BLOCK = threading.Lock()
@@ -4182,6 +4201,9 @@ def handle(msg):
     if text.startswith("/limits"):
         if uid != OWNER: return menu(cid)   # owner-only
         return limits_cmd(cid, text)
+    if text.split(" ")[0].split("@")[0].lower() in ("/usage", "/عداد", "/الاستهلاك"):
+        if uid != OWNER: return menu(cid)   # owner-only: it names clients
+        return usage_cmd(cid, text)
     if text.split(" ")[0].split("@")[0].lower() == "/msgall":
         if uid != OWNER: return menu(cid)   # owner-only
         return owner_msg_all(cid)
@@ -4853,6 +4875,8 @@ def main():
     try: ob_recover(True)   # a broadcast cut off by a restart: nothing is sent, the owner is asked
     except Exception: _elog()
     _menu_load(); threading.Thread(target=_menu_flusher, daemon=True).start()
+    try: usage.start()   # the consumption counter writes itself to the private store every 45 s
+    except Exception: _elog()
     threading.Thread(target=resume_jobs, daemon=True).start()
     threading.Thread(target=watchdog.loop, args=(send, CU.C, _wd_release_chat), daemon=True).start()
     while True:

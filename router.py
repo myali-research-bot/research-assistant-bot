@@ -136,10 +136,13 @@ def _uhash(user):
 
 
 def set_job(job=None, user=None):
-    """Tag every row written from this thread with a job id and a hashed user id. Never raises, never stores the raw id."""
+    """Tag every row written from this thread with a job id and a hashed user id. Never raises, never stores the raw id.
+    The raw chat id is kept in memory only, for the consumption counter (usage.py) which is written to the private
+    store: it never reaches the log line, the ring buffer or summary()."""
     try:
         _CTX.job = (str(job)[:40] if job else None)
         _CTX.user = (_uhash(user) if user else None)
+        _CTX.cid = (str(user)[:32] if user else None)
     except Exception: pass
 
 
@@ -175,6 +178,10 @@ def rec(provider, model, tag, latency, ok, tin=None, tout=None, err=None,
         p = os.environ.get("ROUTER_LOG", "").strip()
         if p:
             with _lock, open(p, "a", encoding="utf-8") as f: f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    except Exception: pass
+    try:      # the consumption counter (per client, per service, per provider). Imported late: this module stays store-free
+        import usage
+        usage.bump(provider, model, tag, getattr(_CTX, "cid", None), tin, tout, ok, kind=kind, extra=extra, usd=e.get("est_usd"))
     except Exception: pass
 
 
