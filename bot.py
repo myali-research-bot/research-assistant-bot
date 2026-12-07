@@ -1304,7 +1304,7 @@ def _pump_queue(cid):
     _start_item(cid, item)
 def start_or_queue(cid, fn_name, spec, label):
     """Run the request now if the chat is idle; otherwise enqueue it (persisted) with a position notice and a cancel button."""
-    if fn_name == "translate" and _is_file_translate(spec.get("msg")) and "_units" not in spec and not (spec.get("text") or "").strip():
+    if fn_name in FILE_UNIT_FNS and _is_file_translate(spec.get("msg")) and "_units" not in spec and not (spec.get("text") or "").strip():
         if not _prep_translate(cid, spec): return True
     if CU.gate(cid, fn_name, spec, label): return True   # owner-test mode: price screen / payment first
     if usage_check(cid, _req_sig(fn_name, spec, label)): return True   # the cap is reached and the user has been told
@@ -1610,6 +1610,7 @@ def _transcript_of(msg, text):
         except Exception: return ""
     return (text or "").strip()
 FT_MAX_BYTES = 15 * 1048576
+FILE_UNIT_FNS = ("translate", "summarize", "rewrite")   # every service that reads the whole file and is priced by its size
 def _is_file_translate(msg):
     d = (msg or {}).get("document")
     return bool(d) and not str(d.get("mime_type", "")).startswith("audio/") and not (d.get("file_name") or "").lower().endswith(AUDIO_EXT)
@@ -1630,7 +1631,7 @@ def _prep_translate(cid, spec):
                       "قسّمه لجزئين وابعتهم واحد ورا التاني، ومش هيتخصم منك حاجة على الطلب ده.")
             return False
     if kind == "corrupt": send(cid, "الملف ده تالف أو مش ملف Word سليم، فمقدرتش أفتحه. ابعته تاني أو حوّله PDF الأول، ومش هيتخصم منك حاجة."); return False
-    if kind == "other": send(cid, "نوع الملف ده مش مدعوم للترجمة. المدعوم: Word, PowerPoint, Excel, PDF, نصوص، وصور."); return False
+    if kind == "other": send(cid, "نوع الملف ده مش مدعوم. المدعوم: Word, PowerPoint, Excel, PDF, نصوص، وصور."); return False
     spec["_units"] = n; spec["_kind"] = kind; spec["_unit"] = {"pptx": "شرائح", "xlsx": "شيتات"}.get(kind, "صفحات")
     return True
 def _ft_convert(direction, path, wd, prog=lambda m: None):
