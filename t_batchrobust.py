@@ -6,7 +6,7 @@ the parts a batch feature would lean on.
 import os, sys, json, time
 os.environ["TELEGRAM_TOKEN"] = "123:abc"; os.environ["OWNER_ID"] = "1"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import bot, commerce as C, commerce_ui as CU
+import bot, crm, commerce as C, commerce_ui as CU
 
 FAIL = []
 GAPS = []
@@ -30,7 +30,7 @@ class Fake:
     def listdir(s, prefix): return [json.loads(v) for k, v in sorted(s.f.items()) if k.startswith(prefix + "/")]
 
 
-F = Fake(); C.S = F; CU.store = F; C._cfg["v"] = None
+F = Fake(); C.S = F; CU.store = F; crm.store = F; C._cfg["v"] = None
 bot.store = F
 F.put("config/limits.json", {"per_hour": 0, "per_day": 0})   # this suite presses dozens of requests as one customer; the usage cap has its own suite
 bot.RL_MAX = 10 ** 9
@@ -54,9 +54,24 @@ def say(cid, t, direct=False):
     return [k.get("text", "") for mth, k in OUT if mth in ("sendMessage", "editMessageText") and str(k.get("chat_id")) == str(cid) and k.get("text")]
 def fresh(cid):
     bot.state.pop(cid, None); bot._HAS_STATE.pop(cid, None); F.delete("state/%s.json" % cid); bot.CURRENT.pop(cid, None)
+    crm.PEND.pop(cid, None)      # a signup question left over from an earlier section would eat the next message
+def tap(cid, data):
+    bot.on_callback({"id": "x", "message": {"chat": {"id": cid}, "message_id": 1}, "from": {"id": cid}, "data": data})
+def onboard(cid):
+    """A customer signs up first, through the real flow, before any of this: name, the phone button skipped, then the
+    marketing choice. A suite that presses requests as an unregistered chat measures the signup, not the queue."""
+    fresh(cid)
+    say(cid, "السلام عليكم")          # first contact: the signup asks for the name
+    say(cid, "محمد علي")              # the name
+    say(cid, "تخطي دلوقتي")           # the phone step, skipped
+    tap(cid, "crm:mk:n")             # the marketing choice
+    return bool((crm.get(cid) or {}).get("onboarded"))
 def asks_pages(msgs): return any(("صفحات" in t or "كام صفحة" in t) for t in msgs)
 def batch_n(cid): return len(((bot.state.get(cid) or {}).get("batch") or {}).get("jobs") or [])
 OWN, CUS = bot.OWNER, 7777
+
+ok(onboard(CUS), "the customer finishes the signup before any request: name, phone skipped, marketing choice")
+ok(bool((crm.get(CUS) or {}).get("onboarded")) and not crm.PEND.get(CUS), "and no signup question is left waiting")
 
 for who, cid in (("owner", OWN), ("customer", CUS)):
     # 1. saved durably the moment it is parsed, before anything is sent back (handle() directly: no after-handler save)
