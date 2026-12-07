@@ -12,6 +12,12 @@ except Exception:                     # the engine must import on a machine with
 MAX_TRIES = 3
 BREAK_AFTER = 5
 BREAK_SECONDS = 600
+TTL_SECONDS = 3600        # a cached answer is good for an hour: verification results must not go stale silently
+CACHE_MAX = 2000          # the bot runs for days; the cache may not grow without limit
+
+
+def _now():
+    return time.time()
 
 
 class _Bucket:
@@ -89,10 +95,13 @@ class Net:
         if params:
             url = url + ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
         key = (url, want)
+        now = _now()
         with self._lock:
             hit = self._cache.get(key)
-        if hit is not None:
-            return hit[1]
+            if hit is not None and (now - hit[0]) < TTL_SECONDS:
+                return hit[1]
+            if hit is not None:
+                self._cache.pop(key, None)
         host = self._host(url)
         if self._breaker_open(host):
             self._note_fail(host, "circuit open, skipped")
@@ -116,8 +125,7 @@ class Net:
             if r.status_code == 404 or r.status_code == 410:
                 self._note_ok(host)
                 out = {"__status__": r.status_code}
-                with self._lock:
-                    self._cache[key] = (time.time(), out)
+                self._store(key, out)
                 return out
             if r.status_code in (429, 500, 502, 503, 504):
                 wait = r.headers.get("Retry-After") or ""
@@ -138,13 +146,37 @@ class Net:
             except Exception as ex:
                 self._note_fail(host, "unreadable body: " + type(ex).__name__)
                 return None
-            with self._lock:
-                self._cache[key] = (time.time(), out)
+            self._store(key, out)
             return out
         return None
+
+    def _store(self, key, value):
+        with self._lock:
+            if len(self._cache) >= CACHE_MAX:
+                # drop the oldest quarter rather than the whole cache: keeps the hot entries, bounds the memory
+                old = sorted(self._cache.items(), key=lambda kv: kv[1][0])[:max(1, CACHE_MAX // 4)]
+                for k, _v in old:
+                    self._cache.pop(k, None)
+            self._cache[key] = (_now(), value)
 
     def get_json(self, url, params=None, timeout=None):
         return self.get(url, params=params, want="json", timeout=timeout)
 
     def summary(self):
         return {"hosts": list(self.checked), "errors": list(self.errors)}
+
+
+_SHARED = None
+_SHARED_LOCK = threading.Lock()
+
+
+def shared():
+    """One client for the whole process, so the per-host limits actually apply across references and jobs.
+
+    Each reference used to build its own client, which meant a burst of requests with no shared pacing.
+    """
+    global _SHARED
+    with _SHARED_LOCK:
+        if _SHARED is None:
+            _SHARED = Net()
+        return _SHARED

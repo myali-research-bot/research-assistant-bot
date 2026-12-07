@@ -49,6 +49,8 @@ def check(items, net=None, progress=None, limit=DEFAULT_LIMIT, deadline=DEFAULT_
     are checked in one call so the user is never left waiting on a long list; the
     rest are reported as not checked, not as verified.
     """
+    from . import http
+    net = net or http.shared()          # one client for the whole list, so the rate limits apply across references
     parsed, unparsed = refparse.normalise(items)
     todo = parsed[:max(0, int(limit))]
     skipped = parsed[len(todo):]

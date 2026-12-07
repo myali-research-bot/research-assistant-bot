@@ -19,7 +19,7 @@ def retraction(doi, net=None):
     doi = str(doi or "").strip().lower()
     if not doi:
         return UNKNOWN, "no DOI to ask about"
-    net = net or http.Net()
+    net = net or http.shared()
     states = []
     for src in (crossref, openalex):
         try:
@@ -52,7 +52,7 @@ def crossref_notice(msg):
 def openalex_retracted(doi, net=None):
     """One request, one answer: is OpenAlex's flag set? Anything else (no answer, no record) is False."""
     try:
-        rec = openalex.lookup(str(doi or "").strip().lower(), net or http.Net())
+        rec = openalex.lookup(str(doi or "").strip().lower(), net or http.shared())
     except Exception:
         return False
     return getattr(rec, "retraction", "") == RETRACTED
