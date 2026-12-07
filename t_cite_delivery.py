@@ -163,6 +163,46 @@ try:
 except Exception as ex:
     ok(False, "an unchecked reference is named", "%s: %s" % (type(ex).__name__, ex))
 
+# ---- the line the student's file prints carries the whole title, second sentence included
+import academic.refs as arefs
+LONG_LINE = ("Hassan, M. (2021). Reading gains in primary schools. A study of two governorates. "
+             "Journal of Education, 12(3), 45-67. https://doi.org/10.1/longtitle")
+AR_LINE = ("\u062d\u0633\u0646\u060c \u0645\u0646\u0649. (2021). \u0623\u062b\u0631 \u0627\u0644\u062a\u063a\u0630\u064a\u0629 "
+           "\u0627\u0644\u0631\u0627\u062c\u0639\u0629 \u0639\u0644\u0649 \u0627\u0644\u062a\u062d\u0635\u064a\u0644. "
+           "\u062f\u0631\u0627\u0633\u0629 \u0645\u064a\u062f\u0627\u0646\u064a\u0629 \u0641\u064a \u0627\u0644\u0645\u062f\u0627\u0631\u0633 "
+           "\u0627\u0644\u0627\u0628\u062a\u062f\u0627\u0626\u064a\u0629. \u0645\u062c\u0644\u0629 \u0627\u0644\u062a\u0631\u0628\u064a\u0629, "
+           "12(3), 45-67. https://doi.org/10.1/artitle")
+US_LINE = ("Smith, J. (2020). Reading gains in U.S. primary schools. "
+           "Journal of Education, 12(3), 45-67. https://doi.org/10.1/ustitle")
+SECOND = "A study of two governorates"
+SECOND_AR = "\u062f\u0631\u0627\u0633\u0629 \u0645\u064a\u062f\u0627\u0646\u064a\u0629 \u0641\u064a \u0627\u0644\u0645\u062f\u0627\u0631\u0633 \u0627\u0644\u0627\u0628\u062a\u062f\u0627\u0626\u064a\u0629"
+
+
+def check_long(items, net=None, progress=None, **kw):
+    parsed, unparsed = arefs.normalise(items)
+    recs = [QualityRecord(reference=r, status="verified", doi=r.get("doi") or "10.1/x") for r in parsed]
+    return {"records": recs, "unparsed": unparsed, "skipped": [], "errors": [], "checked": len(recs),
+            "counts": {"verified": len(recs), "single_source": 0, "unverified": 0, "rejected": 0,
+                       "retracted": 0, "flagged": 0, "not_checked": 0, "unparsed": 0}}
+
+
+acad.check = check_long
+try:
+    import docx
+    work = tempfile.mkdtemp()
+    out = modD.run_cite([LONG_LINE, AR_LINE, US_LINE], style="apa", workdir=work)
+    d = docx.Document(body(out))
+    printed = "\n".join(p.text for p in d.paragraphs)
+    ok(SECOND in printed, "the printed reference carries the second sentence of the title", printed[:400])
+    ok(SECOND_AR in printed, "the printed Arabic reference carries its second sentence", printed[:400])
+    ok("U.S. primary schools" in printed, "the printed title keeps U.S. inside it", printed[:400])
+    italic = " ".join(r.text for p in d.paragraphs for r in p.runs if r.italic)
+    ok(SECOND not in italic, "the second sentence is not printed as if it were the journal name", italic[:300])
+    ok(SECOND_AR not in italic, "the Arabic second sentence is not printed as the journal name", italic[:300])
+    ok("Journal of Education" in italic, "the journal name is the part printed as the journal", italic[:300])
+except Exception as ex:
+    ok(False, "the printed line carries the whole title", "%s: %s" % (type(ex).__name__, ex))
+
 acad.check = _real
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))

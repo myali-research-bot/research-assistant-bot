@@ -29,6 +29,7 @@ FLAG_AR = {
     "redirect_mismatch": "الـDOI بيودّي على بحث تاني",
     "script_differs": "العنوان مطابق للسجل بعد المقارنة بالعنوان الإنجليزي",
     "title_prefix": "العنوان في المرجع مختصر، والسجل فيه العنوان كامل",
+    "title_extra": "المرجع فيه كلام بعد العنوان مش موجود في السجل",
     "correction_or_concern": "فيه تصحيح أو بيان قلق مسجل على البحث",
 }
 SOFT = ("single_source",)
@@ -76,7 +77,7 @@ def _label(ref):
     a = (ref.get("authors") or [""])[0]
     fam = str(a).split(",")[0].strip()
     y = ref.get("year") or ""
-    t = (ref.get("title") or "")[:40]
+    t = (ref.get("title_full") or ref.get("title") or "")[:40]
     return ("%s %s" % (fam, y)).strip() or t or "(بدون عنوان)"
 
 

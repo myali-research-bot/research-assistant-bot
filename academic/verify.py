@@ -68,6 +68,50 @@ def _prefix_match(ref_title, rec_title):
     return b.startswith(a) and len(a) >= 0.4 * len(b)
 
 
+def _title_candidates(ref):
+    """Every title the reference itself carries: the parsed title, the full printed title, the English title."""
+    out = []
+    for key in ("title_full", "title", "title_en"):
+        v = str(ref.get(key) or "").strip()
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def _best_title(variants, rec_title):
+    """-> (best similarity, the variant that scored it). Nothing is invented: only titles the line already holds."""
+    best, best_v = 0.0, (variants[0] if variants else "")
+    for v in variants:
+        s = title_sim(v, rec_title)
+        if s > best:
+            best, best_v = s, v
+    return best, best_v
+
+
+def _pick(cands, query):
+    """-> (best candidate, its similarity to the query title). Used for a registry search result."""
+    best, best_sim = None, 0.0
+    for c in cands or []:
+        s = title_sim(query, c.title)
+        if s > best_sim:
+            best, best_sim = c, s
+    return best, best_sim
+
+
+def _extra_match(rec_title, printed):
+    """True when the registry title is the whole first part of the printed title and the line prints more.
+
+    The shape is "Title. Subtitle." where the registry record carries only the title. The work is the record, and the
+    extra printed text is reported as a difference, never swallowed. The floor keeps a short record title from
+    standing in for a long printed one.
+    """
+    a = _norm(norm_arabic(rec_title))
+    b = _norm(norm_arabic(printed))
+    if len(a) < 25 or len(a.split()) < 4:
+        return False
+    return b.startswith(a) and len(a) >= 0.25 * len(b)
+
+
 def _cmp(field, ref_v, rec_v, sim=None):
     if not str(ref_v or "").strip():
         return FieldCheck(field, "unknown", "", str(rec_v or ""))
@@ -100,6 +144,7 @@ def verify_reference(ref, net=None, now=None):
     q = QualityRecord(reference=ref, verified_at=now or time.time())
     doi = str(ref.get("doi") or "").strip().lower()
     title = str(ref.get("title") or "").strip()
+    full_title = str(ref.get("title_full") or "").strip()
     authors = list(ref.get("authors") or [])
     year = 0
     try:
@@ -145,14 +190,21 @@ def verify_reference(ref, net=None, now=None):
                 q.why("the registering agency returned no record")
             return q
     else:
-        # ---- R2: no DOI, so the registry has to find the work from its title
-        cands = crossref.search(title, net) if title else []
+        # ---- R2: no DOI, so the registry has to find the work from its title.
+        # The whole printed title decides. A record that only the shortened title finds is never accepted in its
+        # place: the reference comes back unverified with the reason, so the two records are never mixed up.
+        query = full_title if (full_title and full_title != title) else title
+        cands = crossref.search(query, net) if query else []
         q.sources_checked.append("crossref:search")
-        best, best_sim = None, 0.0
-        for c in cands:
-            s = title_sim(title, c.title)
-            if s > best_sim:
-                best, best_sim = c, s
+        best, best_sim = _pick(cands, query)
+        if (best is None or best_sim < TITLE_MIN) and query != title:
+            # one fallback search, only for a reference with no DOI whose printed title is longer than the cut
+            short_best, short_sim = _pick(crossref.search(title, net) if title else [], title)
+            if short_best is not None and short_sim >= TITLE_MIN:
+                q.status = "unverified"
+                q.why("R2: the printed title matches no record, the shortened title alone matches %s"
+                      % (short_best.doi or "a record"))
+                return q
         if best is None or best_sim < TITLE_MIN:
             if not cands and not _responded(net, "api.crossref.org"):
                 q.status = "unverified"
@@ -166,22 +218,41 @@ def verify_reference(ref, net=None, now=None):
         q.flag("doi_from_registry")
         q.why("no DOI was given; the registry record supplies %s" % doi)
 
-    # ---- R3: the record has to be this work, not a neighbour
+    # ---- R3: the record has to be this work, not a neighbour.
+    # The whole printed title rules. When it does not match this record but the shortened cut does, the reference is
+    # not accepted on the shortened form: it comes back unverified, unless the record's own title is a prefix of the
+    # printed title (the line simply carries more text than the registry record does).
     q.doi = doi
-    sim = title_sim(title, rec.title)
+    variants = _title_candidates(ref)
     title_en = str(ref.get("title_en") or "").strip()
+    variants = [v for v in variants if v != title_en]     # the English title is compared on its own, below
+    sim_cut = title_sim(title, rec.title)
+    sim_full = title_sim(full_title, rec.title) if (full_title and full_title != title) else 0.0
+    sim, sim_title = sim_cut, title
+    if sim_full >= TITLE_MIN:
+        sim, sim_title = sim_full, full_title
+    elif full_title and full_title != title:
+        cut_ok = sim_cut >= TITLE_MIN or _prefix_match(title, rec.title)
+        if cut_ok and _extra_match(rec.title, full_title):
+            q.flag("title_extra")             # same work, but the line prints more than the record's title
+        elif cut_ok:
+            q.status = "unverified"
+            q.why("R3: the full printed title does not match this record, only the shortened form does")
+            return q
     if title_en:                      # an Arabic thesis usually carries its English title: compare that too (R14)
         sim_en = title_sim(title_en, rec.title)
         if sim_en > sim:
-            sim = sim_en
-            if title and title_sim(title, rec.title) < TITLE_MIN:
+            sim, sim_title = sim_en, title_en
+            if title and sim_cut < TITLE_MIN:
                 q.flag("script_differs")
-    q.fields.append(_cmp("title", title, rec.title, sim=sim))
+    q.fields.append(_cmp("title", sim_title, rec.title, sim=sim))
     if title and sim < TITLE_MIN:
-        if _prefix_match(title, rec.title):
+        prefix_hit = next((v for v in [title] + variants if _prefix_match(v, rec.title)), "")
+        if prefix_hit:
             # the reference carries a shortened title (a subtitle or an abbreviation cut the line): same work,
             # but recorded as a flag, so the record never claims a full title match
             q.flag("title_prefix")
+            q.fields[-1] = _cmp("title", prefix_hit, rec.title, sim=title_sim(prefix_hit, rec.title))
         else:
             return _reject(q, "R3: title similarity %.2f is below %.2f" % (sim, TITLE_MIN))
     if authors and rec.authors:

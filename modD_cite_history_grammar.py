@@ -70,7 +70,7 @@ class _Ref:
 def _prep(ref):
     r = _Ref()
     r.authors = _norm_authors(ref.get("authors"))
-    r.title = _clean(ref.get("title")).rstrip(".")
+    r.title = _clean(ref.get("title_full") or ref.get("title")).rstrip(".")   # the whole printed title, not the cut
     r.venue = _clean(ref.get("venue"))
     y = str(ref.get("year") or "").strip()
     m = re.search(r"\d{4}", y)
