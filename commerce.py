@@ -460,11 +460,11 @@ def create_account(name, tg_id=None, phone=None, pin_rec=None, role="m", auto=Fa
         rec = {"no": no, "name": name.strip(), "key": k, "salt": salt, "h": h, "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time(), "role": role}
         if auto: rec["auto"] = True
         if phone: rec["phone"] = norm_phone(phone)
-        if tg_id: _mark_link(tg_id, no)
         if S.create(f"accounts/{no}.json", rec) is not True:
             try: S.delete(f"names/{_name_key(k)}.json")   # give the name back
             except Exception: pass
             raise StoreError("account create failed")
+        if tg_id: _mark_link(tg_id, no)   # only once the account really exists
         _detach_others(tg_id, no)
         return no, pin
 def attach_identity(no, name, phone=None, pin_rec=None):

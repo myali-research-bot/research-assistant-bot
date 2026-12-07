@@ -218,5 +218,24 @@ chk("the retry claims the job once", f"started/{PAY}.json" in F.f, sorted(F.f))
 clear(); CU._owner_decide(PAYC, "yes", PAY)
 chk("a third approval is refused as already handled", C.balance(f"s{PAYC}") == 100 and any("اتعالج" in t for t in texts(OWN)), (C.balance(f"s{PAYC}"), texts(OWN)))
 
+# ---- 13. a failed create leaves no link marker
+class CreateFailFake(Fake):
+    fail = True
+    def create(s, p, d):
+        if p.startswith("accounts/") and s.fail: return False
+        return Fake.create(s, p, d)
+CF = CreateFailFake(); CF.f = dict(F.f)
+C.S = CF; CU.store = CF; _st.get = CF.get; _st.get_checked = CF.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+C._cfg["v"] = None; C._cfg["ts"] = 0
+raised = False
+try: C.create_account("حساب فاشل", tg_id=980, role="m")
+except Exception: raised = True
+chk("a create that fails is reported as a failure", raised)
+chk("a failed create leaves no link marker", "links/980.json" not in CF.f, sorted(CF.f))
+CF.fail = False
+_no, _pin = C.create_account("حساب ناجح", tg_id=981, role="m")
+chk("a successful create writes the marker", "links/981.json" in CF.f, sorted(CF.f))
+C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = F.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+
 print("TOTAL", ok + bad, "PASSED", ok, "FAILED", bad)
 sys.exit(1 if bad else 0)
