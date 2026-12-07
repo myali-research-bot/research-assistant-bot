@@ -317,5 +317,36 @@ CU.SESS[OLD] = old_no; F.fail_listdir = {"accounts"}   # already known in this p
 chk("a known account is still found when only the listing fails", CU.acct_state(OLD) == ("ok", old_no), CU.acct_state(OLD))
 F.fail_listdir = set()
 
+# ---- 17. the credit itself fails after the claim was taken: the claim goes back and the owner is told, so a retry works
+class LedgerFail(Fake):
+    def create(s, p, d):
+        if p.startswith("ledger/"): raise RuntimeError("store write failed")   # the ledger write blows up
+        return Fake.create(s, p, d)
+PFC, PF = 972, "p-append-972"
+C.S = F; CU.store = F
+for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(F, _n))
+(CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None); C._cfg["v"] = None; C._cfg["ts"] = 0
+CU.set_role(PFC, "s")
+F.put(f"pay/{PF}.json", {"id": PF, "cid": PFC, "kind": "job", "fn": "quiz", "spec": {"msg": {}, "text": "x"},
+                          "label": "أسئلة", "egp": 100, "status": "review", "ts": time.time()})
+LF = LedgerFail(); LF.f = dict(F.f)
+C.S = LF; CU.store = LF
+for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(LF, _n))
+(CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+clear(); ALERTS.clear()
+CU._owner_decide(PFC, "yes", PF)
+chk("a failed credit leaves no claim behind", f"started/{PF}.json" not in LF.f, sorted(LF.f))
+chk("a failed credit leaves the balance untouched", C.balance(f"s{PFC}") == 0, C.balance(f"s{PFC}"))
+chk("a failed credit tells the owner the payment is still pending", any("لسه مستني" in t for t in texts(OWN)), texts(OWN))
+C.S = F; CU.store = F
+for _n in ("get", "put", "create", "delete", "get_checked"): setattr(_st, _n, getattr(F, _n))
+F.f = dict(LF.f)                                        # the same world, including whatever the failed attempt left
+(CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+clear(); ALERTS.clear()
+CU._owner_decide(PFC, "yes", PF)
+chk("the retry after a failed credit credits exactly once", C.balance(f"s{PFC}") == 100, C.balance(f"s{PFC}"))
+chk("the retry after a failed credit claims the job once", f"started/{PF}.json" in F.f, sorted(F.f))
+chk("the retry after a failed credit starts the work", [c for c, _i in STARTED] == [PFC], STARTED)
+
 print("TOTAL", ok + bad, "PASSED", ok, "FAILED", bad)
 sys.exit(1 if bad else 0)

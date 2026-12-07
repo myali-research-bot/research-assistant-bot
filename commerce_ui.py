@@ -588,7 +588,17 @@ def _owner_decide(cq_cid, act, P):
                 return _refuse_no_wallet(cid)
             if not _claim_started(P, cid):
                 return say(B.OWNER, "الشغل ده بدأ قبل كده، مابدأتوش تاني.")
-            C.append(_w, "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
+            try:
+                C.append(_w, "topup", rec["egp"], key=f"pay-{P}", pack="S", exp=None, ref=P, egp=rec["egp"])
+            except Exception:
+                traceback.print_exc()
+                # nothing was credited: give the claim back, or the retry would say "already started" and the
+                # customer would never get the money he paid. append() is keyed by pay-{P}, so a retry that
+                # finds a half-written entry reuses it instead of crediting twice.
+                try: store.delete(f"started/{P}.json")
+                except Exception: pass
+                say(B.OWNER, f"الدفع {_code(P)} لسه مستني: ماقدرتش أسجّل الرصيد. اضغط موافقة تاني بعد شوية.")
+                return
             rec["status"] = "approved"
             if store.put(f"pay/{P}.json", rec) is not True: alert(f"الدفع {_code(P)} اتسجل في الرصيد بس حالته ماتحفظتش. ماتوافقش عليه تاني.")
             say(cid, "✅ التحويل اتأكد. بدأت شغلك.")
