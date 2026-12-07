@@ -54,7 +54,7 @@ PARTICIPANT_WORDS = ("pupils", "students", "participants", "learners", "children
                      "أطفال", "مرضى", "طالبة", "طالبات")
 
 _NUM_TOK = r"\d{1,3}(?:[,\u066c]\d{3})+|\d{1,6}"
-SAMPLE_RE = re.compile(r"(?<![\d.,\u066c])(" + _NUM_TOK + r")(?![\d])")
+SAMPLE_RE = re.compile(r"(?<![\w.,\u066c])(" + _NUM_TOK + r")(?![\d])")
 # a sample stated as a labelled quantity: "N = 250", "sample size 1,200", "حجم العينة 300". The number has to be the
 # one the label counts, and a percentage is not a sample
 # the Arabic labels are written in their normalised spelling, because the sentence is normalised before it is read and
@@ -78,8 +78,13 @@ SAMPLE_FOLLOWERS = ("in", "of", "from", "who", "and", "took", "completed", "were
 WS_RE = re.compile(r"\s+")
 
 
+TAG_RE = re.compile(r"<[^>]{1,40}>")
+
+
 def _norm(text):
-    s = norm_arabic(str(text or "")).lower()
+    """Lowercased, tags removed, whitespace collapsed. An abstract arrives with <h4>Methods</h4> inside it, and the
+    tag glues itself to the next word: "objectives<h4>To" reads as one token, and every word after it is a wrong tail."""
+    s = TAG_RE.sub(" ", norm_arabic(str(text or ""))).lower()
     return WS_RE.sub(" ", s)
 
 
@@ -119,16 +124,21 @@ def _design_position(t, pos, word):
     """
     after = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[pos + len(word):pos + len(word) + 40].split()]
     after = [w for w in after if w]
-    if any(w in DESIGN_NOUNS for w in after[:2]):
+    head = next((j for j, w in enumerate(after[:3]) if w in DESIGN_NOUNS), None)
+    if head is not None and "and" not in after[:head]:
+        # "This randomized controlled experimental study was conducted": the word modifies the study noun, with only
+        # adjectives between. "Questionnaires, and interviews are" coordinates two instruments, not one design.
         return True
-    before = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[max(0, pos - 45):pos].split()]
+    from . import stats as _st
+    start = _st._sentence_start(t, pos)
+    before = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[start:pos].split()]
     before = [w for w in before if w]
     if not before:
         # a design word that opens the sentence is the subject of it, and it names the design only when a design verb
         # follows: "Interviews with teachers were analysed" is a qualitative design, "Longitudinal coaching programs
         # have become an important component" is not
         return any(w in DESIGN_VERBS for w in after[:5])
-    if any(n in word for n in DESIGN_NOUNS):
+    if any(n in word or word in n for n in DESIGN_NOUNS):
         # "a case study of 200 teachers" names the design; "in a case study" only mentions one, so a preposition in
         # front of it means the study is not claiming that design here
         prev = before[-2] if len(before) >= 2 else ""
@@ -230,7 +240,8 @@ def _group_count(t, pos, word):
             break
     if idx is None:
         return False
-    groups = [i for i, (w, _a, _e) in enumerate(toks) if w in GROUP_WORDS]
+    groups = [i for i, (w, _a, _e) in enumerate(toks) if w in GROUP_WORDS
+              and not (w == "experimental" and i and toks[i - 1][0] == "quasi")]
     if not groups:
         return False
     near = min(groups, key=lambda g: abs(g - idx))
@@ -257,6 +268,41 @@ def _year_like(n, t, end):
     return not (word and _is_participant(word))
 
 
+# a count the abstract states as the study's whole sample, whatever groups it then splits into:
+# "total N = 2,176,039", "The experimental cohort comprised 240 patients (120 in the test group and 120 in control)"
+TOTAL_RE = re.compile(r"(?:total\s+(?:n|number|sample)\s*[=:]?\s*|a total of\s+|in total,?\s*|"
+                      r"(?:comprised|comprising|included|consisted of|enrolled)\s+)" + "(" + _NUM_TOK + ")")
+PARTICIPANT_RE = re.compile(r"^\s*([^\W\d_]+)")
+
+
+def _stated_total(t):
+    """The count the abstract states as the study's sample, before any split into groups, or 0."""
+    for m in TOTAL_RE.finditer(t):
+        n = _int_of(m.group(1))
+        if n <= 0 or _year_like(n, t, m.end(1)):
+            continue
+        after = PARTICIPANT_RE.match(t[m.end(1):m.end(1) + 24])
+        word = re.sub(r"[^\w\u0600-\u06ff]", "", after.group(1)).lower() if after else ""
+        if word and (not _is_participant(word) or word in SITE_WORDS_NORM):
+            continue
+        if not word and not m.group(0).lower().startswith("total"):
+            continue                  # "comprised 240" with nothing after it names no sample
+        return n
+    return 0
+
+
+def _phrase_at(t, n):
+    """The number as the abstract wrote it, with the word after it."""
+    tok = "{:,}".format(n)
+    for form in (tok, str(n)):
+        i = t.find(form)
+        if i >= 0:
+            tail = [re.sub(r"[^\w\u0600-\u06ff]", "", w) for w in t[i + len(form):i + len(form) + 30].split()[:1]]
+            tail = [w for w in tail if w]
+            return (form + (" " + tail[0] if tail else "")).strip()
+    return str(n)
+
+
 def sample_of(text):
     """The sample a study reports, as the abstract writes it: a labelled count, or the number a participant word follows.
 
@@ -265,6 +311,9 @@ def sample_of(text):
     first leaves the second study looking like one that reports no sample at all.
     """
     t = _norm(text)
+    stated = _stated_total(t)
+    if stated:
+        return {"n": stated, "phrase": _phrase_at(t, stated)}
     counts = []
     for m in SAMPLE_RE.finditer(t):
         tail = re.sub(r"[^\w\u0600-\u06ff]", "", (t[m.end():m.end() + 30].split() or [""])[0]).lower()

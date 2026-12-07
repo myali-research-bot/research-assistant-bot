@@ -19,6 +19,7 @@ DESIGN_LABEL = {
     "longitudinal": ("تصميم طولي", "longitudinal design"),
     "meta": ("مراجعة منهجية", "systematic review"),
     "case": ("دراسة حالة", "case study"),
+    "quasi": ("تصميم شبه تجريبي", "quasi-experimental design"),
 }
 UNIT_LABEL = {
     "pct": ("%", "%"), "week": ("أسابيع", "weeks"), "month": ("أشهر", "months"), "day": ("أيام", "days"),

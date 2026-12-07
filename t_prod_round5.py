@@ -965,6 +965,44 @@ REG = ("This pilot study evaluated the process of implementing standing desks in
 ok((litreview.design_of(REG) or {}).get("key") != "experiment",
    "a trial registration heading is not a trial", litreview.design_of(REG))
 
+# ================================================================ 23. the thirteenth review: the total, the tag, the sentence
+print()
+print("23. the total, the tag, the sentence")
+
+TOTAL = "<h4>Methods</h4>Across five cycles from 2016 to 2024 (total N = 2,176,039), a survey-weighted model was fitted."
+ok((litreview.sample_of(TOTAL) or {}).get("n") == 2176039, "a stated total with a thousands separator is the sample",
+   litreview.sample_of(TOTAL))
+COHORT = ("The experimental cohort comprised 240 patients (120 in the test group and 120 in the control group).")
+ok((litreview.sample_of(COHORT) or {}).get("n") == 240, "the study's own cohort is the sample, not one arm of it",
+   litreview.sample_of(COHORT))
+TAGGED = "<h4>Results</h4>240 pupils took part in the study."
+ok((litreview.sample_of(TAGGED) or {}).get("n") == 240, "a section tag does not glue itself to the next number",
+   litreview.sample_of(TAGGED))
+
+ok((litreview.design_of("This randomized controlled experimental study was conducted with 60 students.") or {}).get("key")
+   == "experiment", "a design word that modifies the study noun is the design")
+ok((litreview.design_of("Data were gathered through semi-structured interviews with 20 teachers.") or {}).get("key")
+   == "qualitative", "a method named inside the method sentence is the design")
+TWOSENT = ("Students were recruited from six schools in Vietnam. Questionnaires, and interviews are the primary "
+           "research instruments.")
+ok((litreview.design_of(TWOSENT) or {}).get("key") == "survey",
+   "a sentence that opens with the instrument names the design, and the sentence before it does not decide it")
+ok(compose.fields({"text": "A quasi-experimental design was used."})["design"] == "quasi",
+   "a quasi-experimental study has a design, not an empty field")
+
+SKIP = "The study did not examine teachers but surveyed 200 pupils and skipped the parents."
+ok(stats._denied_in(SKIP, SKIP.find("parents")), "a denial after a known verb is still a denial: skipped")
+SIDE = "The study did not examine teachers but studied and sidestepped pupils."
+ok(stats._denied_in(SIDE, SIDE.find("pupils")), "a denial after a known verb is still a denial: sidestepped")
+KEPT = "The study was not longitudinal but it was a survey of 200 pupils."
+ok(not stats._denied_in(KEPT, KEPT.find("pupils")), "a clause that only asserts keeps its words")
+ok((litreview.sample_of("Sample 2 included 40 students.") or {}).get("n") == 40,
+   "the count that follows a named sample is still read as a count", litreview.sample_of("Sample 2 included 40 students."))
+ok(litreview.sample_of("Sample 2 included 40.") == {},
+   "a labelled count with no participant word after it is not a sample", litreview.sample_of("Sample 2 included 40."))
+ok(litreview.sample_of("The sample of 3 schools was drawn.") == {},
+   "a labelled count of schools is not a sample of people", litreview.sample_of("The sample of 3 schools was drawn."))
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":

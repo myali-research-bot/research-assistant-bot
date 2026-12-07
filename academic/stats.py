@@ -778,7 +778,7 @@ ASSERTING_VERBS = ("studied", "study", "studies", "examines", "examined", "exami
                    "\u0634\u0645\u0644\u062a", "\u0634\u0645\u0644", "\u0642\u0627\u0633\u062a", "\u0642\u0627\u0633",
                    "\u0623\u062c\u0631\u064a\u062a", "\u0627\u062c\u0631\u064a\u062a", "\u0633\u062c\u0644\u062a",
                    "\u0623\u0628\u0644\u063a\u062a", "\u0627\u0628\u0644\u063a\u062a")
-VERB_SHAPE = re.compile(r"^[a-z\u0621-\u064a]{3,}(ed|es|s|ing|\u062a|\u0648\u0627)$")
+VERB_SHAPE = re.compile(r"^[a-z\u0621-\u064a]{3,}(ed|es|ing|\u062a|\u0648\u0627)$")
 
 
 def _asserts_positively(clause):
@@ -796,15 +796,19 @@ def _asserts_positively(clause):
         return False
     if any(v in low for v in NEGATIVE_POLARITY):
         return False
+    asserted = False
     for w in words:
-        if w in ASSERTING_VERBS:
-            return True
         if w in STOP_WORDS or w in ("it", "they", "we", "this", "the", "a", "an", "and", "but", "also", "rather",
                                     "its", "their", "our", "both", "all", "each"):
             continue
+        if w in ASSERTING_VERBS:
+            asserted = True
+            continue
         if VERB_SHAPE.match(w):
-            return False                  # a verb the engine does not know: withheld, not guessed
-    return False
+            # the whole clause is read, not only up to its first known verb: "but surveyed 200 pupils and skipped the
+            # parents" asserts one thing and denies another, and a rule that stops at "surveyed" never sees "skipped"
+            return False
+    return asserted
 
 
 ASK_MARKERS = (" whether ", " if ")

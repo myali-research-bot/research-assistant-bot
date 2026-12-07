@@ -31,7 +31,7 @@ MUT = [
   "            if False:\n                break", "t_prod_litreview"),
  ("R2 a labelled count needs a participant word", "academic/litreview.py",
   "        if word and not (_is_participant(word) or word.lower() in SAMPLE_FOLLOWERS):\n            continue",
-  "        if False:\n            continue", "t_prod_litreview"),
+  "        if False:\n            continue", "t_prod_round5"),
  ("R2 Arabic label spelled as written, not normalised", "academic/litreview.py",
   '+ "|".join(re.escape(norm_arabic(w)) for w in AR_SAMPLE_LABELS) +',
   '+ "|".join(re.escape(w) for w in AR_SAMPLE_LABELS) +', "t_prod_litreview"),
@@ -361,9 +361,10 @@ MUT = [
  # --- twelfth review
  ("R12 an unknown verb is taken as an assertion", "academic/stats.py",
   """        if VERB_SHAPE.match(w):
-            return False""",
+            # the whole clause is read""",
   """        if VERB_SHAPE.match(w):
-            return True""", "t_prod_round5"),
+            return True
+            # the whole clause is read""", "t_prod_round5"),
  ("R12 the contrast clause is read only up to the word", "academic/stats.py",
   "            rest = t[start + s0 + cut:_sentence_end(t, pos)]",
   "            rest = tail[cut:]", "t_prod_round5"),
@@ -403,6 +404,25 @@ MUT = [
  ("R13 a trial registration is a trial", "academic/litreview.py",
   '      "rct", ',
   '      "rct", "trial", ', "t_prod_round5"),
+ # --- thirteenth review (second pass)
+ ("R13 the section tag stays glued to the next word", "academic/litreview.py",
+  '    s = TAG_RE.sub(" ", norm_arabic(str(text or ""))).lower()',
+  '    s = TAG_RE.sub("", norm_arabic(str(text or ""))).lower()', "t_prod_round5"),
+ ("R13 the stated total is ignored", "academic/litreview.py",
+  "    stated = _stated_total(t)\n    if stated:",
+  "    stated = 0\n    if stated:", "t_prod_round5"),
+ ("R13 a quasi design has no label", "academic/compose.py",
+  '    "quasi": ("تصميم شبه تجريبي", "quasi-experimental design"),\n',
+  "", "t_prod_round5"),
+ ("R13 a design word before a design noun is not attached", "academic/litreview.py",
+  "    head = next((j for j, w in enumerate(after[:3]) if w in DESIGN_NOUNS), None)",
+  "    head = next((j for j, w in enumerate(after[:0]) if w in DESIGN_NOUNS), None)", "t_prod_round5"),
+ ("R13 the sentence before the design word is not read", "academic/litreview.py",
+  "    start = _st._sentence_start(t, pos)",
+  "    start = max(0, pos - 45)", "t_prod_round5"),
+ ("R13 the clause is read only up to its first known verb", "academic/stats.py",
+  "        if VERB_SHAPE.match(w):\n            # the whole clause is read",
+  "        if VERB_SHAPE.match(w):\n            return asserted\n            # the whole clause is read", "t_prod_round5"),
 ]
 only = sys.argv[1:] or None
 bad = 0
