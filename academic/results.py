@@ -24,10 +24,13 @@ def stats_block(results, lang="ar"):
     lines = [stats.paragraph(r, lang) for r in results]
     if str(lang).lower().startswith("en"):
         head = ("\n\nThe statistics that were computed (use these numbers exactly as written; write no other number, "
-                "and do not call anything significant unless a sentence below says so):\n")
+                "and do not call anything significant unless a sentence below says so). These are the engine's own "
+                "numbers: they belong in the engine's sentences, so never place any of them in a sentence that carries "
+                "a citation - the engine's statistics are not a finding of the study you cite:\n")
     else:
         head = ("\n\nالإحصاءات اللي اتحسبت (استخدم الأرقام دي زي ما هي بالضبط، ومتكتبش أي رقم تاني، ومتقولش إن نتيجة "
-                "دالة إلا لو الجملة اللي تحت بتقول كده):\n")
+                "دالة إلا لو الجملة اللي تحت بتقول كده). الأرقام دي بتاعة المحرك: مكانها جمل المحرك بس، وممنوع تحط "
+                "أي واحد منها في جملة فيها استشهاد بمصدر، لأن إحصاء المحرك مش نتيجة الدراسة اللي بتستشهد بيها:\n")
     return head + "\n".join("- " + x for x in lines)
 
 

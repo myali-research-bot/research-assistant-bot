@@ -387,7 +387,8 @@ class LitReview:
                 "narrative_supported": int((n.counts or {}).get(bind.SUPPORTED, 0)) if n is not None else 0,
                 "narrative_unchecked": int((n.counts or {}).get(bind.UNCHECKED, 0)) if n is not None else 0,
                 "narrative_refused": sum(int((n.counts or {}).get(k, 0)) for k in
-                                         (bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE)) if n is not None else 0}
+                                         (bind.UNSUPPORTED, bind.UNCITED, bind.UNKNOWN_SOURCE,
+                                          bind.CONTAMINATED)) if n is not None else 0}
 
     def deliverable(self):
         """A review is deliverable when its narrative passed the binder, nothing stale was printed, and the set has

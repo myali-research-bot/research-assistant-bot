@@ -17,6 +17,7 @@ A sentence reaches a document only when the engine can account for it:
 | `uncited` | no citation at all | no |
 | `unknown_source` | any citation in the sentence matches no work in the verified pool | no |
 | `engine_number` | the sentence carries a value the engine computed itself | no |
+| `contaminated` | a citation in a section that placed the engine's numbers in the writer's own sentences | no |
 
 The pool itself is decided by `verify.py`, the same gate the reference list uses (DOI registered, record matches the
 work, retraction gate). A work that failed it never reaches the writer, so it cannot be cited by accident.
@@ -32,7 +33,9 @@ work, retraction gate). A work that failed it never reaches the writer, so it ca
 - `bind.py` - sentence-level binding and the statuses above. Every citation in a sentence has to resolve, not just
   one of them; a sentence carrying a value the engine computed itself may not cite a source at all (the engine prints
   its numbers in its own sentences), which is what stops the student's t and p from being read as a published
-  study's finding.
+  study's finding. A section is read as a whole too: once one of its sentences carries an engine number, every
+  citation in that section is refused, because a writer can put the number and the citation in two sentences and
+  each one would pass alone.
 - `production.py` - `produce_section()`: prompt with the rules and only the verified sources, bind the answer, one
   repair pass with the refused sentences and the reason for each, drop what still fails, return a `Section` with
   counts and a JSON manifest.

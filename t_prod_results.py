@@ -145,6 +145,33 @@ ok(all(x["text"] in sec_b.narrative.text for x in sec_b.narrative.sentences),
 ok(sum(int(v) for v in sec_b.narrative.counts.values()) == len(sec_b.narrative.sentences),
    "and its counts describe that same text", (sec_b.narrative.counts, len(sec_b.narrative.sentences)))
 
+# ---------------------------------------------------------------- the writer is told where the engine's numbers live
+blk_ar = results.stats_block([T], "ar")
+ok("ممنوع تحط" in blk_ar and "استشهاد" in blk_ar,
+   "the writer is told the engine's numbers must not go in a sentence that carries a citation", blk_ar[-200:])
+blk_en = results.stats_block([T], "en")
+ok("never place any of them in a sentence that carries a citation" in blk_en,
+   "and told the same in English", blk_en[-200:])
+w_p = Writer(GOOD)
+results.produce_results_section("أثر التدخل", [T], SOURCES, w_p, lang="ar")
+ok(w_p.prompts and all("ممنوع تحط" in p for p in w_p.prompts),
+   "and that instruction is in every prompt the writer is given", len(w_p.prompts))
+
+# the split the binder has to catch: the number in one sentence, the citation in the next
+SPLIT = "أظهرت النتائج فروقاً دالة عند 0.05. وتتفق النتيجة مع ما وجده (Hassan, 2020)."
+w_s = Writer(SPLIT, SPLIT)
+sec_s = results.produce_results_section("أثر التدخل", [T], SOURCES, w_s, lang="ar")
+ok("Hassan" not in sec_s.text,
+   "a discussion that splits the engine's number from the citation is not printed", sec_s.text[-200:])
+ok(sec_s.narrative.text == "" and not any(int(v) for v in sec_s.narrative.counts.values()),
+   "the discussion it kept is empty and counts nothing", sec_s.narrative.counts)
+ok(any("المحرك" in str(d.get("reason") or "") for d in sec_s.dropped),
+   "and the refusal says the engine's numbers were placed in the writer's own sentences",
+   [d.get("reason") for d in sec_s.dropped])
+ok("t(8) = 4.00" in sec_s.text and sec_s.deliverable() is True,
+   "while the computed statistics still print and the section still stands", sec_s.text[:160])
+
+
 # ---------------------------------------------------------------- the manifest counts the text that was printed
 m_ok = sec.manifest()
 ok(m_ok["narrative"]["counts"] == dict(sec.narrative.counts),
