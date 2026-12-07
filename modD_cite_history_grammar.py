@@ -1354,6 +1354,55 @@ def run_grammar(text, lang="auto", workdir=".", progress=lambda msg: None):
     return {"files": files, "text": msg[:3500], "corrected": r["corrected"], "notes": " ".join(r["notes"])}
 
 
+def _split_by_gate(acad, parsed, res):
+    """Which references may be printed, which may not, and whether the check ran at all.
+
+    The list that ships holds only references the engine accepted (QualityRecord.accept_for_output), so the
+    document and the metrics agree on what "delivered" means. Everything else is named separately with the
+    reason: rejected, retracted, unverified, never checked, or a line the parser could not read.
+    When the check itself could not run, nothing was rejected, so every reference stays and the document
+    says the check did not run.
+    """
+    if not res or not res.get("records"):
+        return list(parsed), [], False
+    status_ar = getattr(acad, "STATUS_AR", {}) or {}
+    label_of = getattr(acad, "_label", None)
+
+    def label(ref):
+        """Surname and year, then the title, so the student can tell which reference was held back."""
+        try:
+            head = label_of(ref) if label_of else ""
+        except Exception:
+            head = ""
+        try:
+            title = str((ref or {}).get("title") or "")[:60]
+        except Exception:
+            title = ""
+        if head and title:
+            return "%s - %s" % (head, title)
+        return head or title or "(بدون عنوان)"
+
+    keep, dropped = [], []
+    for q in res.get("records") or []:
+        ref = getattr(q, "reference", None)
+        status = getattr(q, "status", "") or ""
+        accepted = bool(q.accept_for_output()) if hasattr(q, "accept_for_output") else False
+        if accepted and ref:
+            keep.append(ref)
+            continue
+        reason = status_ar.get(status, status) or "مش متحقق"
+        reasons = getattr(q, "reasons", None) or []
+        if reasons:
+            reason = "%s - %s" % (reason, str(reasons[0])[:120])
+        dropped.append((label(ref), reason))
+    for ref in (res.get("skipped") or []):
+        dropped.append((label(ref), "ماتفحصش في الدفعة دي"))
+    for item in (res.get("unparsed") or []):
+        raw = item[1] if isinstance(item, (tuple, list)) and len(item) > 1 else item
+        dropped.append((str(raw)[:60], "سطر مقدرتش أقراه"))
+    return keep, dropped, True
+
+
 def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None):
     """Format a reference list and check every reference against the open registries.
 
@@ -1379,11 +1428,9 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
         return {"files": [], "verify": {"unparsed": len(unparsed)},
                 "text": "\u0645\u0642\u062f\u0631\u062a\u0634 \u0623\u0642\u0631\u0627 \u0648\u0644\u0627 \u0645\u0631\u062c\u0639 \u0641\u064a \u0627\u0644\u0644\u064a \u0628\u0639\u062a\u0651\u0647. \u0627\u0643\u062a\u0628 \u0643\u0644 \u0645\u0631\u062c\u0639 \u0641\u064a \u0633\u0637\u0631 \u0644\u0648\u062d\u062f\u0647\u060c \u0648\u0641\u064a\u0647 \u0627\u0644\u0639\u0646\u0648\u0627\u0646 \u0648\u0627\u0644\u0633\u0646\u0629 \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644.",
                 "notes": ""}
-    d = _new_doc()
-    rtl = any(_prep(r).ar for r in parsed)
-    _add_par(d, [("المراجع - " + names[style], False)], True, size=18, bold=True, center=True)
-    for segs, ar in format_refs_rich(parsed, style):
-        _add_par(d, segs, ar)
+    # the check runs first, because it decides what may be printed: a reference the engine rejected is
+    # never written into the list that ships (brief, section 4.2). The gate is QualityRecord.accept_for_output,
+    # the same one the metrics measure.
     res = None
     if acad is not None:
         progress("🔎 \u0628\u0641\u062d\u0635 \u0627\u0644\u0645\u0631\u0627\u062c\u0639 \u0641\u064a \u0627\u0644\u0645\u0635\u0627\u062f\u0631 \u0627\u0644\u0645\u0641\u062a\u0648\u062d\u0629...")
@@ -1394,8 +1441,20 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
                 res["counts"]["unparsed"] = len(res["unparsed"])
         except Exception:
             res = None
-    lst = format_refs(parsed, style)
+    keep, dropped, checked = _split_by_gate(acad, parsed, res)
+    d = _new_doc()
+    rtl = any(_prep(r).ar for r in parsed)
+    _add_par(d, [("المراجع - " + names[style], False)], True, size=18, bold=True, center=True)
+    for segs, ar in format_refs_rich(keep, style):
+        _add_par(d, segs, ar)
+    if dropped:
+        _add_par(d, [("مراجع مش داخلة القائمة (ما اتحققتش من المصدر)", False)], True, size=14, bold=True, space_after=4)
+        for label, reason in dropped[:40]:
+            _add_par(d, [(("• %s — %s" % (label, reason)).strip(), False)], True, size=10, space_after=2)
+    lst = format_refs(keep, style)
     text = ("📚 \u0627\u0644\u0645\u0631\u0627\u062c\u0639 \u0628\u0646\u0645\u0637 %s:\n\n" % names[style] + "\n\n".join(lst))
+    if dropped:
+        text += ("\n\n⚠️ %d مرجع مش داخل قائمة المراجع لأنه ماتحققش، ومكتوب في الملف تحت عنوان منفصل." % len(dropped))
     if res is not None:
         lines = acad.details_ar(res)
         text += "\n\n" + acad.summary_ar(res)
@@ -1429,7 +1488,10 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
                         "notes": "فحص الملف نفسه لقى مشكلة: " + "; ".join(sorted(set(left)))[:200]}
     except Exception:
         pass                                    # a checker that cannot run never holds the file back
+    counts = dict((res or {}).get("counts") or {})
+    counts["in_list"] = len(keep)
+    counts["excluded_from_list"] = len(dropped)
     return {"files": [{"path": path, "caption": "Word"}],
             "text": text[:3500],
             "notes": notes,
-            "verify": (res or {}).get("counts")}
+            "verify": counts}
