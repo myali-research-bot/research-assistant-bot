@@ -181,3 +181,45 @@ def get_text(path):
         except Exception: return None
     try: t, _s = _get(path); return t
     except Exception: return None
+
+
+# ---- storage backend ---------------------------------------------------------------------------------------------
+# STORE_BACKEND=sqlite swaps the inside of this module for a real database (store_sql.py) and keeps every name and
+# meaning above: get / get_checked / put / delete / listdir / create, plus walk and get_text for the backup.
+# Callers do not change. STORE_BACKEND unset (or "github") keeps today's GitHub behaviour exactly as it is.
+BACKEND = (os.environ.get("STORE_BACKEND", "").strip().lower() or "github")
+if BACKEND == "sqlite":
+    import store_sql
+
+    def get(path, default=None):
+        return store_sql.get(path, default) if ON else default
+
+    def get_checked(path):
+        return store_sql.get_checked(path) if ON else (False, None)
+
+    def put(path, data):
+        return store_sql.put(path, data) if ON else False
+
+    def delete(path):
+        return store_sql.delete(path) if ON else None
+
+    def listdir(prefix, strict=False):
+        return store_sql.listdir(prefix, strict) if ON else []
+
+    def create(path, data):
+        return store_sql.create(path, data) if ON else False
+
+    def walk():
+        return store_sql.walk() if ON else []
+
+    def walk_strict():
+        return store_sql.walk_strict()
+
+    def get_text(path):
+        return store_sql.get_text(path) if ON else None
+
+    def list_jobs():
+        return listdir("jobs")
+
+    LOCAL = False
+    ON = True
