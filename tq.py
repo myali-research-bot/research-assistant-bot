@@ -102,6 +102,36 @@ def make_parts(raw, mime, wd):
     return parts, tot
 
 
+def mmss(sec):
+    """A timestamp a person can cut an audio file at: 3:20:05, or 20:05 under an hour."""
+    s = max(0, int(round(float(sec or 0))))
+    h, r = divmod(s, 3600)
+    m, s2 = divmod(r, 60)
+    return ("%d:%02d:%02d" % (h, m, s2)) if h else ("%d:%02d" % (m, s2))
+
+
+def cap_parts(parts, cap=30):
+    """(kept, resume_at, dropped_seconds) for a recording longer than the free tier covers.
+
+    The parts are cut at silences, so they are not all the target length: the time actually kept has to come from the
+    last part that is kept, never from cap * target. resume_at is the second the user should cut the file at to send the
+    rest, and it is None when nothing was dropped."""
+    parts = list(parts or [])
+    if len(parts) <= cap: return parts, None, 0.0
+    kept = parts[:cap]
+    resume = float(kept[-1].get("end") or 0.0)
+    dropped = max(0.0, float(parts[-1].get("end") or 0.0) - resume)
+    return kept, resume, dropped
+
+
+def cap_notice(total, resume_at, dropped):
+    """The one honest line for a recording longer than the free tier covers: the real time kept, and where to cut."""
+    return ("⏳ التسجيل طويل جدًا (حوالي %d دقيقة). الخدمة المجانية بتغطي لحد %s منه بس، والباقي حوالي %d دقيقة. "
+            "اقطع التسجيل من %s وابعتهولي لوحده وأكمّل من هناك."
+            % (max(1, int(round((total or 0) / 60.0))), mmss(resume_at),
+               max(1, int(round((dropped or 0) / 60.0))), mmss(resume_at)))
+
+
 def _words(t):
     return re.findall(r"[\u0600-\u06FFA-Za-z0-9]+", t or "")
 
