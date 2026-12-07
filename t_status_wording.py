@@ -89,4 +89,17 @@ OUT.clear()
 bot._order_note(C, "rv", "بحث: عنوان", "done")
 chk("a finished order leaves review behind", "مكتمل" in [k.get("text", "") for m, k in OUT if m == "editMessageText"][-1])
 
+# 6) the price line writes Arabic digits, exactly like the page count sitting next to it on the same screen
+_save = (bot.CU.active_for, bot.CU.get_role, bot.CU.C.student_price, bot.CU.C.points_for)
+bot.CU.active_for = lambda cid: True
+bot.CU.get_role = lambda cid: "s"
+bot.CU.C.student_price = lambda svc, u: 20
+_pl = bot.CU.price_line(555001, "translate", {"text": "x"})
+chk("the price line writes Arabic digits", "٢٠ جنيه" in _pl and not (set(_pl) & ASCII), _pl)
+bot.CU.get_role = lambda cid: "m"
+bot.CU.C.points_for = lambda svc, u, m=False: 12
+_pl = bot.CU.price_line(555001, "translate", {"text": "x"})
+chk("merchant points are Arabic too", "١٢ نقطة" in _pl and not (set(_pl) & ASCII), _pl)
+bot.CU.active_for, bot.CU.get_role, bot.CU.C.student_price, bot.CU.C.points_for = _save
+
 print("ALL PASS", n)

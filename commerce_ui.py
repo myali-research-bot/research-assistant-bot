@@ -360,15 +360,15 @@ def price_screen(cid):
         if _st == "error": return _gate_refuse(cid, "acct_unreadable")
         if not no: return merchant_entry(cid)
         pts = C.points_for(svc, u, True); bal = C.balance(no)
-        txt = f"{NAMES[svc]}{size}\nالتكلفة: {pts} نقطة\nرصيدك: {bal} نقطة"
+        txt = f"{NAMES[svc]}{size}\nالتكلفة: {B._ar(pts)} نقطة\nرصيدك: {B._ar(bal)} نقطة"
         rows = [[("✅ موافق وابدأ", "cm:go")]] if bal >= pts else [[("➕ شحن رصيد", "cm:recharge")]]
         if bal < pts: txt += "\nرصيدك مش كفاية للطلب ده."
     else:
         _w = wallet(cid)                  # the same balance the statement and the charge read
         if _w is None: return _refuse_no_wallet(cid)
         credit = C.balance(_w)
-        txt = f"{NAMES[svc]}{size}\nالسعر: {egp} جنيه"
-        if credit >= egp: txt += f"\nعندك رصيد {credit} جنيه من قبل، هيتخصم منه."
+        txt = f"{NAMES[svc]}{size}\nالسعر: {B._ar(egp)} جنيه"
+        if credit >= egp: txt += f"\nعندك رصيد {B._ar(credit)} جنيه من قبل، هيتخصم منه."
         rows = [[("✅ موافق" + (" وابدأ" if credit >= egp else " وأدفع"), "cm:go")]]
     if spec.get("_units"):
         txt += f"\n(الملف: {spec['_units']} {spec.get('_unit') or 'صفحات'}، السعر محسوب على حجمه الفعلي)"
@@ -1710,7 +1710,7 @@ def price_line(cid, fn, spec):
         u = units_of(fn, spec); egp = C.student_price(svc, u)
         if egp is None: return "\nالحجم ده أكبر من اللي بنبيعه في طلب واحد، قسّمه."
         if get_role(cid) == "m":
-            return f"\nالتكلفة: {C.points_for(svc, u, True)} نقطة (خصم التاجر 40%)"
-        return f"\nالسعر: {egp} جنيه"
+            return f"\nالتكلفة: {B._ar(C.points_for(svc, u, True))} نقطة (خصم التاجر ٤٠٪)"
+        return f"\nالسعر: {B._ar(egp)} جنيه"
     except Exception:
         return ""
