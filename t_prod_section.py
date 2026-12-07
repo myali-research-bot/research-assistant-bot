@@ -131,8 +131,31 @@ class Boom:
 
 sec8 = production.produce_section("التحصيل اللغوي", "الدراسات السابقة", SOURCES, Boom(), lang="ar")
 ok(sec8.deliverable() is False, "a writer that raises produces no section", sec8.counts)
-ok("RuntimeError" in sec8.writer_error and "provider down" in sec8.writer_error,
-   "and the failure is named, not swallowed", sec8.writer_error)
+ok(sec8.writer_error == "writer_failed:RuntimeError",
+   "and the failure is named by its type, not by what it said", sec8.writer_error)
+
+
+# ---------------------------------------------------------------- the failure record carries no URL and no key
+class Leaky:
+    """The exception a real provider client raises: the request URL, with the key inside it."""
+    def __call__(self, prompt, system=None):
+        raise RuntimeError("POST https://api.example.com/v1/generate?key=SECRET123 returned 500")
+
+
+sec8b = production.produce_section("التحصيل اللغوي", "الدراسات السابقة", SOURCES, Leaky(), lang="ar")
+ok(sec8b.deliverable() is False, "a leaking writer failure still produces no section", sec8b.counts)
+ok(sec8b.writer_error == "writer_failed:RuntimeError",
+   "the record is the fixed code plus the exception type", sec8b.writer_error)
+ok("http" not in sec8b.writer_error.lower() and "SECRET" not in sec8b.writer_error,
+   "and no URL or key from the exception text is in it", sec8b.writer_error)
+_public_json = sec8b.manifest_json()
+ok("SECRET" not in _public_json and "api.example.com" not in _public_json,
+   "nor in the section record handed to the reader", "")
+ok(sec8b.manifest()["writer_error"] == "writer_failed:RuntimeError",
+   "the manifest keeps the same code and no text", sec8b.manifest()["writer_error"])
+ok(production._scrub(RuntimeError("POST https://api.example.com/v1?key=SECRET123 boom")) ==
+   "POST <url> boom",
+   "the log's copy drops the URL and everything it carried", production._scrub(RuntimeError("x")))
 
 sec9 = production.produce_section("التحصيل اللغوي", "الدراسات السابقة", SOURCES, Writer(""), lang="ar")
 ok(sec9.deliverable() is False, "an empty answer is not a section", sec9.counts)

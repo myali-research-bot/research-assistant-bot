@@ -485,6 +485,12 @@ MUT.extend([
   "    if stated and _explicit_total(t):", "    if False:", "t_prod_round5"),
 ])
 MUT.extend([
+ # --- eighteenth review (a writer failure is a code, not the provider's sentence)
+ ("R18 writer failure carries the exception text", "academic/production.py",
+  "            sec.writer_error = writer_failure(ex)",
+  '            sec.writer_error = "%s: %s" % (type(ex).__name__, str(ex)[:200])', "t_prod_section"),
+])
+MUT.extend([
  # --- seventeenth review (a hyphenated compound is not a denial)
  ("R17 a compound noun is not a denial", "academic/stats.py",
   '        if t[start + _e:start + _e + 1] == "-" and t[start + _e + 1:start + _e + 2].isalpha():',

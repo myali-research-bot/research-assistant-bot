@@ -8,12 +8,39 @@ refused, and finally drops whatever still cannot be accounted for. A section tha
 counts; it never quietly becomes a section with fewer claims than the reader is told.
 """
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 
 from . import bind
 
 VERSION = "prod-1"
+
+_log = logging.getLogger(__name__)
+_URL_RE = re.compile(r"[a-z]+://[^\s\"'<>]+", re.I)
+_SECRET_RE = re.compile(r"(?i)((?:api[_-]?key|access[_-]?token|token|key|secret|password)=)[^\s&\"'<>]+")
+
+
+def _scrub(text):
+    """An exception's text with the request URL and any value after a key name taken out.
+
+    This is the log's copy, never the reader's. A provider's exception carries the URL it failed on, and on some
+    providers the key travels inside that URL, so the text is cut down before it is written anywhere a person or a
+    log archive can read it back.
+    """
+    s = _URL_RE.sub("<url>", str(text or ""))
+    return _SECRET_RE.sub(r"\1<redacted>", s)[:300]
+
+
+def writer_failure(ex):
+    """The code a failed writer is recorded under: the exception's type, and nothing the exception said.
+
+    The section record is handed to the reader, so it may not carry a provider's sentence: that sentence is where a
+    request URL, a key and a slice of a response body live. The type is what a reader needs to know which failure
+    happened; the rest goes to the log through _scrub.
+    """
+    return "writer_failed:%s" % type(ex).__name__
+
 
 SYS_AR = ("أنت باحث أكاديمي محترف تكتب بالعربية الفصحى. كل جملة تكتبها لازم تكون مستندة لمصدر من القائمة اللي "
           "اتقدمت لك، وممنوع تخترع مرجع أو رقم أو اقتباس. ممنوع الماركداون والنجوم والرموز، فقرات نثرية بس.")
@@ -231,7 +258,8 @@ def produce_section(topic, heading, sources, writer, lang="ar", words=350, repai
         try:
             raw = writer(prompt, system)
         except Exception as ex:
-            sec.writer_error = "%s: %s" % (type(ex).__name__, str(ex)[:200])
+            sec.writer_error = writer_failure(ex)
+            _log.warning("writer failed in section %r: %s: %s", heading, type(ex).__name__, _scrub(ex))
             return sec
         sec.attempts = attempt
         res = bind.bind_text(_clean_out(raw), pool, lang, engine_numbers=engine_numbers)
