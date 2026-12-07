@@ -5,6 +5,8 @@ from __future__ import annotations
 import unittest
 
 import os
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -130,3 +132,50 @@ class TestMultipart(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMissingToken(unittest.TestCase):
+    """التوكن الناقص لازم يخرج بكود 1، عشان رن الـCI يبان فاشل مش ناجح."""
+
+    def test_missing_token_exits_1(self):
+        root = Path(__file__).resolve().parents[1]
+        env = {k: v for k, v in os.environ.items() if k != "TELEGRAM_BOT_TOKEN"}
+        proc = subprocess.run(
+            [sys.executable, "-c", "import settings; settings.load_settings()"],
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("مفيش توكن", proc.stderr)
+
+
+class TestWorkflowHandover(unittest.TestCase):
+    """الوركفلو ميسلّمسش النوبة لرن جديد لو البوت ما اشتغلش فعلًا.
+
+    العطل اللي الحارس ده بيمنعه: `| tee ... || true` كان بيبلع كود الخروج،
+    و`if: success() || failure()` كان بيسلّم النوبة حتى لو البوت خرج في ثانية.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[2]
+        cls.wf = (root / ".github" / "workflows" / "video-bot.yml").read_text(encoding="utf-8")
+
+    def test_bot_step_does_not_swallow_exit_code(self):
+        self.assertNotIn("python video_bot/bot.py 2>&1 | tee video_bot.log || true", self.wf)
+        self.assertIn("rc=${PIPESTATUS[0]}", self.wf)
+
+    def test_handover_needs_minimum_runtime(self):
+        self.assertIn('-lt 60', self.wf)
+
+    def test_handover_only_after_success(self):
+        self.assertNotIn("if: success() || failure()", self.wf)
+        tail = self.wf[self.wf.index("تسليم النوبة"):]
+        self.assertIn("if: success()", tail)
+
+    def test_token_guard_runs_before_the_bot(self):
+        guard = self.wf.index("التأكد إن فيه توكن")
+        run = self.wf.index("python video_bot/bot.py")
+        self.assertLess(guard, run)

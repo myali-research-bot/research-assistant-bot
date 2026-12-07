@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,7 +44,9 @@ def load_settings(require_token: bool = True) -> Settings:
     load_dotenv()
     token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     if not token and require_token:
-        raise SystemExit("مفيش توكن: حط TELEGRAM_BOT_TOKEN في ملف .env (شوف .env.example).")
+        print("مفيش توكن: حط TELEGRAM_BOT_TOKEN في ملف .env (شوف .env.example).", file=sys.stderr)
+        # كود خروج 1 صريح: الرن لازم يبان فاشل، مش ناجح وهو معمول ولا حاجة.
+        raise SystemExit(1)
 
     api_url = (os.environ.get("TG_API_URL") or "").strip().rstrip("/") or DEFAULT_API_URL
     is_local = api_url != DEFAULT_API_URL
