@@ -116,7 +116,8 @@ def produce_results_section(topic, results, sources=None, writer=None, lang="ar"
         kept_text = " ".join(keep).strip()
         # the manifest is rebuilt from the text that survived the filter, so it counts the sentences that are in the
         # document and not the ones that were dropped on the way to it - including when nothing survived
-        again = bind.bind_text(kept_text, sources, lang, engine_numbers=stats.allowed_numbers(sec.computed()))
+        again = bind.bind_text(kept_text, sources, lang, engine_numbers=stats.allowed_numbers(sec.computed()),
+                               results=sec.printed)
         sec.narrative.text = kept_text
         sec.narrative.counts = again["counts"]
         sec.narrative.sentences = again["sentences"]

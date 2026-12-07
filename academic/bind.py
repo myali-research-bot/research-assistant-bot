@@ -213,8 +213,9 @@ PROPORTION_WHY = {
 }
 
 
-def bind_sentence(sentence, sources, engine_numbers=None, lang="ar"):
+def bind_sentence(sentence, sources, engine_numbers=None, lang="ar", results=None):
     """One sentence -> its binding record. Nothing is assumed about a source the sentence does not cite."""
+    from . import stats as _stats
     s = str(sentence or "").strip()
     rec = {"text": s, "status": UNCITED, "sources": [], "citations": [], "missing": [], "years": [],
            "flags": [], "why": ""}
@@ -253,35 +254,12 @@ def bind_sentence(sentence, sources, engine_numbers=None, lang="ar"):
         rec["why"] = why(UNKNOWN_SOURCE) + ": " + "; ".join(unmatched[:3])
         return rec
 
-    from . import stats as _stats
-    body = claims.strip_citations(s)
-    texts = [str(x.get("text") or "") for x in bound if str(x.get("text") or "").strip()]
-    agrees = _stats._agreement(body)
-    if agrees:
-        markers = [m for m, _pos in agrees[:3]]
-        rec["status"] = UNSUPPORTED
-        rec["flags"].append("compares:" + ",".join(markers))
-        rec["why"] = COMPARES_WHY["en" if str(lang).lower().startswith("en") else "ar"] % ", ".join(markers)
-        return rec
-    vague = _stats._vague_proportions(body)
-    if vague:
-        rec["status"] = UNSUPPORTED
-        rec["flags"].append("proportion:" + ",".join(vague[:3]))
-        rec["why"] = PROPORTION_WHY["en" if str(lang).lower().startswith("en") else "ar"] % ", ".join(vague[:3])
-        return rec
-    strangers = _stats._coverage(body, texts, lang, _stats._author_words(bound))
-    if strangers:
-        rec["status"] = UNSUPPORTED
-        rec["flags"].append("not_in_abstract:" + ",".join(strangers[:4]))
-        rec["why"] = STRANGERS_WHY["en" if str(lang).lower().startswith("en") else "ar"] % ", ".join(strangers[:6])
-        return rec
-
     if engine_hits:
         # a number the cited abstract reports itself is the source's number, not the engine's: "Hassan (2020) studied 3
         # schools" says nothing about the engine's own mean of 3.00, and refusing it costs an honest sentence
         own = set()
         for src in bound:
-            own |= claims.source_values(str(src.get("text") or ""))
+            own |= claims.source_values(_stats.abstract_for(src, s))
         engine_hits = [h for h in engine_hits if claims._value(h) not in own]
         if engine_hits:
             rec["status"] = ENGINE_NUMBER
@@ -290,9 +268,33 @@ def bind_sentence(sentence, sources, engine_numbers=None, lang="ar"):
                           "sentence attributed to a source" % ", ".join(engine_hits[:4]))
             return rec
 
-    with_text = [x for x in bound if str(x.get("text") or "").strip()]
+    from . import stats as _stats
+    # the same rules the results narrative uses, on the same sentence: a claim word has to be evidenced by the cited
+    # abstract, about the group the sentence names, with the polarity the abstract has. Word coverage only says the
+    # sentence is built from the abstract's words, which is necessary and not sufficient.
+    problems = _stats.cited_claim_problems(s, sources, lang, results)
+    if problems["reasons"]:
+        rec["status"] = UNSUPPORTED
+        for key, flag in (("compared", "compares"), ("vague", "proportion"), ("unsupported_words", "not_in_abstract"),
+                          ("unevidenced", "unevidenced"), ("contradicted", "contradicted"),
+                          ("polarity", "denied"), ("cross_script", "cross_language"), ("units", "units"),
+                          ("labels", "groups"), ("no_content", "no_content")):
+            if problems[key]:
+                rec["flags"].append("%s:%s" % (flag, ",".join(str(x) for x in problems[key][:4])))
+        lang_key = "en" if str(lang).lower().startswith("en") else "ar"
+        if problems["compared"]:
+            rec["why"] = COMPARES_WHY[lang_key] % ", ".join(problems["compared"][:3])
+        elif problems["vague"]:
+            rec["why"] = PROPORTION_WHY[lang_key] % ", ".join(problems["vague"][:3])
+        elif problems["unsupported_words"]:
+            rec["why"] = STRANGERS_WHY[lang_key] % ", ".join(problems["unsupported_words"][:6])
+        else:
+            rec["why"] = problems["reasons"][0]
+        return rec
+
+    with_text = [x for x in bound if str(_stats.abstract_for(x, s) or "").strip()]
     for src in with_text:
-        ok, missing, years = claims.claim_gate(s, src.get("text"))
+        ok, missing, years = claims.claim_gate(s, _stats.abstract_for(src, s))
         if ok:
             rec["status"] = SUPPORTED
             rec["years"] = list(years)
@@ -319,7 +321,7 @@ def bind_sentence(sentence, sources, engine_numbers=None, lang="ar"):
     return rec
 
 
-def bind_text(text, sources, lang="ar", engine_numbers=None):
+def bind_text(text, sources, lang="ar", engine_numbers=None, results=None):
     """Bind a whole section -> {sentences, counts, ok, text, blocked, checked, contaminated}.
 
     `text` is what may be printed: only the sentences that are deliverable, in their original order. `ok` is True
@@ -330,7 +332,7 @@ def bind_text(text, sources, lang="ar", engine_numbers=None):
     judged one by one, because a number in the writer's prose can never reach a reader anyway (uncited it is UNCITED,
     cited it is ENGINE_NUMBER), and the misleading case carries no number at all - which is what check_text is for.
     """
-    recs = [bind_sentence(s, sources, engine_numbers, lang) for s in split_sentences(text)]
+    recs = [bind_sentence(s, sources, engine_numbers, lang, results) for s in split_sentences(text)]
     leaked = [r["text"] for r in recs if r["status"] == ENGINE_NUMBER]
     counts = {k: 0 for k in STATUSES}
     for r in recs:

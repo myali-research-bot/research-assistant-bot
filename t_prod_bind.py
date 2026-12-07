@@ -17,11 +17,17 @@ def ok(c, n, x=""):
 
 ABSTRACT = ("The intervention raised vocabulary retention by 45% after four weeks in 3 schools. "
             "Mean scores rose from 12.5 to 18.0 points.")
+# the record carries the abstract it was published with and its Arabic translation beside it: a sentence in either
+# language is checked against the abstract in that language, and a record with only the other language refuses the
+# claim instead of checking it against a word list
+AR1 = ("تناولت الدراسة أثر التدخل على التحصيل اللغوي: زاد التحصيل بنسبة 45% بعد أربعة أسابيع في 3 مدارس، "
+       "وغطت الدراسة 3 مدارس. ارتفع المتوسط من 12.5 إلى 18.0 نقطة.")
 S = [
     {"id": "S1", "doi": "10.1/a", "title": "Vocabulary retention", "authors": ["Hassan, Ali"], "year": 2020,
-     "status": "verified", "text": ABSTRACT},
+     "status": "verified", "text": ABSTRACT, "text_ar": AR1},
     {"id": "S2", "doi": "10.1/b", "title": "Pupils in two districts", "authors": ["Okafor, Chidi"], "year": 2019,
-     "status": "verified", "text": "A total of 250 pupils in two districts took part."},
+     "status": "verified", "text": "A total of 250 pupils in two districts took part.",
+     "text_ar": "شارك في الدراسة المسحية 250 تلميذا في منطقتين."},
     {"id": "S3", "doi": "10.1/c", "title": "No abstract held", "authors": ["Haddad, Rana"], "year": 2021,
      "status": "verified", "text": ""},
 ]

@@ -593,7 +593,8 @@ DIFF_UP_EN = ("higher", "greater", "larger", "better", "best", "outperforms", "o
 DIFF_DOWN_EN = ("lower", "lowered", "smaller", "worse", "worst", "decrease", "decreases", "decreased", "decline",
                 "declined", "declines", "fell", "falls", "fall", "fallen", "dropped", "drop", "drops", "reduced",
                 "reduce", "reduction", "weaker", "lowest", "fewer", "diminished", "undercut")
-DIFF_UP_AR = ("أعلى", "اعلى", "أكبر", "اكبر", "أفضل", "افضل", "أقوى", "يتفوق", "تفوق", "زيادة", "زاد", "زادت",
+DIFF_UP_AR = ("أعلى", "اعلى", "أكبر", "اكبر", "أفضل", "افضل", "أقوى", "يتفوق", "تفوق", "تفوقت", "اتفوق", "اتفوقت",
+              "يتفوقون", "زيادة", "زاد", "زادت", "تحسن", "تحسنت", "تحسنوا", "تحسنو", "ارتفع", "ارتفعت", "ارتفعوا",
               "يزيد", "تزيد", "ارتفاع", "ارتفع", "ارتفعت", "يرتفع", "تحسن", "تحسنت", "يتحسن", "أعظم", "اعظم")
 # the two-word forms, which no single word carries
 PHRASES_UP = ("more than", "أكثر من", "اكثر من")
@@ -613,7 +614,8 @@ AGREE_AR = ("اتفاق", "اتفق", "تتفق", "يتفق", "يتسق", "تت�
 # the noun, for "in the same direction as the study": a direction word that names no side still claims one
 DIR_EN = ("direction", "directions")
 DIR_AR = ("اتجاه", "اتجاهات", "اتجاهين")
-DIFF_DOWN_AR = ("أقل", "اقل", "أدنى", "ادنى", "أضعف", "انخفض", "انخفضت", "ينخفض", "تنخفض", "انخفاض", "نقص",
+DIFF_DOWN_AR = ("أقل", "اقل", "أدنى", "ادنى", "أضعف", "ضعف", "تأخر", "تأخرت", "تاخر", "تاخرت",
+                "انخفض", "انخفضت", "ينخفض", "تنخفض", "انخفاض", "نقص",
                 "نقصت", "قل", "قلت")
 # a negation only counts inside the clause the claim sits in: "there was no baseline difference, and the post-test gap
 # was significant" is a claim, and a fixed character window reads the earlier "no" as its negation
@@ -886,6 +888,16 @@ STOP_WORDS = frozenset((
 TRANSFER_VERBS = frozenset((
     "found", "find", "finds", "reported", "report", "reports", "studied", "study", "studies", "examined", "examine",
     "examines", "showed", "show", "shows", "shown", "according",
+    # the verbs that carry a citation, not a claim: a sentence built from these says "this study did something", and the
+    # thing it says about the result is carried by the other words
+    "investigated", "investigate", "investigates", "evaluated", "evaluate", "evaluates", "tested", "test", "tests",
+    "compared", "compare", "compares", "observed", "observe", "observes", "noted", "note", "notes", "concluded",
+    "conclude", "concludes", "suggested", "suggest", "suggests", "demonstrated", "demonstrate", "demonstrates",
+    "assessed", "assess", "assesses", "explored", "explore", "explores", "measured", "measure", "measures",
+    "tracked", "track", "tracks", "surveyed", "survey", "surveys", "interviewed", "interview", "interviews",
+    "درس", "درست", "فحص", "فحصت", "قارن", "قارنت", "لاحظ", "لاحظت", "استنتج", "استنتجت", "اقترح", "اقترحت",
+    "قاس", "قاست", "استطلع", "استطلعت", "قابل", "قابلت", "تابع", "تابعت", "أجرى", "أجرت",
+    "ذكر", "ذكرت", "أشار", "اشار", "أشارت", "اوضح", "أوضح", "أوضحت", "بين", "بينت", "وصف", "وصفت",
 ))
 # the words that name which group a claim is about: a sentence saying the control group did better has to be checked
 # against what the abstract says about that same group, not just against the direction word
@@ -902,6 +914,25 @@ GROUP_SIDES = {
 GROUP_NOUNS = ("group", "groups", "class", "classes", "arm", "arms", "المجموعه", "مجموعه", "المجموعة", "مجموعة",
                "الصف", "الفصل", "المجموعتين", "المجموعتان")
 OPPOSITE_SIDE = {"control": "treatment", "treatment": "control", "boys": "girls", "girls": "boys"}
+# the words that say the same thing about the same axis. A synonym is only allowed inside one of these groups, and the
+# direction itself is still checked against the abstract's own direction, so a synonym can never carry a claim on its
+# own: "reported a 45% gain" is the abstract's "raised", while "reported a 45% loss" is not
+SYNONYM_GROUPS = (
+    ("increase", "increases", "increased", "rising", "rise", "rises", "rose", "risen", "gain", "gains", "gained",
+     "growth", "grew", "grow", "improve", "improved", "improves", "improvement", "boost", "boosted", "raise",
+     "raised", "raises", "higher", "أعلى", "ارتفاع", "ارتفع", "زاد", "زيادة", "تحسن"),
+    ("decrease", "decreases", "decreased", "decline", "declined", "fall", "fell", "fallen", "drop", "dropped",
+     "loss", "losses", "reduce", "reduced", "reduction", "lower", "lowered", "smaller", "أقل", "انخفاض", "انخفض",
+     "نقص"),
+    ("pupil", "pupils", "student", "students", "learner", "learners", "child", "children", "participant",
+     "participants", "respondent", "respondents", "طالب", "طلاب", "تلميذ", "تلاميذ", "مشارك", "مشاركين"),
+    ("school", "schools", "site", "sites", "class", "classes", "district", "districts", "centre", "centres",
+     "center", "centers", "مدرسة", "مدارس", "فصل", "فصول", "منطقة", "مناطق"),
+)
+SYNONYMS = {}
+for _group in SYNONYM_GROUPS:
+    for _w in _group:
+        SYNONYMS.setdefault(_w, set()).update(_group)
 # a proportion the abstract does not state, in either language
 MOST_WORDS = frozenset(("most", "majority", "أغلبية", "الأغلبية", "غالبية", "الغالبية", "معظم", "معظمهم", "أغلب"))
 
@@ -1007,6 +1038,50 @@ def _author_words(sources):
     return out
 
 
+def _ar_stem(word):
+    """An Arabic word with its clitics and its ending taken off, so a case ending does not make it a stranger."""
+    w = _ar_strip(str(word or "").lower())
+    ends = (chr(0x627), chr(0x629), chr(0x647), chr(0x64A), chr(0x649), chr(0x621))
+    while len(w) > 3 and w[-1] in ends:
+        w = w[:-1]
+    return w
+
+
+_AR_LETTER = {1570: 'ا', 1571: 'ا', 1573: 'ا', 1609: 'ي', 1610: 'ي', 1577: 'ه'}
+
+
+
+_ALEF = chr(0x627)
+_TEH_MARBUTA = chr(0x629)
+_HEH = chr(0x647)
+_YEH = chr(0x64A)
+_ALEF_MAQSURA = chr(0x649)
+_HAMZA = chr(0x621)
+_W = chr(0x648)
+_F = chr(0x641)
+_B = chr(0x628)
+_K = chr(0x643)
+_L = chr(0x644)
+_AL = _ALEF + _L
+_WA = _W + _AL
+_BA = _B + _AL
+_KA = _K + _AL
+_FA = _F + _AL
+def _ar_key(word):
+    """The word with its clitics, its ending and its hamza written the same way, for a spelling-tolerant comparison."""
+    w = _plain(str(word or "").lower())
+    for pre in (_WA, _BA, _KA, _FA, _AL):
+        if w.startswith(pre) and len(w) - len(pre) >= 3:
+            w = w[len(pre):]
+            break
+    if w[:1] in (_W, _F) and len(w) >= 5:
+        w = w[1:]
+    ends = (_ALEF, _TEH_MARBUTA, _HEH, _YEH, _ALEF_MAQSURA, _HAMZA)
+    while len(w) > 3 and w[-1] in ends:
+        w = w[:-1]
+    return "".join(_AR_LETTER.get(ord(c), c) for c in w)
+
+
 def _coverage(body, texts, lang, names=()):
     """The content words of a cited sentence that no cited abstract uses.
 
@@ -1026,17 +1101,228 @@ def _coverage(body, texts, lang, names=()):
     missing = []
     for w, _s, _e in _words(body):
         wl = w.lower()
-        if len(wl) < 4 or wl in STOP_WORDS or wl in TRANSFER_VERBS or wl in names:
+        if len(wl) < 4 or wl in STOP_WORDS or wl in TRANSFER_VERBS or _ar_strip(wl) in TRANSFER_VERBS or wl in names:
             continue
         # a claim word is a claim word in either language, whatever the document says it is written in
         if any(_matches(wl, k, lg) for k in ("sig", "up", "down", "dir") for lg in ("ar", "en")):
             continue
+        try:
+            if claims.word_numbers_in(wl):
+                continue                  # a number written in words is checked as a number, not as a word
+        except Exception:
+            pass
         if wl in pool or _ar_strip(wl) in pool:
             continue
+        if any(_ar_key(p) == _ar_key(wl) for p in pool):
+            continue                      # the same word with a different ending: "farqan" against "al-farq"
         if len(wl) >= 5 and any(len(p) >= 5 and (p.startswith(wl) or wl.startswith(p)) for p in pool):
+            continue
+        if any(syn in pool or _ar_strip(syn) in pool for syn in SYNONYMS.get(wl, ())):
             continue
         missing.append(w)
     return missing
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# the number and its unit, and the group and its label: a sentence is checked as pairs, not as a bag of values
+UNIT_AXIS = {
+    "percent": "pct", "percentage": "pct", "pct": "pct",
+    "week": "week", "weeks": "week", "أسبوع": "week", "اسبوع": "week",
+    "أسابيع": "week", "اسابيع": "week",
+    "month": "month", "months": "month", "شهر": "month", "أشهر": "month",
+    "اشهر": "month", "شهور": "month",
+    "day": "day", "days": "day", "يوم": "day", "أيام": "day", "ايام": "day",
+    "year": "year", "years": "year", "سنة": "year", "سنوات": "year",
+    "عام": "year", "أعوام": "year",
+    "school": "school", "schools": "school", "مدرسة": "school", "مدرسه": "school",
+    "مدارس": "school",
+    "pupil": "pupil", "pupils": "pupil", "student": "pupil", "students": "pupil", "learner": "pupil",
+    "learners": "pupil", "child": "pupil", "children": "pupil", "طالب": "pupil",
+    "طلاب": "pupil", "تلميذ": "pupil", "تلاميذ": "pupil",
+    "teacher": "teacher", "teachers": "teacher", "معلم": "teacher", "معلمين": "teacher",
+    "class": "class", "classes": "class", "فصل": "class", "فصول": "class",
+    "شعبة": "class", "شعبه": "class",
+    "district": "district", "districts": "district", "منطقة": "district",
+    "مناطق": "district",
+    "session": "session", "sessions": "session", "جلسة": "session", "جلسات": "session",
+    "hour": "hour", "hours": "hour", "ساعة": "hour", "ساعات": "hour",
+    "minute": "minute", "minutes": "minute", "دقيقة": "minute", "دقائق": "minute",
+    "score": "score", "scores": "score", "mark": "score", "marks": "score", "درجة": "score",
+    "درجات": "score",
+}
+_TOK_RE = re.compile(r"[\w\u0600-\u06ff]+%?")
+
+
+def _unit_axis(tok):
+    w = str(tok or "").lower().strip(".,:;()[]\u060c")
+    return UNIT_AXIS.get(w) or UNIT_AXIS.get(_ar_strip(w))
+
+
+def _number_pairs(text):
+    """{value: {unit axes}} - every number in the text, with the thing it counts.
+
+    45 and 3 are not interchangeable: "45% after four weeks in 3 schools" and "3% after 45 weeks in four schools" use
+    the same values, and only the pair says which is which.
+    """
+    toks = [(m.group(0), m.start()) for m in _TOK_RE.finditer(_plain(text))]
+    out = {}
+    for i, (tok, _pos) in enumerate(toks):
+        vals = []
+        core = tok.replace("%", "")
+        if re.fullmatch(r"\d+(?:[.,]\d+)?", core):
+            try:
+                vals.append(float(core.replace(",", ".")))
+            except ValueError:
+                pass
+        else:
+            try:
+                vals.extend(float(x) for x in (claims.word_numbers_in(core) or []))
+            except Exception:
+                pass
+        if not vals:
+            continue
+        unit = "pct" if tok.endswith("%") else None
+        if not unit:
+            for j in (i + 1, i + 2, i - 1, i - 2):
+                if 0 <= j < len(toks):
+                    unit = _unit_axis(toks[j][0])
+                    if unit:
+                        break
+        for v in vals:
+            out.setdefault(round(v, 6), set())
+            if unit:
+                out[round(v, 6)].add(unit)
+    return out
+
+
+def _unit_problems(body, texts):
+    """Numbers the sentence gives a different unit from the one the abstract gives them."""
+    mine = _number_pairs(body)
+    theirs = {}
+    for t in texts:
+        for v, axes in _number_pairs(t).items():
+            theirs.setdefault(v, set()).update(axes)
+    out = []
+    for v, axes in sorted(mine.items()):
+        if not axes or v not in theirs or not theirs[v]:
+            continue
+        if not (axes & theirs[v]):
+            out.append("%g %s" % (v, "/".join(sorted(axes))))
+    return out
+
+
+# the groups a study labels instead of names: "group 2", "class A", "المجموعة الأولى"
+LABEL_NOUNS = frozenset((
+    "group", "groups", "class", "classes", "arm", "arms", "condition", "conditions", "cluster", "clusters",
+    "المجموعه", "مجموعه", "المجموعة", "مجموعة",
+    "الشعبه", "شعبه", "الشعبة", "شعبة",
+    "الصف", "صف", "الفصل", "فصل",
+    "المجموعتين", "مجموعتين", "المجموعتان",
+    "مجموعتان",
+))
+LABEL_VALUES = {
+    "1": 1, "2": 2, "3": 3, "4": 4, "one": 1, "two": 2, "three": 3, "four": 4,
+    "first": 1, "second": 2, "third": 3, "fourth": 4,
+    "الأولى": 1, "الاولى": 1, "الأول": 1, "الاول": 1,
+    "الثانية": 2, "الثاني": 2,
+    "الثالثة": 3, "الثالث": 3,
+    "الرابعة": 4, "الرابع": 4,
+    "a": "a", "b": "b", "c": "c", "d": "d",
+    "أ": "a", "ب": "b", "ج": "c", "د": "d",
+}
+
+
+def _label_value(tok):
+    w = str(tok or "").lower().strip(".,:;()[]\u060c")
+    if w in LABEL_VALUES:
+        return LABEL_VALUES[w]
+    return LABEL_VALUES.get(_ar_strip(w))
+
+
+def _label_tokens(text):
+    """Words and bare labels: the digits a group is called by are tokens too, and _words drops them."""
+    return [m.group(0).lower() for m in _TOK_RE.finditer(_plain(text))]
+
+
+def _label_mentions(text):
+    """(position, label) for every labelled group the text names."""
+    toks = _label_tokens(text)
+    out = []
+    for i, w in enumerate(toks):
+        if w not in LABEL_NOUNS and _ar_strip(w) not in LABEL_NOUNS:
+            continue
+        for j in (i + 1, i - 1):
+            if 0 <= j < len(toks):
+                v = _label_value(toks[j])
+                if v is not None:
+                    out.append((i, v))
+                    break
+    return out
+
+
+def _label_claims(text):
+    """(higher, "up", lower) for every pair of labelled groups the text compares."""
+    toks = _label_tokens(text)
+    labels = _label_mentions(text)
+    out = []
+    for a in range(len(labels)):
+        for b in range(a + 1, len(labels)):
+            i, A = labels[a]
+            j, B = labels[b]
+            if A == B:
+                continue
+            kind = None
+            for k in range(i, min(len(toks), j + 1)):
+                if _matches(toks[k], "up", "en") or _matches(toks[k], "up", "ar"):
+                    kind = "up"
+                    break
+                if _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
+                    kind = "down"
+                    break
+            if not kind:
+                continue
+            out.append((A, "up", B) if kind == "up" else (B, "up", A))
+    return list(dict.fromkeys(out))
+
+
+def _label_problems(body, texts):
+    """Labelled groups the sentence ranks differently from the abstract."""
+    mine = _label_claims(body)
+    if not mine:
+        return []
+    theirs = set()
+    for t in texts:
+        theirs.update(_label_claims(t))
+    return ["%s>%s" % (a, b) for a, _k, b in mine if (a, "up", b) not in theirs]
+
+
+def _no_content(body, names):
+    """True when the sentence asserts nothing that can be checked: no content word of its own and no number."""
+    for w, _s, _e in _words(body):
+        wl = w.lower()
+        if len(wl) < 4 or wl in STOP_WORDS or wl in TRANSFER_VERBS or _ar_strip(wl) in TRANSFER_VERBS or wl in names:
+            continue
+        if any(_matches(wl, k, lg) for k in ("sig", "up", "down", "dir") for lg in ("ar", "en")):
+            continue
+        return False
+    return not _number_pairs(body)
+
+
+def _polarity_problems(body, texts, lang):
+    """A claim the sentence denies and the abstract makes: "found no significant difference" against an abstract that
+    reports one.
+
+    Word coverage cannot see this, because the denial is built out of the abstract's own words, which is exactly why
+    matching words is not proof of meaning.
+    """
+    out = []
+    for kind in ("sig", "up", "down"):
+        words = [w for w, _s, _e in _words(body) if _matches(w, kind, lang)]
+        if not words or _asserted(body, lang, kind):
+            continue                      # nothing of that kind, or the sentence asserts it rather than denying it
+        if any(_asserted(t, "en", kind) or _asserted(t, "ar", kind) for t in texts):
+            out.append(words[0])
+    return out
 
 
 def _vague_proportions(body):
@@ -1108,6 +1394,122 @@ def _direction_reason(body, results, lang):
     return None
 
 
+def abstract_for(src, body):
+    """The abstract of this source in the language the sentence is written in, when the record carries one.
+
+    A record may carry the abstract it was published with and a translation beside it. The sentence is checked against
+    the one it can be compared with; when the record has only the other language, there is nothing to compare and the
+    caller refuses the claim instead of checking it against a word list.
+    """
+    ar = _arabic(body)
+    for key in ("text_ar", "text"):
+        t = str((src or {}).get(key) or "")
+        if t and _arabic(t) == ar:
+            return t
+    return str((src or {}).get("text") or "")
+
+
+def cited_claim_problems(sentence, sources, lang="ar", results=None):
+    """Everything a cited sentence says that its source does not -> findings and reasons.
+
+    The section binder and the results narrative both call this, so a sentence cannot pass one gate and fail the other.
+    Word coverage is the first layer and only says the sentence is built from the abstract's words; the claim words are
+    then checked for evidence, for the group they name, and for their polarity, because matching words is necessary and
+    not sufficient. A sentence in a different language from its abstract has no layer that can check its meaning at all,
+    so it is refused rather than passed on the strength of a word list.
+    """
+    en = str(lang).lower().startswith("en")
+    body = claims.strip_citations(sentence)
+    matched, unmatched = _cited_sources(sentence, sources)
+    out = {"matched": matched, "unmatched": unmatched, "compared": [], "unsupported_words": [], "vague": [],
+           "unevidenced": [], "contradicted": [], "polarity": [], "units": [], "labels": [],
+           "cross_script": [], "no_content": [], "reasons": [], "reasons_by_key": {}}
+    if unmatched or not matched:
+        return out
+    texts = [abstract_for(src, body) for src in matched]
+    if not any(texts):
+        return out                        # no abstract to judge against: the binding gate decides that case
+    names = _author_words(matched)
+
+    # a sentence in one script against an abstract in the other: form cannot be compared and no word list can stand in
+    # for meaning, so the claim is refused instead of being waved through
+    same = [t for t in texts if _arabic(t) == _arabic(body)]
+    if not same:
+        out["cross_script"] = [str((src or {}).get("id") or "") for src in matched]
+    else:
+        texts = same
+        out["compared"] = [m for m, _pos in _agreement(body)]
+        out["vague"] = _vague_proportions(body)
+        out["unsupported_words"] = _coverage(body, texts, lang, names)
+        sig_words = [w for w, _pos in _asserted(body, lang, "sig")]
+        if sig_words and not _evidenced(texts, "sig"):
+            out["unevidenced"].extend(sig_words)
+        dir_words = [w for w, _pos in _asserted(body, lang, "dir")]
+        if dir_words and not _evidenced(texts, "dir"):
+            out["unevidenced"].extend(dir_words)
+        ok_dir, why = _dir_check(texts, body, lang)
+        if not ok_dir:
+            if why == "contradiction":
+                said = [w for w, _p in _asserted(body, lang, "up") + _asserted(body, lang, "down")]
+                out["contradicted"].append(", ".join(said[:2]) or "direction")
+            else:
+                out["unevidenced"].extend([w for w, _pos in _asserted(body, lang, "up")
+                                           + _asserted(body, lang, "down")])
+        out["polarity"] = _polarity_problems(body, texts, lang)
+        out["units"] = _unit_problems(body, texts)
+        out["labels"] = _label_problems(body, texts)
+        if _no_content(body, names):
+            out["no_content"] = [body.strip()[:40]]
+
+    for key in ("unevidenced", "unsupported_words", "vague", "compared", "contradicted", "polarity", "units",
+                "labels", "no_content"):
+        out[key] = list(dict.fromkeys(out[key]))
+
+    by_key = {}
+    if out["cross_script"]:
+        by_key["cross_script"] = (("a sentence in one language is attributed to an abstract in the other, so its wording "
+                                   "cannot be checked against that abstract: %s" if en else
+                                   "جملة بلغة والملخص المستشهد بيه بلغة تانية، فمفيش طريقة تتأكد إن كلامها من الملخص: %s")
+                                  % ", ".join(out["cross_script"][:3]))
+    if out["compared"]:
+        by_key["compared"] = (("a cited sentence compares the study with the student's own result: %s" if en else
+                               "جملة فيها استشهاد بتقارن الدراسة بنتيجة البحث نفسه: %s") % ", ".join(out["compared"][:3]))
+    if out["vague"]:
+        by_key["vague"] = (("a cited sentence claims a proportion the abstract does not state: %s" if en else
+                            "جملة فيها استشهاد بتدعي نسبة والملخص مش بيقولها: %s") % ", ".join(out["vague"][:3]))
+    if out["unsupported_words"]:
+        by_key["unsupported_words"] = (("a cited sentence uses words the cited abstract does not: %s" if en else
+                                        "جملة فيها استشهاد بتستخدم كلام مش موجود في الملخص المستشهد بيه: %s")
+                                       % ", ".join(out["unsupported_words"][:6]))
+    if out["unevidenced"]:
+        by_key["unevidenced"] = (("claims the cited source does not make: %s" if en else
+                                  "كلام المصدر المستشهد بيه مبيقولوش: %s") % ", ".join(out["unevidenced"][:6]))
+    if out["contradicted"]:
+        by_key["contradicted"] = (("the cited abstract reports the opposite direction: %s" if en else
+                                   "ملخص المصدر المستشهد بيه بيقول الاتجاه العكسي: %s")
+                                  % ", ".join(out["contradicted"][:2]))
+    if out["polarity"]:
+        by_key["polarity"] = (("the sentence denies a claim the cited abstract makes: %s" if en else
+                               "الجملة بتنفي كلام الملخص المستشهد بيه بيقوله: %s") % ", ".join(out["polarity"][:3]))
+    if out["units"]:
+        by_key["units"] = (("a number in the sentence counts something other than what it counts in the abstract: %s"
+                            if en else
+                            "رقم في الجملة بيعد حاجة غير اللي بيعدها في الملخص: %s") % ", ".join(out["units"][:4]))
+    if out["labels"]:
+        by_key["labels"] = (("the sentence ranks labelled groups differently from the abstract: %s" if en else
+                             "الجملة بترتب المجموعات المرقمة بشكل مختلف عن الملخص: %s") % ", ".join(out["labels"][:4]))
+    if out["no_content"]:
+        by_key["no_content"] = (("the sentence carries no content word of its own, so there is nothing to check it "
+                                 "against the source: %s" if en else
+                                 "الجملة مفيهاش ولا كلمة محتوى خاصة بيها، فمفيش حاجة تتفحص على المصدر: %s")
+                                % ", ".join(out["no_content"][:2]))
+    order = ("cross_script", "compared", "vague", "unsupported_words", "unevidenced", "contradicted", "polarity",
+             "units", "labels", "no_content")
+    out["reasons"] = [by_key[k] for k in order if k in by_key]
+    out["reasons_by_key"] = by_key
+    return out
+
+
 def check_text(text, results, lang="ar", sources=None):
     """Check prose against the results, and against the sources it cites
     -> {ok, unexplained, unattributed, unevidenced, fragments, unknown_citations, significance_claim,
@@ -1133,7 +1535,8 @@ def check_text(text, results, lang="ar", sources=None):
     allowed = allowed_numbers(results)
     own = set(_norm_sent(paragraph(r, lang)) for r in (results or []))
     unexplained, unattributed, unevidenced, fragments, unknown = [], [], [], [], []
-    compared, contradicted, unsupported, vague = [], [], [], []
+    compared, contradicted, unsupported, vague, polarity = [], [], [], [], []
+    extra_reasons = []
     own_bodies = []
 
     for sent in _sentences(text):
@@ -1142,32 +1545,24 @@ def check_text(text, results, lang="ar", sources=None):
         body = claims.strip_citations(sent)
         cites = _citations_in(sent)
         if cites:
-            matched, unmatched = _cited_sources(sent, sources)
-            if unmatched:
-                unknown.extend(unmatched)
+            problems = cited_claim_problems(sent, sources, lang)
+            if problems["unmatched"] or not problems["matched"]:
+                unknown.extend(problems["unmatched"])
                 continue
-            texts = [str((s or {}).get("text") or "") for s in matched]
+            texts = [str((s or {}).get("text") or "") for s in problems["matched"]]
             pool = _pool_numbers(texts)
             for tok, v in _numbers_with_words(body):
                 if v is None or round(v, 6) not in pool:
                     unattributed.append(tok)
-            sig_words = [w for w, _pos in _asserted(body, lang, "sig")]
-            if sig_words and not _evidenced(texts, "sig"):
-                unevidenced.extend(sig_words)
-            dir_words = [w for w, _pos in _asserted(body, lang, "dir")]
-            if dir_words and not _evidenced(texts, "dir"):
-                unevidenced.extend(dir_words)
-            ok_dir, why = _dir_check(texts, body, lang)
-            if not ok_dir:
-                if why == "contradiction":
-                    said = [w for w, _p in _asserted(body, lang, "up") + _asserted(body, lang, "down")]
-                    contradicted.append(", ".join(said[:2]) or "direction")
-                else:
-                    unevidenced.extend([w for w, _pos in _asserted(body, lang, "up")
-                                        + _asserted(body, lang, "down")])
-            compared.extend(m for m, _pos in _agreement(body))
-            unsupported.extend(_coverage(body, texts, lang, _author_words(matched)))
-            vague.extend(_vague_proportions(body))
+            compared.extend(problems["compared"])
+            unsupported.extend(problems["unsupported_words"])
+            vague.extend(problems["vague"])
+            unevidenced.extend(problems["unevidenced"])
+            contradicted.extend(problems["contradicted"])
+            polarity.extend(problems["polarity"])
+            for extra in ("cross_script", "units", "labels", "no_content"):
+                if problems[extra] and problems["reasons_by_key"].get(extra):
+                    extra_reasons.append(problems["reasons_by_key"][extra])
             if not _has_content(body):
                 fragments.append(sent.strip())
             continue
@@ -1187,9 +1582,10 @@ def check_text(text, results, lang="ar", sources=None):
 
     unevidenced = list(dict.fromkeys(unevidenced))
     unsupported = list(dict.fromkeys(unsupported))
+    polarity = list(dict.fromkeys(polarity))
     vague = list(dict.fromkeys(vague))
     compared = list(dict.fromkeys(compared))
-    reasons = []
+    reasons = list(dict.fromkeys(extra_reasons))
     if compared:
         reasons.append(("a cited sentence compares the study with the student's own result: %s" if en else
                         "جملة فيها استشهاد بتقارن الدراسة بنتيجة البحث نفسه: %s") % ", ".join(compared[:3]))
@@ -1202,6 +1598,9 @@ def check_text(text, results, lang="ar", sources=None):
     if contradicted:
         reasons.append(("the cited abstract reports the opposite direction: %s" if en else
                         "ملخص المصدر المستشهد بيه بيقول الاتجاه العكسي: %s") % ", ".join(contradicted[:2]))
+    if polarity:
+        reasons.append(("the sentence denies a claim the cited abstract makes: %s" if en else
+                        "الجملة بتنفي كلام الملخص المستشهد بيه بيقوله: %s") % ", ".join(polarity[:3]))
     if unexplained:
         reasons.append(("numbers no computed result carries: %s" if en else
                         "أرقام مفيش نتيجة محسوبة جابتا: %s") % ", ".join(unexplained[:6]))
@@ -1228,7 +1627,7 @@ def check_text(text, results, lang="ar", sources=None):
     return {"ok": not reasons, "unexplained": unexplained, "unattributed": unattributed,
             "unevidenced": unevidenced, "fragments": fragments, "unknown_citations": unknown,
             "compared": compared, "contradicted": contradicted, "unsupported_words": unsupported,
-            "vague_proportion": vague,
+            "vague_proportion": vague, "polarity": polarity,
             "significance_claim": said_sig, "direction_claim": direction_claim, "reasons": reasons}
 
 

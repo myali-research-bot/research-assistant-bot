@@ -130,7 +130,8 @@ only_skipped = stats.check_text("النتيجة دالة إحصائياً عند
 ok(only_skipped["ok"] is False, "a test that was not run cannot be called significant", only_skipped)
 
 CITED = [{"id": "S1", "doi": "10.1/a", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
-          "text": "The intervention raised retention by 45% in 3 schools."}]
+          "text": "The intervention raised retention by 45% in 3 schools.",
+          "text_ar": "قاست الدراسة التحصيل في 3 مدارس على مدى أربعة أسابيع."}]
 year_ok = stats.check_text("درس (Hassan, 2020) التحصيل في المدارس.", res, sources=CITED)
 ok(year_ok["ok"] is True, "a citation year is not read as a statistic", year_ok)
 ok(stats.check_text("اتفق مع ما ذكره (Hassan, 2020) عن الفرق.", res)["ok"] is False,
@@ -308,9 +309,11 @@ ok(ci_gate["ok"] is False and "95" in ci_gate["unexplained"],
 
 # ---------------------------------------------------------------- a claim is only as good as the source that made it
 HASSAN_NOSIG = {"id": "S1", "doi": "10.1/a", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
-                "text": "The intervention was tried in 3 schools over four weeks."}
+                "text": "The intervention was tried in 3 schools over four weeks.",
+                "text_ar": "جرت تجربة التدخل في 3 مدارس على مدى أربعة أسابيع."}
 OKAFOR_SIG = {"id": "S2", "doi": "10.1/b", "surname": "Okafor", "authors": ["Okafor, Chidi"], "year": 2019,
-              "text": "A significant difference was found between the groups; the experimental group scored higher."}
+              "text": "A significant difference was found between the groups; the experimental group scored higher.",
+              "text_ar": "وُجد فرقاً دالاً إحصائياً بين المجموعتين، وسجلت المجموعة التجريبية أعلى."}
 cited_sig = stats.check_text("وجد (Hassan, 2020) فرقاً دالاً إحصائياً.", [t], sources=[HASSAN_NOSIG])
 ok(cited_sig["ok"] is False, "a significance the cited abstract never reports is refused", cited_sig)
 ok(cited_sig["unevidenced"], "and the claim word is named", cited_sig["unevidenced"])
@@ -369,7 +372,8 @@ ok(not [d for d in sec_ref.dropped if d.get("kind") == "result"],
 
 # ---------------------------------------------------------------- the third review: what a writer could still print
 HASSAN45 = {"id": "S3", "doi": "10.1/c", "surname": "Hassan", "authors": ["Hassan, Ali"], "year": 2020,
-            "text": "The intervention raised retention by 45% after four weeks."}
+            "text": "The intervention raised retention by 45% after four weeks.",
+            "text_ar": "زاد التحصيل بنسبة 45% بعد أربعة أسابيع، وتحسن 45 في المائة من الطلاب."}
 for attack in ("\u0648\u062c\u062f (Hassan, 2020) \u0623\u0646 \u062e\u0645\u0633\u064a\u0646 \u0641\u064a \u0627\u0644\u0645\u0627\u0626\u0629 \u0645\u0646 \u0627\u0644\u0637\u0644\u0627\u0628 \u062a\u062d\u0633\u0646\u0648\u0627.",
                "Hassan (2020) found that half of the students improved.",
                "Hassan (2020) found that thirty percent of students improved.",

@@ -81,10 +81,16 @@ ONLY_TREAT = {"id": "S7", "surname": "Okafor", "authors": ["Okafor, Chidi"], "ye
 ok(stats.check_text("Okafor (2019) found that the control group scored higher.", [T], "en",
                     sources=[ONLY_TREAT])["ok"] is False,
    "when the abstract gives the higher score to another group, the claim about this group is refused")
-ok(stats.check_text("وجد (Okafor, 2019) أن المجموعة التجريبية أعلى.", [T], "ar", sources=[GROUPS])["ok"] is True,
-   "the sides are read across languages too: an Arabic sentence against an English abstract")
-ok(stats.check_text("وجد (Okafor, 2019) أن المجموعة الضابطة أعلى.", [T], "ar", sources=[GROUPS])["ok"] is False,
-   "and the swapped group is still refused across languages")
+# a sentence in one language against an abstract in the other has nothing that can be compared with it, so it is
+# refused instead of being checked against a word list. The same sentence against the record's own Arabic abstract is
+# judged on its words.
+ok(stats.check_text("وجد (Okafor, 2019) أن المجموعة التجريبية أعلى.", [T], "ar", sources=[GROUPS])["ok"] is False,
+   "an Arabic sentence against an English abstract alone is refused, because no layer can compare the two",
+   stats.check_text("وجد (Okafor, 2019) أن المجموعة التجريبية أعلى.", [T], "ar", sources=[GROUPS]))
+ok(stats.check_text("وجد (Okafor, 2019) أن المجموعة التجريبية أعلى.", [T], "ar", sources=[GROUPS_AR])["ok"] is True,
+   "and passes against the same record's Arabic abstract")
+ok(stats.check_text("وجد (Okafor, 2019) أن المجموعة الضابطة أعلى.", [T], "ar", sources=[GROUPS_AR])["ok"] is False,
+   "while the swapped group is still refused")
 
 # ---------------------------------------------------------------- a proportion the abstract never states
 for sentence, src, lang in (("Hassan (2020) reported most retention gains in 3 schools.", RETENTION, "en"),
@@ -96,14 +102,17 @@ ok(stats.check_text("معظم الطلاب تحسنوا.", [T], "ar")["ok"] is T
    "while the student saying it about their own data is not refused by this rule")
 
 # ---------------------------------------------------------------- the claim words cross languages
-ok(stats.check_text("وجد (Okafor, 2019) فرقاً دالاً إحصائياً.", [T], "ar", sources=[GROUPS])["ok"] is True,
-   "an Arabic significance claim is licensed by an English abstract that reports one")
+ok(stats.check_text("وجد (Okafor, 2019) فرقاً دالاً إحصائياً.", [T], "ar", sources=[GROUPS_AR])["ok"] is True,
+   "an Arabic significance claim is licensed by the Arabic abstract that reports one")
+ok(stats.check_text("وجد (Okafor, 2019) فرقاً دالاً إحصائياً.", [T], "ar", sources=[GROUPS])["ok"] is False,
+   "and refused against a record that carries only the English abstract")
 ok(stats.check_text("وجد (Haddad, 2022) فرقاً دالاً إحصائياً.", [T], "ar", sources=[NO_DIFF])["ok"] is False,
    "and refused by an English abstract that reports none")
 
 # ---------------------------------------------------------------- the numbers written in Arabic
 EIGHT = {"id": "S6", "surname": "Rashad", "authors": ["Rashad, Mona"], "year": 2021,
-         "text": "A total of 800 pupils took part in the study."}
+         "text": "A total of 800 pupils took part in the study.",
+         "text_ar": "شارك 800 تلميذ في الدراسة."}
 ok(stats.check_text("شارك (Rashad, 2021) ثمانمائة تلميذ.", [T], "ar", sources=[EIGHT])["ok"] is True,
    "ثمانمائة is the 800 the abstract reports",
    stats.check_text("شارك (Rashad, 2021) ثمانمائة تلميذ.", [T], "ar", sources=[EIGHT]))

@@ -22,10 +22,11 @@ SKIP = stats.chi2([[1, 1], [1, 20]])                         # expected counts u
 SOURCES = [
     {"id": "S1", "doi": "10.1/a", "title": "Vocabulary retention", "authors": ["Hassan, Ali"], "surname": "Hassan",
      "year": 2020, "status": "verified",
-     "text": "The intervention raised vocabulary retention by 45% after four weeks in 3 schools."},
+     "text": "The intervention raised vocabulary retention by 45% after four weeks in 3 schools.",
+     "text_ar": "زاد التدخل من التحصيل اللغوي بنسبة 45% بعد أربعة أسابيع في 3 مدارس، وتحسن 45 في المائة من الطلاب."},
     {"id": "S2", "doi": "10.1/b", "title": "Pupils in two districts", "authors": ["Okafor, Chidi"],
      "surname": "Okafor", "year": 2019, "status": "verified",
-     "text": "A total of 250 pupils in two districts took part."},
+     "text": "A total of 250 pupils in two districts took part.", "text_ar": "شارك 250 تلميذا في الدراسة المسحية في منطقتين."},
 ]
 GOOD = ("زاد التحصيل اللغوي بنسبة 45% بعد التدخل (Hassan, 2020). "
         "وشارك 250 تلميذا في الدراسة (Okafor, 2019).")
@@ -165,7 +166,8 @@ w_c = Writer(CLAIMED, CLAIMED)
 sec_c = results.produce_results_section("أثر التدخل", [T], SOURCES, w_c, lang="ar")
 ok("Hassan" not in sec_c.text,
    "the student's own significance is not attributed to a published study", sec_c.text[-200:])
-ok(any("كلام المصدر" in str(d.get("reason") or "") for d in sec_c.dropped),
+ok(any(("كلام المصدر" in str(d.get("reason") or "")) or ("كلام مش موجود في الملخص" in str(d.get("reason") or ""))
+       for d in sec_c.dropped),
    "and the refusal says the cited source does not say it", [d.get("reason") for d in sec_c.dropped])
 ok("t(8) = 4.00" in sec_c.text and sec_c.deliverable() is True,
    "while the computed statistics still print and the section still stands", sec_c.text[:160])

@@ -18,10 +18,12 @@ def ok(c, n, x=""):
 SOURCES = [
     {"id": "S1", "doi": "10.1/a", "title": "Vocabulary retention", "authors": ["Hassan, Ali"], "surname": "Hassan",
      "year": 2020, "status": "verified",
-     "text": "The intervention raised vocabulary retention by 45% after four weeks in 3 schools."},
+     "text": "The intervention raised vocabulary retention by 45% after four weeks in 3 schools.",
+     "text_ar": "زاد التحصيل اللغوي بنسبة 45% في 3 مدارس بعد أربعة أسابيع من التدخل."},
     {"id": "S2", "doi": "10.1/b", "title": "Pupils in two districts", "authors": ["Okafor, Chidi"],
      "surname": "Okafor", "year": 2019, "status": "verified",
-     "text": "A cross-sectional survey of 250 pupils in two districts took part."},
+     "text": "A cross-sectional survey of 250 pupils in two districts took part.",
+     "text_ar": "شارك 250 تلميذا في الدراسة المسحية في منطقتين."},
 ]
 AR1 = "زاد التحصيل اللغوي بنسبة 45% في 3 مدارس بعد أربعة أسابيع من التدخل (Hassan, 2020)."
 AR2 = "شارك 250 تلميذا في الدراسة المسحية (Okafor, 2019)."

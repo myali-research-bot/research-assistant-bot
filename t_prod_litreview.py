@@ -26,6 +26,10 @@ TRIAL = src(3, "Salem", 2021, "A randomized controlled trial with 60 students co
 QUAL = src(4, "Fahmy", 2018, "Interviews with teachers were analysed thematically to describe classroom practice.")
 UNREAD = src(5, "Zaki", 2017, "")
 POOL = [SURVEY, SURVEY2, TRIAL, QUAL]
+# the same records carry the abstract in the document's language beside the published one
+SURVEY["text_ar"] = ("شارك 250 تلميذا في الدراسة المسحية في منطقتين بالقاهرة، ووجدت الدراسة أن 45% من التلاميذ "
+                     "تحسنوا، وزاد التحصيل اللغوي بنسبة 45% في المدارس.")
+SURVEY2["text_ar"] = "شارك 120 طالبا في دراسة مسحية في جامعة."
 
 # ---------------------------------------------------------------- what one abstract evidences
 ok(litreview.design_of(SURVEY["text"])["key"] == "survey", "a questionnaire is a survey design",
