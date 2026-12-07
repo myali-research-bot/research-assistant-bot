@@ -4905,8 +4905,16 @@ def _tap_button(cid, data):
     q = {"id": "ci", "from": {"id": cid}, "message": {"chat": {"id": cid}, "message_id": MENU_MID.get(cid, 0)}, "data": data}
     return on_callback(q)
 
+_CB_LOCKS = {}
+_CB_L0 = threading.Lock()
+def _cb_lock(cid):
+    """One lock per chat, used by button handlers only. Two taps never touch the same session at once; a message
+    (a long transcription, a stop request) never waits behind a tap."""
+    with _CB_L0: return _CB_LOCKS.setdefault(cid, threading.Lock())
 def _run_then_save(fn, arg, cid):
     """Run the handler, then persist the session snapshot (unless menu() already saved it)."""
+    _lk = _cb_lock(cid) if fn is on_callback else None
+    if _lk is not None: _lk.acquire()
     _ack_done = watchdog.ack(tg, cid, arg.get("id") if fn is on_callback and isinstance(arg, dict) else None, send=send)
     _t0 = time.time()
     try:
@@ -4931,6 +4939,7 @@ def _run_then_save(fn, arg, cid):
         except Exception: pass
         if cid in _MENU_SAVED: _MENU_SAVED.discard(cid)
         else: _state_save(cid)
+        if _lk is not None: _lk.release()
 
 def dispatch(u):
     LAST_ACT[0] = time.time()

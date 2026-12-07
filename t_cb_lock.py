@@ -1,0 +1,84 @@
+"""Two button taps on the same chat must not run their handlers at the same time, and a message handler
+(a long transcription, a stop request) must never wait behind a tap.
+Live path: bot.dispatch."""
+import os, sys, json, types, time, threading, shutil, itertools
+os.environ.setdefault("TELEGRAM_TOKEN", "123:abc"); os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ["NO_SELF_UPDATE"] = "1"; os.environ["STORE_TOKEN"] = ""; os.environ["STORE_REPO"] = ""
+os.environ["STORE_LOCAL_DIR"] = "/tmp/store_cblock"
+shutil.rmtree("/tmp/store_cblock", ignore_errors=True)
+FAIL = []
+def ok(cond, name, extra=""):
+    print(("PASS  " if cond else "FAIL  ") + name + (("  <- " + str(extra)) if extra and not cond else ""))
+    if not cond: FAIL.append(name)
+llm = types.ModuleType("llm")
+class LLMError(Exception): pass
+class CapacityError(Exception): pass
+llm.LLMError = LLMError; llm.CapacityError = CapacityError
+llm.ask = lambda *a, **k: "نص"; llm.health = lambda: {}; llm.on_wait = [None]
+sys.modules["llm"] = llm
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bot, store as ST, commerce as C
+C._cfg["v"] = None
+ST.put("config/commerce.json", C.DEFAULT_CFG); ST.put("config/limits.json", {"per_hour": 0, "per_day": 0})
+bot.RL_MAX = 10 ** 9; bot._stats_touch = lambda c, *a, **k: None; bot.register_user = lambda m: None
+OUT = []
+bot.tg = lambda m, **k: (OUT.append((m, k)) or {"ok": True, "result": {"message_id": len(OUT)}})
+bot.sendfile = lambda *a, **k: True
+SPANS = []
+_real_ask = bot.ask
+def slow_ask(cid, text, rows, **k):
+    t0 = time.time(); time.sleep(0.40); r = _real_ask(cid, text, rows, **k)
+    SPANS.append((cid, t0, time.time())); return r
+bot.ask = slow_ask
+_real_send = bot.send
+def slow_send(cid, text, **k):
+    t0 = time.time(); time.sleep(0.60); r = _real_send(cid, text, **k)
+    SPANS.append((cid, t0, time.time())); return r
+bot.send = slow_send
+_CNT = itertools.count(1)
+def fire_cb(cid, data):
+    n = next(_CNT)
+    bot.dispatch({"update_id": 95000 + n, "callback_query": {"id": "c", "from": {"id": cid}, "data": data,
+                 "message": {"message_id": 900 + n, "chat": {"id": cid, "type": "private"}}}})
+def fire_msg(cid, text):
+    n = next(_CNT)
+    bot.dispatch({"update_id": 96000 + n, "message": {"message_id": 900 + n, "chat": {"id": cid, "type": "private"},
+                 "from": {"id": cid, "first_name": "u"}, "text": text}})
+CID = 779001
+fire_cb(CID, "m:menu"); time.sleep(1.2)
+# 1. two different taps at the same instant
+SPANS.clear()
+t1 = threading.Thread(target=fire_cb, args=(CID, "cm:bal"))
+t2 = threading.Thread(target=fire_cb, args=(CID, "cm:prices"))
+t1.start(); time.sleep(0.02); t2.start()
+t1.join(); t2.join()
+for _ in range(60):
+    time.sleep(0.05)
+    if len([s for s in SPANS if s[0] == CID]) >= 2: break
+sp = [s for s in SPANS if s[0] == CID]
+print("taps recorded:", [("%.2f-%.2f" % (a - sp[0][1], b - sp[0][1])) for _c, a, b in sp] if sp else [])
+if len(sp) >= 2:
+    a1, b1, a2, b2 = sp[0][1], sp[0][2], sp[1][1], sp[1][2]
+    overlap = (a1 < b2 - 0.001) and (a2 < b1 - 0.001)
+    ok(not overlap, "two taps on the same chat do not run at the same time", "spans: %s" % [("%.2f-%.2f" % (a - sp[0][1], b - sp[0][1])) for _c, a, b in sp])
+else:
+    ok(False, "two taps on the same chat do not run at the same time", "only %d handler runs recorded" % len(sp))
+# 2. a message must not wait behind a tap that is still running
+SPANS.clear()
+th = threading.Thread(target=fire_cb, args=(CID, "cm:prices"))
+th.start(); time.sleep(0.05)
+fire_msg(CID, "مرحبا")          # a plain message while the tap is still inside its slow handler
+th.join()
+for _ in range(60):
+    time.sleep(0.05)
+    if len([s for s in SPANS if s[0] == CID]) >= 2: break
+sp = [s for s in SPANS if s[0] == CID]
+if len(sp) >= 2:
+    tap = next((s for s in sp if s[2] - s[1] > 0.5), sp[0])
+    msg = next((s for s in sp if s is not tap), sp[1])
+    ok(msg[1] < tap[2] - 0.001, "a message does not wait for a running tap", "tap %.2f-%.2f msg %.2f-%.2f" % (tap[1] - tap[1], tap[2] - tap[1], msg[1] - tap[1], msg[2] - tap[1]))
+else:
+    ok(False, "a message does not wait for a running tap", "only %d runs recorded" % len(sp))
+print()
+print("ALL CALLBACK LOCK CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
+sys.exit(1 if FAIL else 0)
