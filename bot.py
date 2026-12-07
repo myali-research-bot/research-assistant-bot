@@ -1752,11 +1752,11 @@ def _transcribe_audio(cid, raw, mime, prog=None):
         parts, tot = [{"file": None, "bytes": raw, "mime": mime, "start": 0.0, "end": 0.0}], 0
     else:
         parts, tot = ch
-        if len(parts) > TR_MAX_PARTS:
-            send(cid, f"⏳ التسجيل طويل جدًا (حوالي {max(1, round(tot / 60))} دقيقة). هفرّغ أول {TR_MAX_PARTS * TR_CHUNK_SECONDS // 3600} ساعات منه بس عشان الخدمة المجانية، وبعدها ابعتلي الباقي في ملف لوحده وأكمّل.")
-            parts = parts[:TR_MAX_PARTS]
+        parts, _resume_at, _dropped = tq.cap_parts(parts, TR_MAX_PARTS)
+        if _resume_at is not None: send(cid, tq.cap_notice(tot, _resume_at, _dropped))
         if len(parts) > 1:
-            send(cid, f"🎙 التسجيل حوالي {max(1, round(tot / 60))} دقيقة، هفرّغه على {len(parts)} أجزاء وهبعتلك كل جزء أول ما يخلص. التفريغ الكامل ممكن ياخد حوالي {len(parts) * 2 + 1} دقيقة، وجارٍ استخراج النص الآن.")
+            cov = _resume_at if _resume_at is not None else tot    # only the part that will really be transcribed
+            send(cid, f"🎙 هفرّغ حوالي {max(1, round(cov / 60))} دقيقة من التسجيل ده، مقسومة على {len(parts)} أجزاء، وكل جزء هيوصلك أول ما يخلص. الوقت المتوقع حوالي {len(parts) * 2 + 1} دقيقة، وجارٍ استخراج النص الآن.")
     done, failed, ctx = 0, [], ""
     _eng_warned = False
     for i, part in enumerate(parts, 1):
