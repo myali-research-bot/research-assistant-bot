@@ -87,7 +87,7 @@ check(wait_for(lambda: len(RUNS) == 1), "the request ran once and hit no capacit
 check(wait_for(lambda: bool(bot.QUEUE.get(CID))), "the request is back in the chat's queue")
 it = (bot.QUEUE.get(CID) or [{}])[0]
 check(it.get("tries") == 1 and float(it.get("defer_until") or 0) > time.time(), "it waits for a future time (tries=%r)" % it.get("tries"))
-check(any("محفوظ" in t and "مش هيتلغى" in t for t in SENT), "the customer is told the request is kept")
+check(wait_for(lambda: any("محفوظ" in t and "مش هيتلغى" in t for t in SENT)), "the customer is told the request is kept")
 check(not any("ماتسجلش" in t or "ابعت" in t for t in SENT), "the customer is never asked to send it again")
 check(not any("failed" in t.lower() for t in SENT), "no failure is announced")
 check(HOLD_RELEASED == [("points", "acct", 5, "hold-1")], "the payment hold of the request is released")
