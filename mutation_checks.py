@@ -489,7 +489,8 @@ MUT.extend([
  ("R19 a switch that is not a boolean is not on", "academic/flag.py",
   '    if not isinstance(node.get("enabled"), bool):', "    if False:", "t_engine_flag"),
  ("R19 the switch decides which writer runs", "academic/flag.py",
-  "    return build_with_engine if enabled_for(cid, scope, path) else build", "    return build_with_engine",
+  "    return build_with_engine if enabled_for(cid, scope, path, reader) else build",
+  "    return build_with_engine",
   "t_engine_flag"),
  ("R19 one read per request", "academic/flag.py",
   "    if isinstance(scope, dict) and _BLOCK in scope:", "    if False:", "t_engine_flag"),
@@ -523,6 +524,9 @@ MUT.extend([
   '        chats = _numbers(node.get("chats"))', '        chats = node.get("chats")', "t_engine_flag"),
  ("R18 a JSON-style key is scrubbed too", "academic/production.py",
   "    s = _JSON_SECRET_RE.sub(_JSON_MASK, s)", "    s = s", "t_prod_section"),
+ ("R21 the switch reads the private store, not a local file", "academic/flag.py",
+  "    getter = reader or _store_get", "    getter = reader or (lambda p: open(p, encoding=\"utf-8\").read())",
+  "t_engine_flag"),
 ])
 
 for label, rel, old, new, suite in MUT:
