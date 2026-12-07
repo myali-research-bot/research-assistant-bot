@@ -28,7 +28,11 @@ CFG = {"url": URL, "secret": SECRET, "cf_account": ACC, "cf_kv": NS, "cf_token":
 writes, posts = [], []
 def cfg_get(d):
     return lambda p, default=None: (d if p == "config/miniapp.json" else (default if default is not None else {}))
-bot.store.get = cfg_get(CFG)
+def setcfg(d):
+    """Set the Mini App config and drop the two-minute cache, so a test sees the new value at once."""
+    bot.store.get = cfg_get(d)
+    bot._MINIAPP_CACHE[:] = [0.0, False, None]
+setcfg(CFG)
 bot.store.put = lambda p, d: (writes.append((p, d)), True)[1]
 
 class R:
@@ -82,12 +86,12 @@ except Exception:
     ok2 = False
 chk("a refused snapshot (403) never breaks the order either", ok2, "raised")
 
-bot.store.get = cfg_get(None)
+setcfg(None)
 posts.clear()
 bot._order_note(C, "o11", "🌐 ترجمة", "running")
 chk("with no Mini App set up nothing is sent", not posts, posts)
 
-bot.store.get = cfg_get(CFG)
+setcfg(CFG)
 posts.clear()
 bot._order_note(-1001234, "o13", "🌐 ترجمة", "running")
 chk("a group chat gets no board of its own", not posts, posts)
@@ -128,14 +132,14 @@ def wa(cid):
             if isinstance(b, dict) and b.get("web_app"): return b
     return None
 
-bot.store.get = cfg_get(CFG)
+setcfg(CFG)
 OUT.clear(); bot.orders_screen(C)
 b = wa(C)
 chk("with the Mini App set up, the orders screen offers the full screen", bool(b), kb_last(C))
 chk("as a Mini App button with the signed link", str(b.get("web_app", {}).get("url", "")).startswith(URL + "/?t="), b)
 chk("with its own emoji", str(b.get("text", "")).startswith("🖥"), b)
 
-bot.store.get = cfg_get(None)
+setcfg(None)
 OUT.clear(); bot.orders_screen(C)
 chk("with no Mini App set up, no such button appears", wa(C) is None, kb_last(C))
 chk("and the orders screen keeps exactly its own buttons",
@@ -170,12 +174,29 @@ for label, bad in (("no file at all", None),
                    ("no url", {"secret": SECRET}),
                    ("a url that is not https", {"url": "http://rab-mini.example", "secret": SECRET}),
                    ("a url that is not a url", {"url": "rab-mini", "secret": SECRET})):
-    bot.store.get = cfg_get(bad)
+    setcfg(bad)
     posts.clear(); OUT.clear()
     bot._order_note(C, "z1", "🌐 ترجمة", "running")
     bot.orders_screen(C)
     chk("with %s: no link, no snapshot, no button" % label,
         bot._miniapp_link(C) is None and bot._miniapp_btn(C) is None and not posts and wa(C) is None,
         (bot._miniapp_link(C), len(posts), wa(C)))
+
+# the config is read once per window, not once per order stage: that is the whole point of the cache
+reads = []
+def counting_get(d):
+    inner = cfg_get(d)
+    def g(p, default=None):
+        reads.append(p)
+        return inner(p, default)
+    return g
+bot.store.get = counting_get(CFG); bot._MINIAPP_CACHE[:] = [0.0, False, None]
+reads.clear()
+for _i in range(5): bot._miniapp_link(C)
+chk("five links in one window cost one store read", len(reads) == 1, len(reads))
+reads.clear()
+bot._MINIAPP_CACHE[0] -= 121
+bot._miniapp_link(C)
+chk("and the next window reads again", len(reads) == 1, len(reads))
 
 print("ALL PASS", n)
