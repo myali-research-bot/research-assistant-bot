@@ -163,3 +163,6 @@ print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 for f in FAIL:
     print("  FAILED:", f)
+# the CI runs this file under set -e: without this line the build stays green when a check fails
+if __name__ == "__main__":
+    sys.exit(1 if FAIL else 0)
