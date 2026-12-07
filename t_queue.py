@@ -98,14 +98,16 @@ check(wait_for(lambda: RAN[-1:] == [(CID, "resumed")]), "persisted queue pumped 
 check(any("اتعاد تشغيله" in t and "1 طلب محفوظ" in t for t in texts()), "restart queue notice sent")
 check(release_and_idle(), "chat idle after resumed job")
 
-# 7) queue cap
+# 7) no cap: a chat that keeps sending never loses a request, and the order it sent them in is the order they run
 bot.active[CID] = {}
-for i in range(bot.QMAX):
+for i in range(bot.QMAX + 5):
     bot.start_or_queue(CID, "fake", {"tag": f"f{i}"}, f"طلب {i}")
 SENT.clear()
 bot.start_or_queue(CID, "fake", {"tag": "overflow"}, "طلب زيادة")
-check(any("مش قادر أستقبل طلب جديد" in t for t in texts()), "queue-full message at cap")
-check(len(bot.QUEUE[CID]) == bot.QMAX, "queue length capped")
+check(not any("مش قادر أستقبل طلب جديد" in t for t in texts()), "a busy chat never refuses a request (no cap)")
+check(len(bot.QUEUE[CID]) == bot.QMAX + 6, "every request the chat sent is kept")
+check((bot.QUEUE[CID][-1]["spec"] or {}).get("tag") == "overflow", "the newest request waits behind the older ones")
+check(len(STORED.get(f"queue/{CID}.json", {}).get("items") or []) == bot.QMAX + 6, "the whole backlog is persisted")
 bot.QUEUE.pop(CID, None); bot._queue_save(CID); bot.active.pop(CID, None)
 
 # 8) builder crash releases the chat and pumps the next item

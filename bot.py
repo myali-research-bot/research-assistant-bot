@@ -775,14 +775,46 @@ QUEUE = {}
 ORDER_MSG = {}   # (cid, qid) -> the one card message that walks with the order: received, running, done or failed
 ORDER_OF = {}    # cid -> (qid, label) of the order running right now, so a delay can be said on its own card
 QLOCK = threading.Lock()
-QMAX = 10
+QMAX = 10          # the most a chat's own backlog is shown as one block; a request is never refused at it (see start_or_queue)
+_QPEND = {}        # cid -> True while a refused queue write is still being retried
+_QLOCK2 = threading.Lock()
+def _queue_items(cid):
+    """A copy of the chat's queue that can be written without racing the queue it came from."""
+    try: return json.loads(json.dumps(QUEUE.get(cid) or []))
+    except Exception: return []
 def _queue_save(cid):
-    """Persist the chat's queue so a restart never loses it (durable store, like jobs)."""
+    """Persist the chat's queue so a restart never loses it (durable store, like jobs).
+    The queue is the only copy of a request that has not run yet, so a store that refuses the write (rate limit,
+    network) is retried in the background until it lands instead of being given up on."""
+    items = _queue_items(cid)
     try:
-        items = QUEUE.get(cid) or []
-        if items: store.put(f"queue/{cid}.json", {"cid": cid, "items": items})
-        else: store.delete(f"queue/{cid}.json")
-    except Exception: _elog()
+        if items: ok = bool(store.put(f"queue/{cid}.json", {"cid": cid, "items": items}))
+        else: store.delete(f"queue/{cid}.json"); ok = True
+    except Exception:
+        _elog(); ok = False
+    if not ok: _queue_retry(cid)
+    return ok
+def _queue_retry(cid, first_wait=5.0):
+    """Keep trying to write this chat's queue until the store takes it. One retry loop per chat, growing wait, never raises."""
+    with _QLOCK2:
+        if _QPEND.get(cid): return False
+        _QPEND[cid] = True
+    def _go():
+        wait = first_wait
+        try:
+            while True:
+                time.sleep(wait)
+                items = _queue_items(cid)
+                try:
+                    ok = bool(store.put(f"queue/{cid}.json", {"cid": cid, "items": items})) if items else True
+                    if not items: store.delete(f"queue/{cid}.json")
+                except Exception: ok = False
+                if ok: return
+                wait = min(wait * 2, 300.0)
+        finally:
+            with _QLOCK2: _QPEND.pop(cid, None)
+    threading.Thread(target=_go, daemon=True).start()
+    return True
 SNAP_MAX_BYTES = 4000          # one snapshot is a few hundred bytes; anything bigger is shortened, never sent whole
 SNAP_KEEP = 10                 # the last ten orders only: the snapshot is a state board, not an archive
 SNAP_ROWS = {}                 # cid -> the rows last sent, kept in memory so the store gets no write for this at all
@@ -1298,11 +1330,14 @@ _HEAVY_LAST = {}   # cid -> when that customer last had a heavy build start
 def _next_heavy_head():
     """The heavy request that goes next: the customer whose turn it is, not the oldest job in the system.
     Turns are ordered by who last had a heavy build start, so one customer's backlog interleaves with everyone
-    else's instead of running as a block. The same customer twice in a row only when nobody else is waiting."""
+    else's instead of running as a block. The same customer twice in a row only when nobody else is waiting.
+    A request waiting for capacity is not in the running for the slot, so it never holds it against anyone else."""
     best, best_key = None, None
+    now = time.time()
     for c, q in QUEUE.items():
         if not q or q[0]["fn"] not in HEAVY_FNS: continue
         it = q[0]
+        if float(it.get("defer_until") or 0) > now: continue
         key = (_HEAVY_LAST.get(c, 0.0), it.get("ts") or 0.0, str(c))
         if best_key is None or key < best_key: best, best_key = it, key
     return best
@@ -1328,6 +1363,11 @@ def _exec_item(cid, item):
         elif paid and item["fn"] != "job": CU.finish(cid, paid, CU.OUTCOME.pop(cid, False))
         if not W["dead"] and item.get("qid"):
             _order_note(cid, item["qid"], item.get("label") or "", "done", nxt="الملفات وصلتك في رسالة لوحدها.")
+    except llm.CapacityError as ex:
+        # the work is fine, the capacity is not: keep the request and come back to it. Never a failure, never "send it again".
+        if W["dead"]: return
+        active.pop(cid, None)
+        _defer_item(cid, item, str(ex))
     except Exception:
         if W["dead"]: return
         _elog(); active.pop(cid, None)
@@ -1346,6 +1386,33 @@ def _exec_item(cid, item):
         if item["fn"] in HEAVY_FNS:
             with QLOCK: HEAVY_ACT[0] = max(0, HEAVY_ACT[0] - 1)
             _pump_all()
+DEFER_FIRST = 30 * 60      # first wait when a request finds no capacity
+DEFER_CAP = 12 * 3600      # longest wait between two tries
+DEFER_MAX = 8              # tries after which the customer is told the truth in plain words (the request stays kept)
+def _defer_item(cid, item, why=""):
+    """No capacity right now (the daily quota is spent, or no provider is allowed to see this file): keep the request and
+    run it later. The request is not a failure and the customer is never asked to send it again; it goes back in front of
+    the queue so anything they sent after it does not overtake it."""
+    item = dict(item or {})
+    tries = int(item.get("tries") or 0) + 1
+    wait = min(DEFER_FIRST * (2 ** (tries - 1)), DEFER_CAP)
+    item["tries"] = tries
+    item["defer_until"] = time.time() + wait
+    item["defer_why"] = " ".join(str(why or "").split())[:160]
+    with QLOCK:
+        QUEUE.setdefault(cid, []).insert(0, item)
+    _queue_save(cid)
+    try: watchdog.release_holds(CU, (item.get("spec") or {}).get("_paid"))   # nothing is charged for a request that has not run
+    except Exception: _elog()
+    if item.get("qid"):
+        _order_note(cid, item["qid"], item.get("label") or "", "received",
+                    nxt="الطلب محفوظ ومش هيتلغى: مفيش سعة كافية دلوقتي، وهيتنفذ تلقائي بعد شوية.")
+    else:
+        send(cid, "⏳ طلبك محفوظ ومش هيتلغى: مفيش سعة كافية دلوقتي، وهيتنفذ تلقائي بعد شوية. مش محتاج تبعت حاجة تاني.")
+    if tries == DEFER_MAX:
+        send(cid, "⏳ الطلب لسه محفوظ عندي، بس التنفيذ اتأخر أكتر من المتوقع. مش محتاج تبعت حاجة تاني، وهيتنفذ أول ما تتوفر السعة.")
+    _pump_later(cid, wait)
+    return True
 
 
 def _pump_all():
@@ -1353,22 +1420,43 @@ def _pump_all():
     for c in list(QUEUE):
         try: _pump_queue(c)
         except Exception: _elog()
+_PUMP_TIMERS = {}   # cid -> the timer that will try this chat again when its waiting request is due
+def _pump_later(cid, wait):
+    """Come back to this chat when the request it is holding is due. One timer per chat, never raises."""
+    wait = max(1.0, min(float(wait), 12 * 3600.0))
+    with _QLOCK2:
+        if _PUMP_TIMERS.get(cid): return False
+        t = threading.Timer(wait, _pump_due, args=(cid,))
+        t.daemon = True
+        _PUMP_TIMERS[cid] = t
+    t.start()
+    return True
+def _pump_due(cid):
+    with _QLOCK2: _PUMP_TIMERS.pop(cid, None)
+    try: _pump_queue(cid)
+    except Exception: _elog()
 def _pump_queue(cid):
-    """Start the next queued request when the chat goes idle; each result is sent when done."""
+    """Start the next queued request when the chat goes idle; each result is sent when done.
+    A request that was put back for lack of capacity waits for its own turn in time and is then tried again."""
     with QLOCK:
         if cid in active: return
         q = QUEUE.get(cid) or []
         if not q: return
-        if q[0]["fn"] in HEAVY_FNS:
-            if HEAVY_ACT[0] >= HEAVY_MAX or _next_heavy_head() is not q[0]: return   # wait for the heavy slot and for this customer's turn
+        head = q[0]
+        wait = float(head.get("defer_until") or 0) - time.time()
+        if wait > 0:
+            _pump_later(cid, wait)
+            return
+        if head["fn"] in HEAVY_FNS:
+            if HEAVY_ACT[0] >= HEAVY_MAX or _next_heavy_head() is not head: return   # wait for the heavy slot and for this customer's turn
             HEAVY_ACT[0] += 1
             _HEAVY_LAST[cid] = time.time()
         item = q.pop(0)
         if q: QUEUE[cid] = q
         else: QUEUE.pop(cid, None)
-        _queue_save(cid)
         active[cid] = {}   # reserve before the thread starts
         if item.get("qid"): ORDER_OF[cid] = (item["qid"], item.get("label") or "")
+    _queue_save(cid)
     if item.get("qid"):
         _order_note(cid, item["qid"], item.get("label") or "", "running", nxt="هبعتلك الملفات في رسالة لوحدها أول ما تخلص.")
     else:
@@ -1385,28 +1473,23 @@ def start_or_queue(cid, fn_name, spec, label):
     except Exception: _elog()
     with QLOCK:
         heavy_free = fn_name not in HEAVY_FNS or (HEAVY_ACT[0] < HEAVY_MAX and _next_heavy_head() is None)
-        if cid not in active and heavy_free:
+        # a chat that still has a request waiting keeps its order: the new request goes behind it, even when the waiting
+        # one was put back for lack of capacity. Otherwise a later tap would jump ahead of an older request.
+        if cid not in active and heavy_free and not QUEUE.get(cid):
             active[cid] = {}   # atomic check+reserve
             if fn_name in HEAVY_FNS:
                 HEAVY_ACT[0] += 1
                 _HEAVY_LAST[cid] = time.time()   # this customer just had a heavy build: their next one goes behind everyone waiting
             queued = False
         else:
+            # no cap here: a request that was sent is never refused and never dropped, however busy the bot is
             q = QUEUE.setdefault(cid, [])
-            if len(q) >= QMAX:
-                queued = "full"
-            else:
-                qid = f"q{int(time.time() * 1000)}"
-                q.append({"qid": qid, "fn": fn_name, "spec": spec, "label": label, "ts": time.time()})
-                _queue_save(cid)
-                queued = True
-                n = len(q)
-    if queued == "full":
-        send(cid, UI.fail("مش قادر أستقبل طلب جديد دلوقتي",
-                          "عندي عدد الطلبات اللي أقدر أشغّلها في نفس الوقت، وكلها شغالة.",
-                          "استنى شوية وابعت الطلب تاني، والطلب ده ماتسجلش."))
-        return True
+            qid = f"q{int(time.time() * 1000)}"
+            q.append({"qid": qid, "fn": fn_name, "spec": spec, "label": label, "ts": time.time()})
+            queued = True
+            n = len(q)
     if queued:
+        _queue_save(cid)      # outside the lock: a slow store write never holds up the next customer
         _order_note(cid, qid, label, "received", nxt="هبدأ فيه أول ما الشغل اللي قبله يخلص، وهبعتلك أول ما يبدأ.",
                     rows=[[("❌ إلغاء الطلب", "qcx:" + qid)], [("📦 طلباتي", "o:orders")]])
         return True
@@ -1521,6 +1604,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
                 _build = engine_flag.pick(pipeline.build, pipeline.build_with_engine, cid)
                 res = _build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
                                      {"university": job.get("university") if job.get("university") != "-" else "", "faculty": job.get("faculty") if job.get("faculty") != "-" else "", "logo": logo_for(job.get("university")), **cover_meta(job)}, tempfile.mkdtemp(), prog, cache, avoid=_avoid, custom=job.get("custom")); break
+            except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
             except llm.LLMError as ex:
                 print("LLMError:", ex, flush=True)
                 if nw >= len(waits) or time.time() > deadline: raise
@@ -1553,6 +1637,7 @@ def run_job(cid, job, jid=None, cache0=None, resumed=0):
         except Exception: _elog()
         CU.OUTCOME[cid] = True
         rate_ask(cid, "job")
+    except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
     except llm.LLMError:
         send(cid, "⏸️ التجهيز وقف مؤقتاً لظرف خارجي عنّا ومقدرتش أكمّل الملف ده. ماتخصمش منك حاجة. جرّب تاني بعد شوية من القائمة، وهبدأ الطلب من الأول.")
     except Exception:
