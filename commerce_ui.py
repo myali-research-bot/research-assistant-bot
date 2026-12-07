@@ -952,7 +952,10 @@ def statement_text(acct, who=""):
     return "\n".join((B._RLM + l) if l else "" for l in L)
 def statement(cid):
     role = get_role(cid)
-    if role == "m" and not acct_of(cid): return merchant_entry(cid)
+    if role == "m":
+        _st, _no = acct_state(cid)
+        if _st == "error": return _gate_refuse(cid, "acct_unreadable")
+        if not _no: return merchant_entry(cid)
     acct, who = wallet(cid), ""   # one ledger for the person: the account, never a second empty wallet
     if acct is None: return _refuse_no_wallet(cid)
     try: txt = statement_text(acct, who)
@@ -1102,10 +1105,13 @@ def on_cb(cid, v):
     if k == "rq":
         B.state[cid] = {"await": f"cm:name:{rest}"}; return say(cid, "اختار اسم لحسابك (حروف وأرقام، عربي أو إنجليزي، من 3 لـ 24 حرف). هتدخل بيه كل مرة.")
     if k == "recharge":
-        if not acct_of(cid): return merchant_entry(cid)
+        _st, _no = acct_state(cid)
+        if _st == "error": return _gate_refuse(cid, "acct_unreadable")
+        if not _no: return merchant_entry(cid)
         return packs_screen(cid, "rc")
     if k == "rc":
-        no = acct_of(cid)
+        _st, no = acct_state(cid)
+        if _st == "error": return _gate_refuse(cid, "acct_unreadable")
         if not no: return merchant_entry(cid)
         P = f"p{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
         return ask_shot(cid, {"id": P, "cid": cid, "kind": "recharge", "acct": no, "pack": rest, "egp": C.cfg()["packs"][rest]["egp"], "status": "await_shot", "ts": time.time()})

@@ -268,5 +268,20 @@ C.S = F; CU.store = F; _st.get_checked = F.get_checked; (CU._READ_OK.clear() if 
 st6, _ = CU.acct_state(990)
 chk("failure then success: the next decision reads again and works", st6 == "ok", st6)
 
+# ---- 15. the merchant statement and the recharge path use the same state-aware lookup
+C.S = R; CU.store = R; _st.get = R.get; _st.get_checked = R.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+CU.set_role(991, "m")
+clear(); CU.statement(991)
+t = texts(991)
+chk("merchant statement: a failed read refuses instead of the login screen",
+    len(t) == 1 and "مش شغال" in t[0] and "دخول" not in t[0], t)
+clear(); CU.on_cb(991, "recharge")
+chk("recharge: a failed read refuses", len(texts(991)) == 1 and "مش شغال" in texts(991)[0], texts(991))
+pay_before = [k for k in store_files() if k.startswith("pay/")]
+clear(); CU.on_cb(991, "rc:S")
+chk("recharge pack: a failed read creates no payment record",
+    [k for k in store_files() if k.startswith("pay/")] == pay_before and len(texts(991)) == 1 and "مش شغال" in texts(991)[0], (store_files(), texts(991)))
+C.S = F; CU.store = F; _st.get = F.get; _st.get_checked = F.get_checked; (CU._READ_OK.clear() if hasattr(CU, '_READ_OK') else None)
+
 print("TOTAL", ok + bad, "PASSED", ok, "FAILED", bad)
 sys.exit(1 if bad else 0)
