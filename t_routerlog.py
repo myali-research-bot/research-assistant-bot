@@ -33,9 +33,12 @@ def fake(url, **kw):
              {"x-ratelimit-remaining-requests": "4321", "x-ratelimit-remaining-tokens": "7654"})
 llm.requests.post = fake
 
-llm.ask("SECRET-DOC-TEXT what is in this scan", media=("image/png", b"\x89PNG\r\n\x1a\n" + b"0" * 30))
+# the image row is produced by the call itself: a customer image has no route to Gemini any more (t_filepolicy, t_router),
+# so this checks the log fields on the one call that still carries an image part, without going through ask()
+llm._call("gemini-flash-lite-latest", [{"text": "SECRET-DOC-TEXT what is in this scan"},
+                                       {"inline_data": {"mime_type": "image/png", "data": "iVBORw0KGgo="}}])
 r = rows()
-if not r: fails.append("1: the Gemini image call left no row")
+if not r: fails.append("1: the image call left no row")
 else:
     e = r[0]
     if e.get("kind") != "primary": fails.append(f"1: kind not recorded: {e.get('kind')!r}")

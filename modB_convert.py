@@ -538,6 +538,7 @@ def _ocr_page(pdf, page, deadline):
             if txt and txt.strip():
                 return re.sub(r"[*`]{1,3}", "", txt).strip()
             time.sleep(2)
+        except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
         except llm.LLMError:
             time.sleep(4 * (attempt + 1))
         except Exception:
@@ -997,6 +998,7 @@ def _ask_retry(prompt, deadline, tries=3):
             r = llm.ask(prompt, system=_SYS, temperature=0.3, timeout=90, fc="convert")
             if r and r.strip():
                 return r.strip()
+        except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
         except llm.LLMError:
             time.sleep(5 * (i + 1))
         except Exception:

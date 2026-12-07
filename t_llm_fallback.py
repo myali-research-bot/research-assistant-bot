@@ -42,14 +42,21 @@ check(any("groq" in u for u in CALLS), "groq host called")
 r = llm.ask("give json", json_mode=True)
 check(r == {"a": 1}, "json_mode parsed from fenced fallback output")
 
-# 4) a customer's image may only reach a provider the router allows: never a DENY member
+# 4) a customer's image may only reach a provider the router allows. With no allowed provider the call is REFUSED and
+# nothing is sent. This check used to assert the opposite - that the image reached generativelanguage.googleapis.com -
+# which was exactly the behaviour that broke the file policy: router.py:6 says "Only the providers in FILE_PROVIDERS may
+# serve it ... Nothing else is ever tried, whatever the config says", router.py:15 puts gemini in DENY, and llm.py:67
+# refuses a tagged call at the Gemini key. Every image path in this bot starts from a file the customer uploaded
+# (bot.py media_of, ocr_layout, modB_convert), so no legitimate case needs Gemini. Replaced, not removed.
 os.environ.pop("GROQ_API_KEY", None); os.environ["OPENROUTER_API_KEY"] = "or"; os.environ["NVIDIA_API_KEY"] = "nv"
 llm.PFAIL.clear(); CALLS.clear(); llm.FAIL.clear()
+raised = None
 try:
     llm.ask("x", media=("image/png", b"123")); check(False, "image with only denied providers raises")
-except llm.LLMError: check(True, "image with only denied providers raises")
+except llm.LLMError as ex: raised = ex; check(True, "image with only denied providers raises")
 hosts = sorted({u.split("/")[2] for u in CALLS})
-check(hosts == ["generativelanguage.googleapis.com"], "image never sent to a provider on the router deny list " + str(hosts))
+check(hosts == [], "image refused when no allowed provider exists " + str(hosts))
+check(isinstance(raised, llm.CapacityError), "the refusal is a capacity error, so the request waits instead of failing " + type(raised).__name__)
 check(not any("openrouter" in u or "nvidia" in u for u in CALLS), "no call to openrouter or nvidia for an image " + str(CALLS))
 # the decision itself, with no network at all
 import router as _r

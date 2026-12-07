@@ -688,6 +688,7 @@ def _ask_retry(prompt, tries=2, wait=4, **kw):
     for k in range(tries):
         try:
             return llm.ask(prompt, fc="grammar", **kw)
+        except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
         except llm.LLMError as e:
             last = e
             if k < tries - 1:
@@ -786,6 +787,7 @@ def _llm_plan(doc, instruction, forced):
     )
     try:
         data = _parse_json(_ask_retry(prompt, json_mode=True, temperature=0.1, timeout=40))
+    except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
     except llm.LLMError:
         return None
     if not isinstance(data, dict):
@@ -861,6 +863,7 @@ def _rewrite_text(doc, mode, instruction, original, notes, heading=""):
                 mode, _RULES_TXT, _context(doc), instruction.replace("\n", " "), heading, " ".join(allowed) or "none", goal, original))
         try:
             out = _strip_md(_ask_retry(prompt, temperature=0.5, timeout=90))
+        except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
         except llm.LLMError:
             notes.append("تعذر تعديل «%s» لانشغال النموذج، تُرك كما هو." % (heading or "القسم"))
             return original
@@ -928,6 +931,7 @@ def edit_doc(doc, instruction, section=None, progress=lambda msg: None):
         progress("✍️ أكتب القسم الجديد...")
         try:
             data = _parse_json(_ask_retry(prompt, json_mode=True, temperature=0.6, timeout=90))
+        except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
         except llm.LLMError:
             data = None
         if not isinstance(data, dict) or not str(data.get("text", "")).strip():
@@ -1296,6 +1300,7 @@ def grammar_check(text, lang="auto", progress=lambda msg: None, workdir=None, us
         ctext = "\n\n".join(rule_pars[i] for i in idxs)
         try:
             data = _parse_json(_ask_retry(_grammar_prompt(ctext, lang), tries=3, wait=5, json_mode=True, temperature=0.1, timeout=90))
+        except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
         except llm.LLMError:
             return idxs, "busy"
         if not isinstance(data, dict) or not isinstance(data.get("changes"), list):

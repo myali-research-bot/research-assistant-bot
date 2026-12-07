@@ -43,7 +43,8 @@ ZDR = dict(ALLKEYS, GROQ_ZDR_CONFIRMED="1", ROUTER_FILES="1")
 IMG = ("image/png", b"\x89PNGfake")
 
 def ok_all(h, m, n, body): return gem_ok() if "googleapis" in h else oai_ok()
-# ---------------- tagged
+# ---------------- tagged: a customer's file only ever reaches an allowed provider, and never Gemini
+def allowed_only(calls): return set(c[0] for c in calls) <= {"api.groq.com", "api.cloudflare.com"}
 llm, calls = load("patched", ok_all, ALL)
 r = llm.ask("hello", fc=True)
 check("tagged text, ZDR flag off: served by Cloudflare only", [c[0] for c in calls] == ["api.cloudflare.com"] and r == "ok", str(calls))
@@ -53,73 +54,63 @@ check("tagged text, ZDR on: Groq first", [c[0] for c in calls] == ["api.groq.com
 def groq429(h, m, n, b): return Resp(429, text="rate") if "groq" in h else oai_ok()
 llm, calls = load("patched", groq429, ZDR)
 r = llm.ask("hello", fc=True)
-check("tagged text, Groq 429: fails over to Cloudflare, nothing else", [c[0] for c in calls][-1] == "api.cloudflare.com" and not bad_hosts(calls) and set(c[0] for c in calls) <= {"api.groq.com", "api.cloudflare.com"}, str(calls))
-llm, calls = load("patched", ok_all, ZDR)
-llm.ask("describe", media=IMG, fc=True)
-check("tagged image: no compliant provider (image kind empty): old route, counted legacy", "api.cloudflare.com" not in [c[0] for c in calls] and [c[0] for c in calls][:1] == ["generativelanguage.googleapis.com"] and sum(v.get("legacy", 0) for v in llm.router.tag_summary().values()) == 1, str(calls))
+check("tagged text, Groq 429: fails over to Cloudflare, nothing else", [c[0] for c in calls][-1] == "api.cloudflare.com" and allowed_only(calls), str(calls))
 def allfail(h, m, n, b): return Resp(503, text="down")
-for env, nm in ((ALL, "no ZDR"), (ZDR, "ZDR")):
-    for media in (None, IMG):
-        llm, calls = load("patched", allfail, env)
-        notes = []; llm.on_wait[0] = notes.append
-        try: llm.ask("p", media=media, fc=True, json_mode=bool(media is None)); ok = False
-        except llm.LLMError: ok = True
-        if media is None:
-            gem = [c for c in calls if "googleapis" in c[0]]
-            check("tagged text all-fail (%s): after one pass over compliant providers the old route is tried (Gemini), then raises only if that fails too" % nm, ok and len(gem) > 0 and calls[0][0] in ("api.groq.com", "api.cloudflare.com"), str(calls[:3]))
-            ts = llm.router.tag_summary().get("files", {})
-            check("tagged text all-fail (%s): counted failed + text_fallback, logged loudly" % nm, ts.get("failed") == 1 and ts.get("text_fallback") == 1 and any(r["provider"] == "TEXT_FALLBACK" for r in llm.router.RING))
-            llm, calls = load("patched", lambda h, m, n, bd: Resp(503, text="x") if ("groq" in h or "cloudflare" in h) else (gem_ok("from-gemini") if "googleapis" in h else oai_ok()), env)
-            check("tagged text, compliant providers down, Gemini up (%s): user gets the answer, not an error" % nm, llm.ask("hello", fc="tx") == "from-gemini" and not [c for c in calls if any(h in c[0] for h in ("nvidia", "openrouter", "mistral"))])
-        else:   # image kind has no compliant provider now: the old route runs, counted legacy
-            check("tagged all-fail (%s, image): old route raises LLMError, counted legacy not failed" % nm, ok and llm.router.tag_summary().get("files", {}).get("legacy") == 1 and not llm.router.tag_summary().get("files", {}).get("failed"))
-# SAFE DEGRADE: no compliant provider available for the kind -> exactly today's route, logged loudly, counted
-for media in (("audio/ogg", b"x"), ("application/pdf", b"x")):
-    a, b = [], []
-    llm, calls = load("patched", gem_ok_fn := (lambda h, m, n, bd: gem_down(h, m, n, bd)) if False else (lambda h, m, n, bd: Resp(503, text="x") if "googleapis" in h else oai_ok()), ALL)
-    try: llm.ask("p", media=media, fc="tagx")
-    except Exception: pass
-    tagged_seq = list(calls)
-    llm2, calls2 = load("patched", lambda h, m, n, bd: Resp(503, text="x") if "googleapis" in h else oai_ok(), ALL)
-    try: llm2.ask("p", media=media)
-    except Exception: pass
-    check("no compliant provider for %s: tagged call runs exactly as untagged (%d calls)" % (media[0], len(tagged_seq)), tagged_seq == list(calls2) and len(tagged_seq) > 0)
-    check("  ... and it is counted as legacy and logged loudly", llm.router.tag_summary().get("tagx", {}).get("legacy") == 1 and any(r["provider"] == "LEGACY" for r in llm.router.RING))
-for env, nm in ((ALLOFF, "all keys + ZDR flag but ROUTER_FILES unset"), (dict(ALLOFF, GROQ_ZDR_CONFIRMED="1"), "ZDR flag only")):
-    for media in (None, IMG, ("audio/ogg", b"x")):
-        a, b = [], []
-        for fcv in ("sw", False):
-            llm, calls = load("patched", lambda h, m, n, bd: Resp(503, text="x") if "googleapis" in h else oai_ok(), env)
-            try: llm.ask("p", media=media, fc=fcv)
-            except Exception: pass
-            (a if fcv else b).extend(calls)
-        check("master switch off (%s, media=%s): tagged == untagged call for call" % (nm, media and media[0]), a == b and len(a) > 0)
-llm, calls = load("patched", ok_all, {"GEMINI_API_KEY": "g"})
-r = llm.ask("p", fc="nokeys")
-check("nothing compliant configured at all: old route (Gemini) answers instead of failing", r == "ok" and [c[0] for c in calls] == ["generativelanguage.googleapis.com"] and llm.router.tag_summary()["nokeys"]["legacy"] == 1)
-llm, calls = load("patched", ok_all, ALL)
-llm.ask("p", fc="cnt"); llm.ask("p", fc="cnt")
-check("per-tag counter: served counted per tag", llm.router.tag_summary()["cnt"]["served"] == 2)
-llm, calls = load("patched", ok_all, ALL)
+
+# no provider may see an image: the call waits instead of leaving
 llm, calls = load("patched", ok_all, ZDR)
-for fn in (lambda: llm.audio_try("gemini-3.5-flash", "p", ("audio/ogg", b"x"), fc=True), lambda: llm.text_try("gemini-3.5-flash", "p", fc=True)):
+try: llm.ask("describe", media=IMG, fc=True); ok = False
+except llm.CapacityError: ok = True
+check("tagged image: no allowed provider for images -> CapacityError, nothing sent", ok and not calls, str(calls))
+
+# every allowed provider down, Gemini healthy: the file still does not leave
+llm, calls = load("patched", lambda h, m, n, b: Resp(503, text="x") if ("groq" in h or "cloudflare" in h) else gem_ok("from-gemini"), ZDR)
+try: llm.ask("hello", fc="tx"); ok = False
+except llm.CapacityError: ok = True
+check("tagged text, allowed providers down, Gemini up: CapacityError, Gemini never asked",
+      ok and len(calls) > 0 and not [c for c in calls if "googleapis" in c[0]], str(calls))
+
+# nothing configured at all (the master switch off, or no keys)
+llm, calls = load("patched", ok_all, {"GEMINI_API_KEY": "g"})
+try: llm.ask("p", fc="nokeys"); ok = False
+except llm.CapacityError: ok = True
+check("nothing allowed configured at all: CapacityError, Gemini not called", ok and not calls, str(calls))
+for media in (("audio/ogg", b"x"), ("application/pdf", b"x")):
+    llm, calls = load("patched", ok_all, ALL)
+    try: llm.ask("p", media=media, fc="tagx"); ok = False
+    except llm.CapacityError: ok = True
+    check("no allowed provider for %s: CapacityError, nothing sent" % media[0], ok and not calls, str(calls))
+for env, nm in ((ALLOFF, "all keys + ZDR flag but ROUTER_FILES unset"), (dict(ALLOFF, GROQ_ZDR_CONFIRMED="1"), "ZDR flag only")):
+    llm, calls = load("patched", ok_all, env)
+    try: llm.ask("p", fc="sw"); ok = False
+    except llm.CapacityError: ok = True
+    check("master switch off (%s): a tagged call waits, nothing sent" % nm, ok and not calls, str(calls))
+
+# a photo without the file tag: never Gemini, only a provider that is allowed to see files (or it waits)
+llm, calls = load("patched", ok_all, ALLOFF)
+llm.ask("p", media=IMG)
+check("untagged media: answered by an allowed provider only, never Gemini",
+      len(calls) > 0 and allowed_only(calls) and not [c for c in calls if "googleapis" in c[0]], str(calls))
+llm, calls = load("patched", ok_all, {"GEMINI_API_KEY": "g"})
+try: llm.ask("p", media=IMG); ok = False
+except llm.CapacityError: ok = True
+check("untagged media with nothing allowed: waits, Gemini not called", ok and not calls, str(calls))
+
+# audio_try / text_try carry a file when fc: no allowed route means waiting, never Gemini
+llm, calls = load("patched", ok_all, {"GEMINI_API_KEY": "g"})
+for fn, nm in ((lambda: llm.audio_try("gemini-3.5-flash", "p", ("audio/ogg", b"x"), fc=True), "audio_try"),
+               (lambda: llm.text_try("gemini-3.5-flash", "p", fc=True), "text_try")):
+    try: fn(); ok = False
+    except llm.CapacityError: ok = True
+    check("no allowed route: %s with fc waits, Gemini not called" % nm, ok and not calls, str(calls))
+llm, calls = load("patched", ok_all, ZDR)
+for fn, nm in ((lambda: llm.audio_try("gemini-3.5-flash", "p", ("audio/ogg", b"x"), fc=True), "audio_try"),
+               (lambda: llm.text_try("gemini-3.5-flash", "p", fc=True), "text_try")):
     try: fn(); ok = False
     except llm.LLMError: ok = True
-    check("compliant route exists (ZDR on): audio_try/text_try with fc raise and call nothing", ok and not calls)
-llm, calls = load("patched", ok_all, {"GEMINI_API_KEY": "g"})
-check("no compliant route: audio_try/text_try with fc run on Gemini as today", llm.audio_try("m", "p", ("audio/ogg", b"x"), fc=True) == "ok" and llm.text_try("m", "p", fc=True) == "ok" and len(calls) == 2)
-llm, calls = load("patched", ok_all, ALL)
-try: llm._call("gemini-3.5-flash", [{"text": "x"}], tag="files"); ok = False
-except llm.LLMError: ok = True
-check("_call refuses a tagged call at the Gemini key", ok and not calls)
-llm, calls = load("patched", ok_all, ALL)
-llm.requests.post = lambda url, **k: (calls.append((host(url), None, "")), Resp(200, {"text": "hi"}))[1]
-check("audio_fallback fc, no ZDR flag: same as today (Groq Whisper)", llm.audio_fallback(("audio/mpeg", b"x"), fc=True) == "hi" and [c[0] for c in calls] == ["api.groq.com"])
-llm, calls = load("patched", ok_all, ZDR)
-def wh(h, m, n, b): return Resp(200, {"text": "hi"})
-llm.requests.post = lambda url, **k: (calls.append((host(url), None, "")), Resp(200, {"text": "hi"}))[1]
-check("audio_fallback fc with ZDR: Groq Whisper only", llm.audio_fallback(("audio/mpeg", b"x"), fc=True) == "hi" and [c[0] for c in calls] == ["api.groq.com"])
-# every host, every kind, many fault patterns, tagged: never excluded
+    check("allowed route exists: %s with fc hands over to it and calls nothing itself" % nm, ok and not calls, str(calls))
+
+# every host, every kind, many fault patterns, tagged: never an excluded provider
 import random
 random.seed(7)
 viol = 0; total = 0
@@ -128,15 +119,10 @@ for env in (ALL, ZDR):
         rnd = random.Random(seed)
         def chaos(h, m, n, b, rnd=rnd): return rnd.choice([oai_ok(), Resp(429, text="x"), Resp(500, text="x"), Resp(401, text="x"), gem_ok()])
         llm, calls = load("patched", chaos, env)
-        for media in (None,):   # image kind is intentionally empty (old route), so only text is chaos-tested for exclusion
-            try: llm.ask("p", media=media, fc="chaos", json_mode=(seed % 2 == 0))
-            except Exception: pass
-        pre = []
-        for c in calls:
-            if "googleapis" in c[0]: break      # from the first Gemini call on, the text fallback (old route) is running by design
-            pre.append(c)
-        total += len(calls); viol += len(bad_hosts(pre))
-check("chaos: %d tagged-run calls over 80 runs (text), 0 to Gemini/NVIDIA/OpenRouter/Mistral before the text fallback starts" % total, viol == 0 and total > 0)
+        try: llm.ask("p", fc="chaos", json_mode=(seed % 2 == 0))
+        except Exception: pass
+        total += len(calls); viol += len(bad_hosts(calls))
+check("chaos: %d tagged calls over 80 runs, 0 to Gemini/NVIDIA/OpenRouter/Mistral" % total, viol == 0 and total > 0)
 # ---------------- config
 import router
 router.DEFAULT  # noqa
@@ -177,7 +163,6 @@ def trunc(h, m, n, b): return Resp(200, {"candidates": [{"content": {"parts": [{
 def jsonok(h, m, n, b): return gem_ok('{"a":1}') if "googleapis" in h else oai_ok('{"b":2}')
 scen = [("Gemini healthy", ALL, ok_all, {}), ("Gemini outage, Groq answers", ALL, gem_down, {}), ("Gemini per-day 429", ALL, gem_day, {}),
         ("mixed faults", ALL, mixed, {}), ("truncated then ok", ALL, trunc, {}), ("json_mode", ALL, jsonok, {"json_mode": True}),
-        ("image (media)", ALL, gem_down, {"media": IMG}), ("audio media", ALL, gem_down, {"media": ("audio/ogg", b"x")}),
         ("only Gemini key", {"GEMINI_API_KEY": "g"}, gem_down, {"budget": 1}), ("no fallback keys, healthy", {"GEMINI_API_KEY": "g"}, ok_all, {}),
         ("all down", ALL, allfail, {"budget": 5}), ("system+temperature", ALL, gem_down, {"system": "s", "temperature": 0.1, "timeout": 30})]
 for nm, env, mode, kw in scen:

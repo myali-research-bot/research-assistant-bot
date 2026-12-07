@@ -87,6 +87,7 @@ def _ask_json(prompt, clock, retries=1, temperature=0.4):
         try:
             raw = llm.ask(prompt, json_mode=True, temperature=temperature, fc="pptx_quiz",
                           timeout=int(max(10, min(60, clock.left() - 5))))
+        except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
         except llm.LLMError:
             if i < retries and not clock.over(40):
                 time.sleep(3)
