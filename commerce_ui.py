@@ -77,12 +77,10 @@ OWNER_FREE = os.environ.get("OWNER_FREE", "1").strip() != "0"   # the owner's ow
 
 
 def active_for(cid):
-    try:
-        if not store.ON: return False
-        c = C.cfg()
-        return (cid == B.OWNER) if c.get("owner_test_mode", True) else True
-    except Exception:
-        return False
+    """Charging on/off for this chat. Delegates to active_state so there is one place that reads the config;
+    a check that could not run answers False here (the money path uses active_state and refuses instead)."""
+    st, v = active_state(cid)
+    return bool(v) if st == "ok" else False
 
 
 def signup_on():
@@ -190,10 +188,33 @@ def pay_numbers():
 
 
 # ------------------------------------------------------------------ gate (before a request is created)
+def _gate_refuse(cid, why):
+    """A check that decides money could not run: refuse, never grant. Nothing is charged, no order is created and
+    no engine starts. The reason goes to the log with no ids and no numbers; the customer gets one plain line."""
+    try: print("GATE_REFUSED", why, flush=True)
+    except Exception: pass
+    try: alert("شاشة السعر اتوقفت: " + why)
+    except Exception: pass
+    try: say(cid, "معلش، التحقق من حسابك مش شغال دلوقتي، فمش هستلم الطلب عشان محدش يتحاسب بالغلط. جرّب تاني بعد شوية.")
+    except Exception: pass
+    return True
+
+
+def active_state(cid):
+    """('ok', True/False) when the check actually ran; ('error', None) when it could not run at all.
+    Anything that decides money must treat 'error' as a refusal, never as 'free'."""
+    try:
+        if not store.ON: return "error", None
+        c = C.cfg()
+        return "ok", ((cid == B.OWNER) if c.get("owner_test_mode", True) else True)
+    except Exception:
+        return "error", None
+
+
 def gate(cid, fn, spec, label):
     """True = this request was taken over (price screen etc.); False = go on as usual (free)."""
     try:
-        if not store.ON or spec.get("_paid"): return False     # no store, nothing to charge against (offline)
+        if spec.get("_paid"): return False     # already paid for: nothing left to decide here
         svc = service_of(fn, spec)
         if fn == "job" and ((spec.get("job") or {}).get("type") in ("master", "phd")
            or any(j.get("type") in ("master", "phd") for j in (spec.get("jobs") or []))):
@@ -206,12 +227,16 @@ def gate(cid, fn, spec, label):
             say(cid, "الخدمة دي لسه سعرها مش متحدد عندنا، فمش هينفع أنفذها دلوقتي عشان محدش يتحاسب بالغلط.\nكلّمني وأنا أقولك السعر وأفعّلها لك.")
             return True
         if OWNER_FREE and cid == B.OWNER: return False   # the owner's own account never reaches a hold or a ledger entry
+        # a paid request with no reachable store is a doubt, not a free run: refuse and say so
+        if not store.ON: return _gate_refuse(cid, "store_off")
         # a merchant without an account must log in first, even while owner-test mode keeps everyone else free:
         # a merchant pays from a balance, so a free run for one is work given away
         if get_role(cid) == "m" and not acct_of(cid):
             PENDING[cid] = {"fn": fn, "spec": spec, "label": label}; merchant_entry(cid); return True
         # a merchant who paid for a balance is charged even while owner-test mode keeps everyone else free
-        if not active_for(cid) and not (get_role(cid) == "m" and acct_of(cid)): return False
+        _st, _act = active_state(cid)
+        if _st == "error": return _gate_refuse(cid, "active_check_failed")   # the check itself failed: refuse
+        if not _act and not (get_role(cid) == "m" and acct_of(cid)): return False
         if get_role(cid) == "m" and not acct_of(cid):
             PENDING[cid] = {"fn": fn, "spec": spec, "label": label}; merchant_entry(cid); return True
         role = get_role(cid)
@@ -897,6 +922,8 @@ def how_billing_text():
 def how_billing(cid):
     B.ask(cid, how_billing_text(), [[("🎓 خدمات الطلاب", "cm:role:s")], [("🏪 خدمات التجار (خصم 40%)", "cm:role:m")]])
 def home(cid):
+    if not store.ON:   # the account and the wallet cannot be read: say it, never show an empty account as if it were the truth
+        return say(cid, "معلش، قاعدة البيانات مش متاحة دلوقتي فمش قادر أقرأ حسابك. حسابك ورصيدك زي ما هما، جرّب تاني بعد شوية.")
     role = get_role(cid)
     if role is None: return first_screen(cid)
     sw = [("🔄 تغيير النوع (طالب/تاجر)", "cm:switch")]
