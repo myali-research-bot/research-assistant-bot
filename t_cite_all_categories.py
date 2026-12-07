@@ -97,6 +97,9 @@ ok(joined.count(S["title"]) == 2,
    "the single-source reference is named in the list and again in its own section, and nowhere else",
    joined.count(S["title"]))
 ok(S["title"] not in after, "the single-source reference is not reported as held back", after[:300])
+ok("مصدر واحد بس" not in joined, "the check section does not repeat the single-source reason", joined[-400:])
+ok(sum(1 for t in paras if "مصدر واحد" in t) == 1, "the weaker evidence is said in one place only",
+   [t for t in paras if "مصدر واحد" in t])
 ok("مقدرتش أفحصه" in after, "the reference whose check raised says so", after[:400])
 ok("ماتفحصش" in after, "the reference that was never checked says so", after[:400])
 ok("مسحوب" in after, "the retracted reference carries the Arabic word for retracted", after[:400])

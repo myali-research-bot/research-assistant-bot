@@ -50,6 +50,12 @@ try:
     ok(v.get("single_source_in_list") == 1, "the counts say one reference rests on one source", v)
     ok(v.get("excluded_from_list") == 0, "it is not reported as held back", v)
     ok(v.get("in_list") == 2, "both references are in the list", v)
+    # the reference is named in the list and in its own short section, and nowhere else: the check
+    # section used to repeat the same reason under the same reference a third time
+    joined = "\n".join(paras)
+    ok("مصدر واحد بس" not in joined, "the check section does not repeat the single-source reason", joined[-300:])
+    ok(sum(1 for t in paras if "مصدر واحد" in t) == 1,
+       "the weaker evidence is said in one place only", [t for t in paras if "مصدر واحد" in t])
 except Exception as ex:
     ok(False, "a single-source reference prints with a warning", "%s: %s" % (type(ex).__name__, ex))
 finally:
