@@ -13,6 +13,9 @@ CTX = ("\n\nThe previous part of the same recording ended with the text between 
 MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
 PART_SECONDS = 480          # target length of one part
 WINDOW = 90                 # search +- this many seconds around the target for a silence to cut in
+MIN_PART = 120              # no part shorter than this: a short part gives the model no context to work with
+TAIL = 60                   # the last part is never shorter than this: a few seconds of tail is noise, not a part
+WIDE = 3                    # the cut search widens to +-WIDE*WINDOW, then to one more target, before it gives up
 SINGLE_MAX_BYTES = 14 * 1048576
 RETRY_WAIT = 25            # seconds to wait before retrying the strongest model after a busy/failed answer
 STRONG_TRIES = 3
@@ -53,15 +56,24 @@ def silences(src, ff, timeout=1500):
 
 
 def plan_cuts(sil, total, target=PART_SECONDS, window=WINDOW):
-    """Cut points (seconds) that fall in silences near each target boundary. Never more than `window` away from the ideal point."""
+    """Cut points (seconds), each inside a detected silence whenever the recording has one near the boundary.
+    A cut that lands in speech splits a word in two: each side then hears half a word, and the speech model writes a
+    word nobody said. So the search widens in two steps (to +-WIDE*window, then to one more target ahead) and accepts a
+    longer part before it cuts through speech. Only audio where no silence was detected at all is cut at the ideal
+    point, and that is the same cut the old code made."""
+    sil = [(a, b) for a, b in (sil or []) if b > a]
     cuts, prev, k = [], 0.0, 1
     while total - prev > target + window:
         ideal = prev + target
-        cands = [(a, b) for a, b in (sil or []) if ideal - window <= (a + b) / 2 <= ideal + window and (a + b) / 2 > prev + 120]
-        if cands:
-            a, b = max(cands, key=lambda x: (x[1] - x[0]) - abs((x[0] + x[1]) / 2 - ideal) / 400.0)
-            cut = (a + b) / 2
-        else: cut = ideal
+        lo, hi = prev + MIN_PART, total - TAIL
+        cut = None
+        for reach in (window * WIDE, target):
+            cands = [(a, b) for a, b in sil if lo <= (a + b) / 2.0 <= min(hi, ideal + reach) and (a + b) / 2.0 >= ideal - reach]
+            if cands:
+                a, b = max(cands, key=lambda x: (x[1] - x[0]) - abs((x[0] + x[1]) / 2.0 - ideal) / 400.0)
+                cut = (a + b) / 2.0
+                break
+        if cut is None: cut = min(max(ideal, lo), hi)
         cuts.append(round(cut, 2)); prev = cut; k += 1
         if k > 200: break
     return cuts
