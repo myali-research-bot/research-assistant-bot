@@ -21,6 +21,8 @@ store = types.ModuleType("store")
 store.ON = False
 store._get = lambda p: (None, None)
 store.put = lambda p, d: True
+store.get = lambda p, default=None: default
+store.get_checked = lambda p: (True, None)
 store.delete = lambda p: None
 store.list_jobs = lambda: []
 class Cache(dict):
@@ -43,14 +45,18 @@ def check(c, msg):
     print(("PASS " if c else "FAIL ") + msg); ok += bool(c)
     if not c: sys.exit(1)
 
+_MID=[100]
 def cb(data):
-    bot.on_callback({"message": {"chat": {"id": CID}, "message_id": 5}, "from": {"id": CID}, "id": "q1", "data": data})
+    _MID[0]+=1   # a fresh message id per press: the bot ignores the same button on the same message twice in a row
+    bot.on_callback({"message": {"chat": {"id": CID}, "message_id": _MID[0]}, "from": {"id": CID}, "id": "q1", "data": data})
 def msg(text):
     bot.handle({"chat": {"id": CID}, "from": {"id": CID}, "text": text})
 
-# menu shows the CV button
+# the menu is sectioned: the CV entry lives in the study section (4) and must be reachable from it
 bot.menu(CID)
-check(any("عمل CV" in b for r in sent[-1][2] for b, _ in r), "menu has عمل CV button")
+check(any(d == "sec:4" for r in sent[-1][2] for _b, d in r), "menu offers the study section")
+sent.clear(); cb("sec:4")
+check(any(d == "o:cv" for r in sent[-1][2] for _b, d in r) and any("سيرة ذاتية" in b for r in sent[-1][2] for b, _d in r), "study section has the CV entry")
 
 # start flow
 sent.clear(); cb("o:cv")
@@ -121,6 +127,8 @@ check("01099998888" in [s for s in sent if s[0] == "ask"][-1][1], "edited phone 
 # confirm -> build
 sent.clear()
 cb("cvok")
+t0 = time.time()
+while time.time() - t0 < 60 and len(files) < 2: time.sleep(0.3)   # the build runs on a worker thread
 check(len(files) >= 2, f"CV files built and sent ({len(files)} files)")
 check(any(f.endswith(".docx") for f in files) and any(f.endswith(".pdf") for f in files), "both docx and pdf delivered")
 print(f"ALL {ok} CV-FLOW CHECKS PASSED")
