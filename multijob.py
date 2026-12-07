@@ -259,6 +259,7 @@ def run_batch(cid, spec):
                         res = pipeline.build(job["topic"], job["field"], job["type"], int(job["pages"]), job.get("language") or "ar",
                                              meta, tempfile.mkdtemp(), prog, cache, custom=job.get("custom"))
                         break
+                    except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
                     except llm.LLMError as ex:
                         last_ex = ex
                         if attempt >= len(waits): break
@@ -266,6 +267,7 @@ def run_batch(cid, spec):
                         time.sleep(waits[attempt])
                 if res is None: raise (last_ex or llm.LLMError("no result"))
                 s["res"] = res; s["st"] = "done"; s["last"] = "تم ✅"
+            except llm.CapacityError: raise   # no capacity: keep the request and come back, never fail it
             except llm.LLMError as ex:
                 s["st"] = "fail"; s["why"] = "llm"; s["last"] = "فشل مؤقت: خدمة الذكاء الاصطناعي مشغولة"
                 print("batch job failed (llm)", i, ex, flush=True)

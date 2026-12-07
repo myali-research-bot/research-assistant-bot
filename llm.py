@@ -12,6 +12,11 @@ def _rot(seq):
 KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 MODELS = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3.5-flash"]
 class LLMError(Exception): pass
+class CapacityError(LLMError):
+    """No capacity for this call right now: the quota is spent, every provider that may answer refused, or no provider is
+    allowed to see this content. The work itself is fine, so the request is kept and tried again later (bot._defer_item);
+    it is not a failed request and the customer is never asked to send it again."""
+    pass
 on_wait = [None]
 def _note(msg):
     f = on_wait[0]
@@ -180,9 +185,11 @@ def _fallback(prompt, system, json_mode, media, temperature, timeout):
 
 AUDIO_MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
 def audio_try(model, prompt, media, timeout=150, temperature=0.1, fc=False):
-    """One audio transcription call on ONE chosen model (no silent model switching). Returns text; raises LLMError on any failure."""
+    """One audio transcription call on ONE chosen model (no silent model switching). Returns text; raises LLMError on any failure.
+    With fc, the audio is a customer's file: it is never sent to a model that may keep it (Gemini), so no compliant route
+    means waiting for capacity."""
     if fc and router._env("ROUTER_FILES") == "1" and router.groq_ok() and os.environ.get("GROQ_API_KEY", "").strip(): raise LLMError("file audio: Groq Whisper route")
-    if fc: router.legacy("audio", "audio", "Groq ZDR not confirmed or no key")
+    if fc: raise CapacityError("no provider may serve file audio")
     parts = [{"text": prompt}, {"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}}]
     last = ""
     for attempt in range(2):
@@ -199,9 +206,10 @@ def audio_try(model, prompt, media, timeout=150, temperature=0.1, fc=False):
     raise LLMError(last)
 
 def text_try(model, prompt, timeout=120, temperature=0.0, fc=False):
-    """One text-only call on ONE chosen model. Raises LLMError on any failure."""
+    """One text-only call on ONE chosen model. Raises LLMError on any failure.
+    With fc, the text came out of a customer's file: never sent to a model that may keep it."""
     if fc and router.available("text", PROVIDERS): raise LLMError("file text: compliant route only")
-    if fc: router.legacy("text_try", "text", "none configured or enabled")
+    if fc: raise CapacityError("no provider may serve file text")
     r = None
     for attempt in range(2):
         try: r = _call(model, [{"text": prompt}], None, False, temperature, timeout)
@@ -224,18 +232,19 @@ def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, t
         if str(media[0]).startswith("image/"): img = "data:%s;base64,%s" % (media[0], base64.b64encode(media[1]).decode()); kind = "image"
         else: kind = "other"
     allowed = router.available(kind, PROVIDERS)
-    if not allowed:    # nothing compliant is configured/enabled for this kind: behave exactly as before, loudly
-        router.legacy(tag, kind, "router off (ROUTER_FILES!=1) or no compliant provider enabled")
-        return ask(prompt, system, json_mode, media, temperature, timeout, budget)
+    if not allowed:
+        # nothing is allowed to see a customer's file: the call waits for capacity instead of leaving for a provider that
+        # may keep or train on it. Never the old route: that one ends at Gemini, and a file never goes there.
+        router.count(tag, "no_provider")
+        router.rec("NO_PROVIDER", "-", "%s:%s" % (tag, kind), 0.0, False, err="no compliant provider")
+        raise CapacityError("no provider may serve file content (%s)" % kind)
     by = {p["name"]: p for p in PROVIDERS}; last = None; t0 = time.time(); _budget = budget or 480
     def _text_gate(why):
-        """All compliant providers failed. A TEXT call carries the user's question, not their document: answer it on the old route instead of showing an error. Files (media) still raise."""
+        """Every compliant provider failed. The text of a customer's file has no other route: waiting for capacity is the
+        honest answer, and it is never answered on the old route (Gemini)."""
         router.count(tag, "failed")
-        if kind != "text": raise LLMError(why)
-        router.count(tag, "text_fallback"); router.rec("TEXT_FALLBACK", "-", "%s:text" % tag, 0.0, False, err=why)
-        try: print("[router] TEXT FALLBACK: tagged text call %r failed on every compliant provider (%s); answering on the old route" % (tag, why), flush=True)
-        except Exception: pass
-        return ask(prompt, system, json_mode, media, temperature, timeout, budget)
+        router.rec("NO_CAPACITY", "-", "%s:%s" % (tag, kind), 0.0, False, err=why)
+        raise CapacityError(why)
     for rnd in range(5):
         for name in allowed:
             p = by[name]; key = _provider_key(p)
@@ -275,9 +284,18 @@ def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, t
 
 def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, budget=None, fc=False, pages=None):
     if fc: return _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, fc if isinstance(fc, str) else "files", pages=pages)
+    if media:   # a photo, a scan, a recording: a customer's file, so it takes the file route (allowed providers only,
+                # never Gemini) even when the caller forgot the tag. If no allowed provider is configured for that kind,
+                # the free-provider fallback gets one turn - it also refuses every denied provider - and otherwise the
+                # call waits for capacity. Nothing that may keep a customer's file is called.
+        try:
+            return _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, "files:media", pages=pages)
+        except CapacityError:
+            got = _fallback(prompt, system, json_mode, media, temperature, timeout)
+            if got is not None: return got
+            raise
     parts = [{"text": prompt}]
-    if media: parts.append({"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}})
-    last = None; t0 = time.time(); _budget = budget or 480
+    last = None; t0 = time.time(); _budget = budget or 480; _quota = [False]
     for rnd in range(5):
         order = _rot([m for m in MODELS if FAIL.get(m, 0) < time.time()] or MODELS)
         for model in order:
@@ -297,6 +315,7 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
                 last = f"{model} {r.status_code}"
                 quick = bool(active_providers())   # another provider is ready: move on at once instead of waiting here
                 if r.status_code == 429:
+                    _quota[0] = True
                     if "per day" in r.text.lower() or "PerDay" in r.text: FAIL[model] = time.time() + 3600; break
                     if quick: FAIL[model] = time.time() + 45; break
                     _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (attempt + 1)); continue
@@ -309,7 +328,8 @@ def ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeo
             got = _fallback(prompt, system, json_mode, media, temperature, timeout)
             if got is not None: return got
         _note("⏳ جاري التجهيز، لسه شوية بسيطة"); time.sleep(8 * (rnd + 1))
-    raise LLMError(last)
+    # every model and every fallback refused for quota: this is capacity, not a broken request
+    raise CapacityError(last) if _quota[0] else LLMError(last)
 
 
 # ---------------------------------------------------------------- audio fallback (speech to text), used only when every Gemini audio model failed
