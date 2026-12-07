@@ -265,7 +265,10 @@ def support_check(text, refs, stats=None):
                 stats["support_year_context"] = stats.get("support_year_context", 0) + 1
         if v is True:
             ok += 1
-        elif v is False and re.search(r"\d", s):
+        elif v is False and claims.claim_numbers(s):
+            # the model's "no" removes a sentence that asserts a number of its own, in digits or in words.
+            # Asking the whole sentence for a digit was true for every cited sentence, because the citation
+            # carries a year, so a general claim lost its citation on the model's word alone.
             sents[it["si"]] = ""
             bad += 1
         elif v is None:

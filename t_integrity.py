@@ -85,6 +85,18 @@ o8 = I.support_check("The programme ran in five schools (Smith, 2020).", REFS_W,
 check("five schools" not in o8 and st8.get("support_number_removed") == 1,
       f"a word-number the source never reports drops the sentence ({st8})")
 
+# a general cited sentence keeps its citation when the model calls it unsupported: it asserts no number
+llm.ask = fake_ask
+st10 = {}
+o10 = I.support_check("The topic deserves more attention than it gets (Smith, 2020).", REFS, st10)
+check("The topic deserves more attention" in o10 and st10.get("support_removed") == 0,
+      f"a general cited sentence keeps its citation on the model's word ({st10})")
+# but a cited sentence that asserts a number the source does report still goes when the model rejects it
+st11 = {}
+o11 = I.support_check("Spacing helped learners keep words after four weeks (Smith, 2020).", REFS, st11)
+check("four weeks" not in o11 and st11.get("support_removed") == 1,
+      f"a cited sentence that asserts a number goes when the model rejects it ({st11})")
+
 # support check never raises when the model is down
 def down(*a, **k): raise llm.LLMError("down")
 llm.ask = down
