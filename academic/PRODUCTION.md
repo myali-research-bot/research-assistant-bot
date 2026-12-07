@@ -37,7 +37,12 @@ work, retraction gate). A work that failed it never reaches the writer, so it ca
   leaked number can never reach a reader and the misleading case is a sentence with no number at all, which is what
   `check_text` is for. A cited sentence also describes the cited study and nothing else: one that says the study
   agrees with, is in line with or confirms the research's own result is refused, because the abstract cannot support a
-  comparison with the student's own numbers.
+  comparison with the student's own numbers. The rule is not a list of forbidden phrases: every content word of a
+  cited sentence has to be a word of the cited abstract, or that word with its clitics off, or that word with an ending
+  on it, apart from a short list of verbs that carry the citation (found, reported, studied, examined, showed,
+  according) and the words that carry a claim, which are checked against the abstract's meaning instead. "echoes",
+  "mirrors", "presents", "replicates" and "identical" are on no list and cannot pass. A sentence that claims a
+  proportion ("most", "the majority", معظم) is refused unless the abstract states it.
 - `production.py` - `produce_section()`: prompt with the rules and only the verified sources, bind the answer, one
   repair pass with the refused sentences and the reason for each, drop what still fails, return a `Section` with
   counts and a JSON manifest.
@@ -57,7 +62,11 @@ work, retraction gate). A work that failed it never reaches the writer, so it ca
   number written in words is read as the number it is (خمسين في المائة, half, 1.2 million, two thirds), a sentence that
   says the study agrees with this research is refused, and a direction is checked only against the mean the sentence
   names in a t test, where a sign means something; in a cited sentence the direction word has to sit near the thing the
-  sentence is about in that abstract, and an abstract that puts the opposite direction there refuses the claim),
+  sentence is about in that abstract, and an abstract that puts the opposite direction there refuses the claim; a
+  claim that names a group (control, experimental, boys, girls, ضابطة, تجريبية, بنين, بنات) is checked against what the
+  abstract says about that same group, and an abstract that gives the higher score to the other group refuses it; the
+  group and claim words are read in both languages, so an Arabic sentence citing an English abstract is judged on the
+  same terms, while word-for-word form cannot be compared across scripts and is not asked to be),
   `from_source()` (an effect size recomputed
   from values a study reports, only when its abstract reports them as those values - a mean as a mean, an SD as an
   SD, an n as an n - and only then does the sentence say "recomputed from the reported values").

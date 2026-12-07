@@ -41,7 +41,7 @@ ok(r["status"] == bind.SUPPORTED, "Arabic-Indic digits match the source's digits
 r = bind.bind_sentence("غطت الدراسة 3 مدارس (Hassan, 2020).", S)
 ok(r["status"] == bind.SUPPORTED, "a digit in the claim matches a digit in the source", r)
 
-r = bind.bind_sentence("Hassan (2020) reported a 45% gain in 3 schools.", S)
+r = bind.bind_sentence("Hassan (2020) reported a 45% rise in 3 schools.", S)
 ok(r["status"] == bind.SUPPORTED, "a narrative citation binds the same way as a parenthetical one", r)
 
 r = bind.bind_sentence("زاد التحصيل 45% في المدارس (Hassan, 2020; Okafor, 2019).", S)
@@ -208,6 +208,17 @@ for en_sentence in ("Our result agrees with what Hassan (2020) found.",
     ok(rec["status"] == bind.UNSUPPORTED, "refused in English: %s" % en_sentence[:46], rec)
 ok(bind.bind_sentence("\u0648\u062c\u062f (Hassan, 2020) \u0623\u0646 \u0627\u0644\u062a\u062d\u0635\u064a\u0644 \u0632\u0627\u062f 45% \u0641\u064a 3 \u0645\u062f\u0627\u0631\u0633.", S)["status"] == bind.SUPPORTED,
    "while a sentence about the study's own finding is still supported")
+
+
+# ---------------------------------------------------------------- the engine's number and the source's number
+same = bind.bind_sentence("Hassan (2020) studied 3 schools over four weeks.", S, {3.0, 4.0, 45.0})
+ok(same["status"] == bind.SUPPORTED,
+   "a number the cited abstract reports is the source's, even when it equals one the engine computed", same)
+own_only = bind.bind_sentence("Hassan (2020) reported the result at 9.50.", S, {9.5, 3.0})
+ok(own_only["status"] == bind.ENGINE_NUMBER,
+   "while an engine value the abstract never reports is still the engine's", own_only)
+uncited_engine = bind.bind_sentence("كانت النتيجة 4.00.", S, {4.0})
+ok(uncited_engine["status"] == bind.ENGINE_NUMBER, "and an uncited one is refused as before", uncited_engine)
 
 
 print()

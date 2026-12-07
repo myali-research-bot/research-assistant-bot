@@ -66,7 +66,17 @@ EN_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "s
 EN_SCALE = {"hundred": 100, "thousand": 1000, "million": 1000000, "billion": 1000000000}
 # a fraction is a number too: "half of the students" claims 0.5 as plainly as "50%" claims fifty
 EN_FRACTION = {"half": 0.5, "quarter": 0.25, "dozen": 12}
-AR_FRACTION = {"نصف": 0.5, "ربع": 0.25, "ثلث": 1.0 / 3, "ثلثين": 2.0 / 3, "دزينة": 12}
+AR_FRACTION = {"نصف": 0.5, "نصفين": 0.5, "ربع": 0.25, "ثلث": 1.0 / 3, "ثلثين": 2.0 / 3, "ثلثي": 2.0 / 3,
+               "دزينة": 12}
+# the hundreds written as one word: ثلاثمائة, خمسمائة, ثمانمائة. They are the ordinary way to write them, and a scanner
+# that only knows مائة on its own misses every one
+_AR_HUNDRED_STEMS = {"ثلاث": 3, "أربع": 4, "اربع": 4, "خمس": 5, "ست": 6, "سبع": 7, "ثمان": 8, "ثماني": 8, "تسع": 9}
+AR_COMPOUND_HUNDREDS = {}
+for _stem, _n in _AR_HUNDRED_STEMS.items():
+    for _hund in ("مائة", "مئة"):
+        AR_COMPOUND_HUNDREDS[_stem + _hund] = _n * 100
+# "ثلاثة أرباع": the denominator word takes the number in front of it, the way "two thirds" does
+AR_DENOMINATORS = {"أرباع": 4, "أثلاث": 3}
 AR_ONES = {"اثنان": 2, "اثنين": 2, "اثنتان": 2, "اثنتين": 2,
            "ثلاثة": 3, "ثلاث": 3, "أربعة": 4, "أربع": 4,
            "خمسة": 5, "خمس": 5, "ستة": 6, "ست": 6,
@@ -110,6 +120,16 @@ def _word_hits(text):
         t = toks[i]
         bare = t[1:] if len(t) > 3 and t[0] in _AR_CLITIC and t[1:] in _AR_NUM_WORDS else t
         # "two thirds", "three quarters": the denominator takes the number in front of it
+        if t in AR_COMPOUND_HUNDREDS:
+            out.append((ms[i][1], float(AR_COMPOUND_HUNDREDS[t])))
+            i += 1
+            continue
+        if t in AR_DENOMINATORS and i and (toks[i - 1] in _AR_NUM_WORDS or toks[i - 1] in EN_ONES):
+            n = _AR_NUM_WORDS.get(toks[i - 1]) or EN_ONES.get(toks[i - 1])
+            out = [h for h in out if h[0] != ms[i - 1][1]]
+            out.append((ms[i - 1][1], float(n) / AR_DENOMINATORS[t]))
+            i += 1
+            continue
         if t in ("thirds", "quarters") and i and toks[i - 1] in EN_ONES and EN_ONES[toks[i - 1]] != 1:
             n = EN_ONES[toks[i - 1]]
             out = [h for h in out if h[0] != ms[i - 1][1]]
