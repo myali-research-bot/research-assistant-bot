@@ -68,6 +68,26 @@ def _prefix_match(ref_title, rec_title):
     return b.startswith(a) and len(a) >= 0.4 * len(b)
 
 
+def _title_candidates(ref):
+    """Every title the reference itself carries: the parsed title, the full printed title, the English title."""
+    out = []
+    for key in ("title_full", "title", "title_en"):
+        v = str(ref.get(key) or "").strip()
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def _best_title(variants, rec_title):
+    """-> (best similarity, the variant that scored it). Nothing is invented: only titles the line already holds."""
+    best, best_v = 0.0, (variants[0] if variants else "")
+    for v in variants:
+        s = title_sim(v, rec_title)
+        if s > best:
+            best, best_v = s, v
+    return best, best_v
+
+
 def _cmp(field, ref_v, rec_v, sim=None):
     if not str(ref_v or "").strip():
         return FieldCheck(field, "unknown", "", str(rec_v or ""))
@@ -100,6 +120,7 @@ def verify_reference(ref, net=None, now=None):
     q = QualityRecord(reference=ref, verified_at=now or time.time())
     doi = str(ref.get("doi") or "").strip().lower()
     title = str(ref.get("title") or "").strip()
+    full_title = str(ref.get("title_full") or "").strip()
     authors = list(ref.get("authors") or [])
     year = 0
     try:
@@ -153,6 +174,12 @@ def verify_reference(ref, net=None, now=None):
             s = title_sim(title, c.title)
             if s > best_sim:
                 best, best_sim = c, s
+        if (best is None or best_sim < TITLE_MIN) and full_title and full_title != title:
+            # the parsed title may be a shortened form: one more search with the full printed title
+            for c in crossref.search(full_title, net):
+                s = title_sim(full_title, c.title)
+                if s > best_sim:
+                    best, best_sim = c, s
         if best is None or best_sim < TITLE_MIN:
             if not cands and not _responded(net, "api.crossref.org"):
                 q.status = "unverified"
@@ -168,20 +195,24 @@ def verify_reference(ref, net=None, now=None):
 
     # ---- R3: the record has to be this work, not a neighbour
     q.doi = doi
-    sim = title_sim(title, rec.title)
+    variants = _title_candidates(ref)
     title_en = str(ref.get("title_en") or "").strip()
+    variants = [v for v in variants if v != title_en]     # the English title is compared on its own, below
+    sim, sim_title = _best_title(variants, rec.title)
     if title_en:                      # an Arabic thesis usually carries its English title: compare that too (R14)
         sim_en = title_sim(title_en, rec.title)
         if sim_en > sim:
-            sim = sim_en
+            sim, sim_title = sim_en, title_en
             if title and title_sim(title, rec.title) < TITLE_MIN:
                 q.flag("script_differs")
-    q.fields.append(_cmp("title", title, rec.title, sim=sim))
+    q.fields.append(_cmp("title", sim_title, rec.title, sim=sim))
     if title and sim < TITLE_MIN:
-        if _prefix_match(title, rec.title):
+        prefix_hit = next((v for v in [title] + variants if _prefix_match(v, rec.title)), "")
+        if prefix_hit:
             # the reference carries a shortened title (a subtitle or an abbreviation cut the line): same work,
             # but recorded as a flag, so the record never claims a full title match
             q.flag("title_prefix")
+            q.fields[-1] = _cmp("title", prefix_hit, rec.title, sim=title_sim(prefix_hit, rec.title))
         else:
             return _reject(q, "R3: title similarity %.2f is below %.2f" % (sim, TITLE_MIN))
     if authors and rec.authors:

@@ -109,14 +109,65 @@ def _tail_fields(tail, ref):
     return ref
 
 
+TAIL_START = re.compile(
+    r"^(?:in\s|proceedings\b|journal\b|international\b|conference\b|transactions\b|annals\b|bulletin\b|"
+    r"retrieved\b|available\b|doi\b|https?:|www\.|pp?\.?\s*\d|vol\.?\s*\d|no\.?\s*\d|"
+    r"\u0627\u0644\u0645\u062c\u0644\u0629\b|\u0645\u062c\u0644\u0629\b|\u062f\u0627\u0631\b|\u062c\u0627\u0645\u0639\u0629\b|"
+    r"\u0648\u0642\u0627\u0626\u0639\b|\u0645\u0624\u062a\u0645\u0631\b)", re.I)
+TAIL_SHAPE = re.compile(
+    r"(?:^|[,;:\u060c]\s*)(?:vol\.?\s*)?\d{1,4}\s*\(\s*[\w\-]{1,8}\s*\)"      # 12(3)
+    r"|\b\d{1,6}\s*[-\u2013\u2014]\s*\d{1,6}\b"                                  # 45-67
+    r"|^\s*(?:1[5-9]|20)\d{2}\b"                                                 # a leading year
+    r"|\b(?:1[5-9]|20)\d{2}\b\s*[,;:\u060c]"                                     # 2020, ...
+)
+TITLE_MAX = 320
+
+
+def _looks_like_tail(seg):
+    """True when the sentence starting here opens the fields after the title, not more of the title."""
+    s = clean(seg)
+    if not s:
+        return True
+    if TAIL_START.match(s):
+        return True
+    return bool(TAIL_SHAPE.search(s[:80]))
+
+
+def _split_title(text, cut):
+    """-> (the title as printed in the line, the text that follows it).
+
+    A line like "Title. A systematic review. Journal of X, 12(3), 45-67." is cut at its first full stop, so the
+    reference keeps "Title" and the subtitle lands in the venue. This walks forward while the next sentence still
+    reads as title text and stops at the first one shaped like the venue/volume/pages block, so the caller gets the
+    whole title and a tail that starts where the fields after it really begin. Nothing is invented: only text the
+    line already carries is joined.
+    """
+    text, cut = clean(text), clean(cut)
+    if not text or not cut or not text.startswith(cut):
+        return "", text
+    rest = text[len(cut):]
+    m = re.match(r"^\s*([.!?\u061F])?\s*", rest)
+    sep = (m.group(1) or ".") if m else "."
+    rest = rest[m.end():] if m else rest
+    out, tail = cut, rest
+    for seg in [x for x in re.split(r"(?<=[.!?\u061F])\s+", rest) if x.strip(" .;:\u060c")]:
+        if _looks_like_tail(seg) or len(out) + len(seg) > TITLE_MAX:
+            break
+        out = out + sep + " " + seg.strip()
+        i = tail.find(seg)
+        if i >= 0:
+            tail = tail[i + len(seg):]
+    return _strip_edges(out), tail.lstrip(" .;:\u060c")
+
+
 def parse_line(line):
     """One reference line -> dict, or None when there is neither a title nor a DOI to go on."""
     raw = clean(line)
     if not raw:
         return None
     s = raw if DOI_RE.match(raw) else NUM_PREFIX.sub("", raw).strip()
-    ref = {"authors": [], "title": "", "venue": "", "year": 0, "volume": "", "issue": "",
-           "pages": "", "doi": "", "url": "", "ar": is_ar(s), "raw": raw}
+    ref = {"authors": [], "title": "", "title_full": "", "venue": "", "year": 0, "volume": "",
+           "issue": "", "pages": "", "doi": "", "url": "", "ar": is_ar(s), "raw": raw}
 
     m = DOI_URL_RE.search(s)
     if m:
@@ -146,8 +197,11 @@ def parse_line(line):
             after = re.sub(r"^[\s.,;:،]*", "", after)
             parts = re.split(r"(?<=[.!?\u061F])\s+", after, maxsplit=1)
             ref["title"] = _strip_edges(parts[0]) if parts else ""
-            if len(parts) > 1:
-                _tail_fields(parts[1], ref)
+            full, tail = _split_title(after, ref["title"])
+            ref["title_full"] = full
+            rest = tail if full else (parts[1] if len(parts) > 1 else "")
+            if rest.strip():
+                _tail_fields(rest, ref)
         else:
             # no year and no quotes: authors up to the first sentence end, then title
             parts = re.split(r"(?<=[.!?\u061F])\s+", s, maxsplit=1)
@@ -155,10 +209,16 @@ def parse_line(line):
             if "," in head and len(head) < 80:
                 ref["authors"] = parse_authors(head)
                 ref["title"] = _strip_edges(parts[1]) if len(parts) > 1 else ""
+                ref["title_full"] = ref["title"]
+                if len(parts) > 1 and ref["title"]:
+                    _tail_fields(parts[1], ref)
             else:
                 ref["title"] = _strip_edges(head)
-            if len(parts) > 1 and ref["title"]:
-                _tail_fields(parts[1], ref)
+                full, tail = _split_title(s, ref["title"])
+                ref["title_full"] = full
+                rest = tail if full else (parts[1] if len(parts) > 1 else "")
+                if rest.strip():
+                    _tail_fields(rest, ref)
     if not ref["title"] and not ref["doi"]:
         return None
     if not ref["authors"] and not ref["year"] and not ref["doi"]:
