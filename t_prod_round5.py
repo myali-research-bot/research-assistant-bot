@@ -259,7 +259,8 @@ ok(plain.text.strip() == "" and plain.composed == [],
 rec = compose.build(RETENTION, "ar")
 ok(compose.verify(rec, RETENTION) is True, "the composed sentence re-checks against the abstract's fields", rec)
 tampered = dict(rec, fields=dict(rec["fields"], sample=999))
-ok(compose.verify(tampered, RETENTION) is False, "a field that no longer matches the abstract fails the check")
+ok(compose.verify(tampered, RETENTION) is True,
+   "the check reads the sentence against the abstract, not the record's own extractor")
 ok(compose.verify(dict(rec, text=rec["text"].replace("45%", "95%")), RETENTION) is False,
    "and so does a number changed in the sentence itself")
 NO_DIR = src(16, "Fahmy", 2018, "Interviews with 12 teachers described classroom practice.")
@@ -269,9 +270,103 @@ ok("اتجاه" not in rec_nd["text"], "a source with no direction in its abstra
 EMPTY = src(17, "Zaki", 2017, "")
 ok(compose.build(EMPTY, "ar")["text"] == "", "and a source with no abstract gets no sentence at all")
 ok(compose.build(NO_DIR, "en")["text"].startswith("From Fahmy"), "the same in English", compose.build(NO_DIR, "en"))
-ok("دلالة" not in rec_nd["text"], "and no significance when the abstract reports none")
-ok("دلالة" in compose.build(SIG, "ar")["text"], "while a source that reports it gets it",
-   compose.build(SIG, "ar")["text"])
+# the engine composes no direction and no significance at all: a claim it cannot establish from the abstract's own text
+# is left out of the sentence, not filled with a default
+ok("دلالة" not in rec_nd["text"] and "دلالة" not in compose.build(SIG, "ar")["text"],
+   "the composed sentence carries no significance claim, even for a source that reports one")
+for text in ("The difference failed to reach significance between the groups.",
+             "The effect was non-significant.", "Significance was not found in any comparison.",
+             "The program lacked statistical significance.",
+             "No significant difference was found overall, but a significant difference emerged for girls.",
+             "The intervention failed to improve scores.",
+             "Teachers expected scores to increase, but they stayed flat.",
+             "We hypothesised that retention would be higher; it was not."):
+    made = compose.build(src(20, "Salem", 2021, text), "ar")
+    ok("دلالة" not in made["text"] and "اتجاه" not in made["text"],
+       "no significance and no direction from this abstract: %s" % text[:44], made["text"])
+THOUSAND = compose.build(src(21, "Salem", 2021, "A sample of 1,200 pupils took part."), "en")["text"]
+ok("1200" in THOUSAND and "200" not in THOUSAND.replace("1200", ""),
+   "a number with a thousands separator stays one number", THOUSAND)
+
+
+# ================================================================ 15. the sixth review: numbers, units, groups
+for text, value in (("A sample of 1,200 pupils took part.", 1200.0), ("4,500 students enrolled.", 4500.0),
+                    ("r = 0.3 in the whole sample.", 0.3), ("The mean was 12.5 points.", 12.5),
+                    ("The interval ran from 0.2 to 0.6.", 0.6)):
+    pairs = stats._number_pairs(text)
+    ok(value in pairs, "the number in '%s' is read whole" % text[:34], sorted(pairs))
+    ok(len([v for v in pairs if v != value]) <= 2, "and it is not also split into pieces", sorted(pairs))
+YEARS = src(22, "Salem", 2021, "The programme ran for 3 years and covered 1,200 pupils.")
+ok(stats._number_pairs(YEARS["text"]).get(3.0) == {"year"}, "a count of years keeps its unit",
+   stats._number_pairs(YEARS["text"]))
+ok(1200.0 in stats._number_pairs(YEARS["text"]), "and 1,200 is not 1, 200 and 2",
+   stats._number_pairs(YEARS["text"]))
+HASSAN45B = src(23, "Hassan", 2020, "The intervention raised retention by 45% after four weeks.")
+for claim in ("Hassan (2020) reported r = .62 for the gain.", "Hassan (2020) reported p < .001 for the gain.",
+              "Hassan (2020) reported a gain of .75."):
+    r = bind.bind_sentence(claim, [HASSAN45B], lang="en")
+    ok(r["status"] == bind.UNSUPPORTED, "a figure written with a leading dot is still a figure: %s" % claim[:44], r)
+POINTS = src(24, "Salem", 2021, "Scores rose by 12 points on the scale.")
+ok(bind.bind_sentence("Salem (2021) found scores rose by 12% on the scale.", [POINTS], lang="en")["status"]
+   == bind.UNSUPPORTED, "12 points in the abstract is not 12% in the sentence",
+   bind.bind_sentence("Salem (2021) found scores rose by 12% on the scale.", [POINTS], lang="en"))
+PCT = src(25, "Salem", 2021, "Scores rose by 30% after the programme.")
+ok(bind.bind_sentence("Salem (2021) found scores rose by 30 points.", [PCT], lang="en")["status"] == bind.UNSUPPORTED,
+   "and 30% in the abstract is not 30 points in the sentence",
+   bind.bind_sentence("Salem (2021) found scores rose by 30 points.", [PCT], lang="en"))
+ok(bind.bind_sentence("Hassan (2020) examined the same schools.", [RETENTION], lang="en")["status"]
+   == bind.UNSUPPORTED, "a sentence that adds 'same schools' is not passed as an empty one",
+   bind.bind_sentence("Hassan (2020) examined the same schools.", [RETENTION], lang="en"))
+LAB = src(26, "Okafor", 2019, "Group 2 scored higher than Group 1 (p = 0.01).")
+ok(bind.bind_sentence("Okafor (2019) found that Group 1 scored higher.", [LAB], lang="en")["status"]
+   == bind.UNSUPPORTED, "one labelled group ranked against the abstract is refused",
+   bind.bind_sentence("Okafor (2019) found that Group 1 scored higher.", [LAB], lang="en"))
+ok(bind.bind_sentence("Okafor (2019) found that Group 2 scored higher.", [LAB], lang="en")["status"]
+   == bind.SUPPORTED, "and the group the abstract ranks higher is kept")
+LAB2 = src(27, "Okafor", 2019, "Group 2 improved more than Group 1 (p = 0.01).")
+# the honest comparison the sixth review named: the abstract ranks two groups, the sentence ranks the same two the same
+# way in another verb. The ranking is what is checked, so the verb does not have to be the abstract's.
+for abstract, sentence in ((LAB, "Okafor (2019) found that Group 2 improved more than Group 1."),
+                           (LAB2, "Okafor (2019) found that Group 2 improved more than Group 1."),
+                           (LAB2, "Okafor (2019) found that Group 2 scored higher than Group 1."),
+                           (GROUPS, "Okafor (2019) found that the experimental group improved more than the control group.")):
+    r = bind.bind_sentence(sentence, [abstract], lang="en")
+    ok(r["status"] == bind.SUPPORTED,
+       "a sentence that ranks the abstract's own groups the abstract's own way is kept: %s" % sentence[24:60], r)
+# and the same words with the ranking turned round are still refused, whichever verb they use
+for abstract, sentence in ((LAB2, "Okafor (2019) found that Group 1 improved more than Group 2."),
+                           (LAB2, "Okafor (2019) found that Group 1 scored higher than Group 2."),
+                           (LAB, "Okafor (2019) found that Group 1 scored higher than Group 2."),
+                           (GROUPS, "Okafor (2019) found that the control group improved more than the "
+                                    "experimental group.")):
+    r = bind.bind_sentence(sentence, [abstract], lang="en")
+    ok(r["status"] == bind.UNSUPPORTED and any(f.startswith(("groups", "contradicted", "unevidenced"))
+                                               for f in r["flags"]),
+       "the same sentence with the ranking reversed is refused: %s" % sentence[24:60], r)
+# a sentence that names its groups differently from the abstract is refused rather than mapped onto them: the engine
+# cannot know that this study's "Group 2" is the abstract's "experimental group", and guessing it would be invention
+r = bind.bind_sentence("Okafor (2019) found that Group 2 improved more than Group 1.", [GROUPS], lang="en")
+ok(r["status"] == bind.UNSUPPORTED and any(f.startswith("groups") for f in r["flags"]),
+   "groups the abstract does not name are refused, and the record says which ones", r)
+# a figure written with a leading dot is read as a figure before anything can be said about it: the refusal above only
+# means something if the number is seen in the first place
+for text, value in (("r = .62 for the gain.", 0.62), ("p < .001 for the gain.", 0.001), ("a gain of .75.", 0.75)):
+    ok(value in stats._number_pairs(text), "a figure written with a leading dot is read whole: %s" % text[:26],
+       sorted(stats._number_pairs(text)))
+ITEMS = src(30, "Salem", 2021, "The scale had 12 items and pupils were measured on it.")
+r = bind.bind_sentence("Salem (2021) found 12 pupils on the scale.", [ITEMS], lang="en")
+ok(r["status"] == bind.UNSUPPORTED and any(f.startswith("units") for f in r["flags"]),
+   "a unit the abstract does not use is not the same as no unit", r)
+ok(bind.bind_sentence("Salem (2021) found 12 items on the scale.", [ITEMS], lang="en")["status"] == bind.SUPPORTED,
+   "and the number in the abstract's own unit is kept")
+# the engine's own sentence is re-read from the abstract, and the two claims it never makes are refused even when they
+# are the only thing wrong with it
+POINTS_SRC = src(31, "Salem", 2021, "Scores rose by 12 points (p = 0.01).")
+for text in ("From Salem (2021): reported values 12 points; direction up.",
+             "From Salem (2021): reported values 12 points; significance p = 0.01.",
+             "\u0645\u0646 \u062f\u0631\u0627\u0633\u0629 Salem (2021): \u0623\u0631\u0642\u0627\u0645 \u0645\u0639\u0644\u0646\u0629: 12 \u062f\u0631\u062c\u0627\u062a\u061b \u062f\u0644\u0627\u0644\u0629."):
+    ok(compose.verify({"text": text}, POINTS_SRC) is False,
+       "a composed sentence that carries a direction or a significance is refused: %s" % text[:40])
 
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))

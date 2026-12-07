@@ -18,7 +18,7 @@ AR_DIGITS = str.maketrans(
     "01234567890123456789")
 
 # a numeric token, with a boundary on both sides so 45 never matches inside 1945 or 450
-NUM_RE = re.compile(r"(?<![\d.,\u066b])\d+(?:[.,\u066b]\d+)*(?![\d])")
+NUM_RE = re.compile(r"(?<![\d.,\u066b])(?:\d+(?:[.,\u066b]\d+)*|[.,]\d+)(?![\d])")
 YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
 
 # "(Hassan, 2020)", "(Hassan & Ali, 2019, p. 37)", "(2020)", "(Hassan et al., 2020, pp. 12-19)", "[3]", "[3, 5]"
@@ -39,6 +39,8 @@ def normalize_digits(s):
 def _canon(tok):
     """12,5 / 12.5 / 12٫5 -> '12.5' ; 1,250 -> '1250' ; formatting never hides or invents a match."""
     t = tok.replace("\u066b", ".").replace("\u066c", ",")
+    if t[:1] in (".", ","):
+        t = "0" + t                      # a leading separator is a decimal point
     if "," in t and "." in t:
         t = t.replace(",", "")
     elif t.count(",") == 1 and len(t.split(",")[-1]) == 3 and len(t.split(",")[0]) <= 3:

@@ -3,12 +3,14 @@
 
 A writer's prose in one language cannot be checked against an abstract in another, so the engine refuses it rather than
 translating a claim across the gap. What the engine can still say, in the document's own language, is what it read: the
-design, the sample, the numbers with the units the abstract gives them, and the direction the abstract reports. Every
-word of that sentence comes from a field, so the sentence can be re-checked from the same fields before it prints.
+design, the sample, and the numbers with the units the abstract gives them. The engine composes no claim about
+direction and none about significance: those are the two things an abstract can deny in a sentence that still contains
+the words, and a field the engine cannot establish is left out rather than filled with a default. Every word of the
+sentence comes from a field, so the sentence can be re-checked against the abstract before it prints.
 """
 import re
 
-from . import stats
+from . import claims, stats
 
 DESIGN_LABEL = {
     "experiment": ("تصميم تجريبي", "experimental design"),
@@ -31,7 +33,7 @@ DIRECTION_LABEL = {"up": ("ارتفاع", "up"), "down": ("انخفاض", "down"
 def fields(src):
     """Everything the engine can read out of this source, as values, not as prose."""
     text = str((src or {}).get("text") or "")
-    out = {"design": "", "sample": 0, "numbers": [], "direction": "", "significant": False}
+    out = {"design": "", "sample": 0, "numbers": []}
     if not text.strip():
         return out
     from . import litreview
@@ -46,8 +48,6 @@ def fields(src):
     pairs = stats._number_pairs(text)
     out["numbers"] = sorted([[float(v), sorted(axes)[0] if axes else ""] for v, axes in pairs.items()],
                             key=lambda x: (-x[0], x[1]))
-    out["direction"] = (stats._claims_direction(text, "en") or stats._claims_direction(text, "ar") or "")
-    out["significant"] = bool(stats._evidenced([text], "sig"))
     return out
 
 
@@ -73,11 +73,6 @@ def build(src, lang="ar"):
         vals = "، ".join(_number(v, u, lang) for v, u in f["numbers"][:4]) if lang == "ar" else \
             ", ".join(_number(v, u, lang) for v, u in f["numbers"][:4])
         parts.append(("أرقام معلنة: %s" % vals) if lang == "ar" else ("reported values: %s" % vals))
-    if f["direction"]:
-        parts.append(("اتجاه النتيجة: %s" % DIRECTION_LABEL[f["direction"]][0]) if lang == "ar" else
-                     ("direction: %s" % DIRECTION_LABEL[f["direction"]][1]))
-    if f["significant"]:
-        parts.append("دلالة إحصائية معلنة" if lang == "ar" else "reported significance")
     if not parts:
         return {"text": "", "fields": f, "source": str((src or {}).get("id") or "")}
     if lang == "ar":
@@ -92,13 +87,20 @@ def verify(rec, src):
     """The sentence still says exactly what the source's fields say, re-read from the abstract."""
     if not isinstance(rec, dict) or not str(rec.get("text") or "").strip():
         return False
-    now = fields(src)
-    if rec.get("fields") != now:
-        return False
     text = str(rec.get("text") or "")
-    for value, unit in now["numbers"]:
-        token = _number(value, unit, "ar")
-        token_en = _number(value, unit, "en")
-        if token not in text and token_en not in text:
+    abstract = str((src or {}).get("text") or "")
+    if not abstract.strip():
+        return False
+    said = stats._number_pairs(claims.strip_citations(text))
+    theirs = stats._number_pairs(abstract)
+    if not said:
+        return False
+    for value, axes in said.items():
+        if value not in theirs:
             return False
+        if axes and theirs[value] and not (axes & theirs[value]):
+            return False
+    for word in ("اتجاه", "دلالة", "direction", "significan"):
+        if word in text.lower():
+            return False          # the engine composes no claim about direction or significance at all
     return True

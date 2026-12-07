@@ -820,6 +820,21 @@ def _arabic(text):
     return bool(re.search("[\u0600-\u06ff]", str(text or "")))
 
 
+def _label_agrees(body, texts):
+    """True when every two-group comparison the sentence makes is one the abstract makes, in the same order.
+
+    A single labelled group with no comparator is not covered here: there is no ranking to agree on, and that case is
+    left to the proximity check, which needs the direction word to sit near something the sentence is about.
+    """
+    mine = [c for c in _label_claims(body) if c[2] is not None]
+    if not mine:
+        return False
+    theirs = set()
+    for t in texts:
+        theirs.update(_label_claims(t))
+    return all(c in theirs for c in mine)
+
+
 def _dir_check(texts, body, lang):
     """A direction claim against the abstract: -> (evidenced, "contradiction" or None).
 
@@ -834,6 +849,13 @@ def _dir_check(texts, body, lang):
     verdict, why = _side_check(texts, body, lang)
     if verdict is not None:
         return verdict, why
+    # a sentence that ranks two labelled groups the way the abstract itself ranks them says what the abstract says,
+    # whichever verb it uses for it: "Group 2 improved more than Group 1" over an abstract that reports "Group 2
+    # scored higher than Group 1" is the abstract's own comparison in other words. The ranking is what is checked;
+    # the word only has to be one of the ways of saying it, and a sentence that ranks them the other way round is
+    # refused below as a contradiction.
+    if _label_agrees(body, texts):
+        return True, None
     subject = [w.lower() for w, _s, _e in _words(body)
                if len(w) >= 4 and w.lower() not in STOP_WORDS
                and not (_matches(w, "up", lang) or _matches(w, "down", lang) or _matches(w, "dir", lang))]
@@ -879,7 +901,7 @@ STOP_WORDS = frozenset((
     "this", "that", "these", "those", "with", "from", "than", "then", "were", "was", "been", "have", "has", "had",
     "which", "while", "their", "there", "they", "them", "also", "more", "most", "much", "many", "some", "such",
     "study", "studies", "result", "results", "finding", "findings", "group", "groups", "between", "among", "after",
-    "before", "during", "over", "into", "about", "both", "each", "other", "same", "different", "however", "therefore",
+    "before", "during", "over", "into", "about", "both", "each", "other", "different", "however", "therefore",
     "أيضا", "أيضاً", "بين", "على", "التي", "الذي", "كانت", "كان", "هذه", "هذا", "الدراسة", "النتائج", "النتيجة",
     "المجموعتين", "المجموعة", "بعد", "قبل", "حيث", "كما", "لكن", "فإن", "أنه", "أنها", "عند", "مع", "من", "في"))
 
@@ -929,6 +951,10 @@ SYNONYM_GROUPS = (
     ("school", "schools", "site", "sites", "class", "classes", "district", "districts", "centre", "centres",
      "center", "centers", "مدرسة", "مدارس", "فصل", "فصول", "منطقة", "مناطق"),
 )
+# the verbs that say a group got a result without saying which way it went: "Group 2 scored higher" and "Group 2
+# improved more" report the same finding, and the direction is carried by the other word, not by this one
+NEUTRAL_VERBS = frozenset(("score", "scores", "scored", "scoring", "achieved", "achieve", "achieves", "obtained",
+                           "obtain", "obtains"))
 SYNONYMS = {}
 for _group in SYNONYM_GROUPS:
     for _w in _group:
@@ -1147,7 +1173,9 @@ UNIT_AXIS = {
     "session": "session", "sessions": "session", "جلسة": "session", "جلسات": "session",
     "hour": "hour", "hours": "hour", "ساعة": "hour", "ساعات": "hour",
     "minute": "minute", "minutes": "minute", "دقيقة": "minute", "دقائق": "minute",
-    "score": "score", "scores": "score", "mark": "score", "marks": "score", "درجة": "score",
+    "score": "score", "scores": "score", "mark": "score", "marks": "score",
+    "point": "point", "points": "point", "sd": "sd", "iqr": "iqr", "ci": "ci",
+    "percent": "pct", "percentage": "pct", "per": "pct", "cent": "pct", "درجة": "score",
     "درجات": "score",
 }
 _TOK_RE = re.compile(r"[\w\u0600-\u06ff]+%?")
@@ -1161,37 +1189,42 @@ def _unit_axis(tok):
 def _number_pairs(text):
     """{value: {unit axes}} - every number in the text, with the thing it counts.
 
-    45 and 3 are not interchangeable: "45% after four weeks in 3 schools" and "3% after 45 weeks in four schools" use
-    the same values, and only the pair says which is which.
+    A number is one token: the separators inside it are formatting, not arithmetic. 1,200 is one thousand two hundred
+    and 0.3 is three tenths, and neither is a 200 or a 3 beside another number.
     """
-    toks = [(m.group(0), m.start()) for m in _TOK_RE.finditer(_plain(text))]
+    norm = claims.normalize_digits(_plain(text))
+    words = [(m.group(0), m.start(), m.end()) for m in _TOK_RE.finditer(norm)]
     out = {}
-    for i, (tok, _pos) in enumerate(toks):
-        vals = []
-        core = tok.replace("%", "")
-        if re.fullmatch(r"\d+(?:[.,]\d+)?", core):
-            try:
-                vals.append(float(core.replace(",", ".")))
-            except ValueError:
-                pass
-        else:
-            try:
-                vals.extend(float(x) for x in (claims.word_numbers_in(core) or []))
-            except Exception:
-                pass
-        if not vals:
+    found = []
+    for m in claims.NUM_RE.finditer(norm):
+        try:
+            found.append((float(claims._canon(m.group(0))), m.start(), m.end(), m.group(0)))
+        except ValueError:
             continue
-        unit = "pct" if tok.endswith("%") else None
-        if not unit:
-            for j in (i + 1, i + 2, i - 1, i - 2):
-                if 0 <= j < len(toks):
-                    unit = _unit_axis(toks[j][0])
-                    if unit:
-                        break
+    for w, s0, e0 in words:
+        try:
+            vals = claims.word_numbers_in(w) or []
+        except Exception:
+            vals = []
         for v in vals:
-            out.setdefault(round(v, 6), set())
-            if unit:
-                out[round(v, 6)].add(unit)
+            found.append((float(v), s0, e0, w))
+    for value, start, end, tok in found:
+        unit = "pct" if norm[end:end + 1] == "%" or tok.endswith("%") else None
+        if not unit:
+            after = [w for w, s0, _e in words if s0 >= end]
+            before = [w for w, _s, e0 in words if e0 <= start]
+            near = after[:2] + before[-2:][::-1]
+            for w in near:
+                unit = _unit_axis(w)
+                if unit:
+                    break
+            if not unit and near:
+                w0 = str(near[0]).lower()
+                if w0.isalpha() and len(w0) >= 3 and w0 not in STOP_WORDS:
+                    unit = "?"       # a unit the engine does not know is not the same as no unit
+        out.setdefault(round(value, 6), set())
+        if unit:
+            out[round(value, 6)].add(unit)
     return out
 
 
@@ -1282,6 +1315,16 @@ def _label_claims(text):
             if not kind:
                 continue
             out.append((A, "up", B) if kind == "up" else (B, "up", A))
+    if not out:
+        # a single labelled group with a direction still says which way it went
+        for i, A in labels:
+            for k in range(max(0, i - 4), min(len(toks), i + 5)):
+                if _matches(toks[k], "up", "en") or _matches(toks[k], "up", "ar"):
+                    out.append((A, "up", None))
+                    break
+                if _matches(toks[k], "down", "en") or _matches(toks[k], "down", "ar"):
+                    out.append((A, "down", None))
+                    break
     return list(dict.fromkeys(out))
 
 
@@ -1293,7 +1336,17 @@ def _label_problems(body, texts):
     theirs = set()
     for t in texts:
         theirs.update(_label_claims(t))
-    return ["%s>%s" % (a, b) for a, _k, b in mine if (a, "up", b) not in theirs]
+    out = []
+    for a, k, b in mine:
+        if b is None:
+            if not any(x[0] == a and x[1] == k for x in theirs):
+                out.append(str(a))
+            continue
+        if k == "up" and (a, "up", b) not in theirs:
+            out.append("%s>%s" % (a, b))
+        elif k == "down" and (b, "up", a) not in theirs:
+            out.append("%s>%s" % (b, a))
+    return out
 
 
 def _no_content(body, names):
@@ -1441,12 +1494,19 @@ def cited_claim_problems(sentence, sources, lang="ar", results=None):
         out["compared"] = [m for m, _pos in _agreement(body)]
         out["vague"] = _vague_proportions(body)
         out["unsupported_words"] = _coverage(body, texts, lang, names)
+        if _label_agrees(body, texts):
+            # the sentence ranks the abstract's own groups the abstract's own way, so the verb carrying the ranking is
+            # one of the ways of saying what the abstract says, not a claim of its own: "scored higher than" over an
+            # abstract that says "improved more than" is the same finding, and so is the reverse
+            out["unsupported_words"] = [w for w in out["unsupported_words"]
+                                        if w.lower() not in NEUTRAL_VERBS
+                                        and not any(_matches(w, k, lg) for k in ("up", "down", "dir")
+                                                    for lg in ("ar", "en"))]
         sig_words = [w for w, _pos in _asserted(body, lang, "sig")]
         if sig_words and not _evidenced(texts, "sig"):
             out["unevidenced"].extend(sig_words)
-        dir_words = [w for w, _pos in _asserted(body, lang, "dir")]
-        if dir_words and not _evidenced(texts, "dir"):
-            out["unevidenced"].extend(dir_words)
+        # a direction claim is checked by _dir_check below, which reads the abstract's own up/down words near the thing
+        # the sentence is about; asking whether the abstract contains the word "direction" refused honest sentences
         ok_dir, why = _dir_check(texts, body, lang)
         if not ok_dir:
             if why == "contradiction":
