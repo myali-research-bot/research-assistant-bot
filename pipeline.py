@@ -28,7 +28,7 @@ def _certain(j):
 
 
 def _ask_classify(p, media, budget):
-    j = llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1, budget=budget, fc=("classify:media" if media is not None else False))
+    j = llm.ask(p, SYS_AR, json_mode=True, media=media, temperature=0.1, budget=budget, fc=("classify:media" if media is not None else False), tag="classify")
     if isinstance(j, list): j = j[0] if j and isinstance(j[0], dict) else {}
     return j if isinstance(j, dict) else {}
 
@@ -79,12 +79,12 @@ def plan(topic, field, kind, pages, lang, avoid=None):
         p = (f"Plan a {KIND_EN.get(kind, 'research paper')} on: {topic}\nField: {field}\nRequired pages: {pages}\n" + _avoid_text(avoid, lang) + "\n"
              f"Return JSON with keys: title (short main title only, no subtitle, no colon), sections (list of {nsec} plain English chapter headings{STRUCT_EN.get(kind, '')} - each heading is ONLY the chapter topic, no numbering, no 'Chapter One' or 'Section 1' style prefixes), "
              "queries (4 short English search phrases to find prior studies), arabic_queries ([]).")
-        pl = llm.ask(p, SYS_EN, json_mode=True, temperature=0.3)
+        pl = llm.ask(p, SYS_EN, json_mode=True, temperature=0.3, tag="research:plan")
     else:
         p = (f"ضع خطة {KIND_AR.get(kind, 'بحث')} في موضوع: {topic}\nالتخصص: {field}\nعدد الصفحات المطلوب: {pages}\n" + _avoid_text(avoid, lang) + "\n"
              f"أعد JSON بالمفاتيح: title (عنوان رئيسي قصير فقط، بدون عنوان فرعي وبدون نقطتين), sections (قائمة من {nsec} عناوين مباحث عربية{STRUCT_AR.get(kind, '')} - كل عنوان هو موضوع المبحث فقط، بدون أي ترقيم وبدون كلمات مثل 'المبحث الأول' إطلاقاً), "
              "queries (4 عبارات بحث إنجليزية قصيرة للعثور على دراسات سابقة), arabic_queries (4 عبارات بحث عربية قصيرة).")
-        pl = llm.ask(p, SYS_AR, json_mode=True, temperature=0.3)
+        pl = llm.ask(p, SYS_AR, json_mode=True, temperature=0.3, tag="research:plan")
     pl["sections"] = [strip_prefix(h) for h in pl["sections"]]
     return pl
 def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="ar", extra=""):
@@ -99,12 +99,12 @@ def write_part(kind, title, topic, words, ref_list, prev_heads, paras=0, lang="a
              "Cite EACH of these verified studies at least once, in-text as (Surname, year) with the surname in Latin letters exactly as given, and mention no other study. Everything must be original wording: never copy sentences or phrases from the abstracts, and attribute to a study only what its abstract states:\n" + cites +
              f"\nOther parts of the paper: {', '.join(prev_heads)}. Separate paragraphs with a blank line. No sub-headings. Start directly with the prose: do NOT write the heading itself, and no 'Chapter'/'Section' labels or numbering in the output." + (f" Write exactly {paras} paragraphs, each about {words // paras} words, no more." if paras else ""))
         p += extra
-        return llm.ask(p, SYS_EN + _learned("en"), temperature=0.7).replace("*", "").replace("#", "").strip()
+        return llm.ask(p, SYS_EN + _learned("en"), temperature=0.7, tag="research:write").replace("*", "").replace("#", "").strip()
     p = (f"اكتب {kind} في بحث عنوانه «{title}» (الموضوع: {topic}) بطول حوالي {words} كلمة.\n"
          "استشهد بكل دراسة من هذه الدراسات الموثقة مرة واحدة على الأقل داخل النص بصيغة (اسم العائلة، السنة) واكتب اسم العائلة بالحروف اللاتينية كما هو مذكور بالضبط، ولا تذكر أي دراسة غيرها. كل الصياغة لازم تكون أصلية: ممنوع نسخ جمل أو عبارات من الملخصات، ولا تنسب لأي دراسة إلا ما يذكره ملخصها صراحة:\n" + cites +
          f"\nالأجزاء الأخرى في البحث: {', '.join(prev_heads)}. افصل الفقرات بسطر فارغ. بدون عناوين فرعية. ابدأ بالنص مباشرة: لا تكتب العنوان نفسه ولا كلمة 'المبحث' ولا أي ترقيم في بداية النص أو داخله." + (f" اكتب {paras} فقرات بالضبط، كل فقرة حوالي {words // paras} كلمة، ولا تزد." if paras else ""))
     p += extra
-    return llm.ask(p, SYS_AR + _learned("ar"), temperature=0.7).replace("*", "").replace("#", "").strip()
+    return llm.ask(p, SYS_AR + _learned("ar"), temperature=0.7, tag="research:write").replace("*", "").replace("#", "").strip()
 def pad_words(pages): return int(pages * 230)  # ~230 words/page at 14pt, 1.5 spacing, A4
 def keep_relevant(topic, cands):
     """Drop sources whose subject is not the research topic (a DOI-valid paper can still be off-topic). Model-judged; never raises.
@@ -112,7 +112,7 @@ def keep_relevant(topic, cands):
     if len(cands) <= 6: return cands
     try:
         lines = "\n".join(f"{i}. {c['title']} | {(c.get('abstract') or '')[:220]}" for i, c in enumerate(cands))
-        r = llm.ask(f"موضوع البحث: {topic}\nفيما يلي مصادر مرشحة. اختر أرقام المصادر التي يتناول موضوعها الرئيسي نفس موضوع البحث أو جزءاً مباشراً منه (متغيراته الأساسية)، واستبعد ما يتناول موضوعاً مختلفاً حتى لو تشابهت بعض الكلمات. استبعد أيضاً من يذكر متغيرات الموضوع عرضاً بينما تركيزه الرئيسي ظاهرة أو تقنية أو فئة مختلفة (مثال: دراسة عن ChatGPT تذكر وسائل التواصل عرضاً لا تصلح لبحث عن وسائل التواصل).\n{lines}\n"
+        r = llm.ask(tag="research:refs", prompt=f"موضوع البحث: {topic}\nفيما يلي مصادر مرشحة. اختر أرقام المصادر التي يتناول موضوعها الرئيسي نفس موضوع البحث أو جزءاً مباشراً منه (متغيراته الأساسية)، واستبعد ما يتناول موضوعاً مختلفاً حتى لو تشابهت بعض الكلمات. استبعد أيضاً من يذكر متغيرات الموضوع عرضاً بينما تركيزه الرئيسي ظاهرة أو تقنية أو فئة مختلفة (مثال: دراسة عن ChatGPT تذكر وسائل التواصل عرضاً لا تصلح لبحث عن وسائل التواصل).\n{lines}\n"
                     'أعد JSON فقط: {"keep": [أرقام]}', json_mode=True, temperature=0.1, timeout=40)
         idx = [int(i) for i in (r.get("keep") or []) if isinstance(i, (int, float)) and 0 <= int(i) < len(cands)]
         kept = [cands[i] for i in dict.fromkeys(idx)]
@@ -531,7 +531,7 @@ def build_with_engine(topic, field, kind, pages, lang, meta, workdir, progress=l
 
     def writer(prompt, system=None):
         llm.set_pref(_pref)
-        return llm.ask(prompt, system, temperature=0.7)
+        return llm.ask(prompt, system, temperature=0.7, tag="research:write")
 
     def one(heading, words, key):
         return production.produce_section(topic, heading, sources, writer, lang=lang, words=words, key=key,

@@ -53,7 +53,7 @@ _PROMPT = (
 def parse(text):
     """One AI call -> list of normalized job dicts (same shape as the single-job flow), or None on any failure."""
     try:
-        j = llm.ask(_PROMPT + (text or "")[:1200], _SYS, json_mode=True, temperature=0.1, timeout=60)
+        j = llm.ask(_PROMPT + (text or "")[:1200], _SYS, json_mode=True, temperature=0.1, timeout=60, tag="multijob")
         if isinstance(j, list): j = {"jobs": j}
         jobs = j.get("jobs") if isinstance(j, dict) else None
         if not isinstance(jobs, list): return None

@@ -319,5 +319,5 @@ def llm_writer(temperature=0.7, timeout=120):
     """The writer the bot uses. Imported lazily so this module and its tests need no model key and no network."""
     def write(prompt, system):
         import llm
-        return llm.ask(prompt, system, temperature=temperature, timeout=timeout)
+        return llm.ask(prompt, system, temperature=temperature, timeout=timeout, tag="engine:write")
     return write

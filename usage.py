@@ -21,6 +21,8 @@ KEEP_DAYS = 45          # older day files are deleted by name, no listing needed
 PROV_AR = {"gemini": "جيميني", "groq": "جروق", "openrouter": "أوبن راوتر", "nvidia": "إنفيديا",
            "cloudflare": "كلاودفلير", "mistral": "ميسترال"}
 SERVICE_AR = {"general": "عام", "files": "ملفات", "audio": "صوت", "text": "نص", "translate": "الترجمة",
+              "integrity": "فحص الأصالة والاقتباس", "intake": "فهم الطلب", "multijob": "طلب متعدد",
+              "engine": "المحرك العلمي", "transcribe": "تفريغ صوت", "intent": "فهم النية",
               "similarity": "فحص التشابه", "tsum": "تلخيص التفريغ", "pptx_quiz": "أسئلة استذكار",
               "ocr_layout": "تفريغ صفحة", "grammar": "تدقيق لغوي", "cv": "سيرة ذاتية", "convert": "تحويل ملف",
               "defence": "أسئلة المناقشة", "classify": "تصنيف", "stt": "تفريغ صوت", "cite": "توثيق المراجع",

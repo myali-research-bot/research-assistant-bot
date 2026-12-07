@@ -40,7 +40,7 @@ check(I.used_indices("(Smith, 2020)", REFS) == {0}, "used_indices helper")
 
 # enforce: copying paragraph gets rewritten, original left alone
 CALLS = []
-def fake_ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60):
+def fake_ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, **kw):
     CALLS.append(prompt)
     if json_mode:
         return {"results": [{"id": 0, "supported": False}, {"id": 1, "supported": True}]}
@@ -71,7 +71,7 @@ check(st5["support_removed"] == 1 and st5["support_ok"] == 1, "support stats cou
 # a claim that writes its number in words goes through the same gate
 REFS_W = [{"authors": [("A", "Smith")], "year": 2020, "title": "Programme reach",
            "abstract": "The programme ran in 3 schools and raised retention by 45%."}]
-def yes_ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60):
+def yes_ask(prompt, system=None, json_mode=False, media=None, temperature=0.6, timeout=60, **kw):
     if json_mode:
         return {"results": [{"id": 0, "supported": True}]}
     return "Supported."
