@@ -47,7 +47,10 @@ def fields(src):
     except (TypeError, ValueError):
         out["sample"] = 0
     pairs = stats._number_pairs(text)
-    out["numbers"] = sorted([[float(v), sorted(axes)[0] if axes else ""] for v, axes in pairs.items()],
+    # a year is not a reported value: "reported values: 2896 pupils, 2025, 2024" says the study reported two numbers
+    # it never reported. A four-digit number with no unit in the calendar range is the year the study ran.
+    out["numbers"] = sorted([[float(v), sorted(axes)[0] if axes else ""] for v, axes in pairs.items()
+                             if not (not axes and 1900 <= float(v) <= 2100)],
                             key=lambda x: (-x[0], x[1]))
     return out
 
@@ -101,7 +104,9 @@ def verify(rec, src):
     said = stats._number_pairs(claims.strip_citations(text))
     theirs = stats._number_pairs(abstract)
     if not said:
-        return False
+        # a sentence that reports the design and no number still says something the abstract has to carry, and the
+        # design was checked above; only a sentence with nothing to check is refused
+        return bool(design) and design in [d.get("key") for d in litreview.designs_in(abstract)]
     for value, axes in said.items():
         if value not in theirs:
             return False

@@ -90,6 +90,54 @@ def _denied(t, pos):
     return bool(stats._denied_in(t, pos))
 
 
+# a design word names the study's design only when it is attached to the study: "a longitudinal design", "this study
+# was longitudinal", "we used a survey". In "longitudinal academic trajectories" and "longitudinal coaching programs"
+# the word describes a noun phrase, and reading it as the design writes a design the study never had.
+DESIGN_NOUNS = ("design", "study", "studies", "survey", "approach", "method", "methodology", "analysis", "trial",
+                "review", "cohort", "data", "evaluation", "research", "investigation", "work", "sample", "interviews",
+                "questionnaire", "observation", "programme", "program", "project", "\u062a\u0635\u0645\u064a\u0645",
+                "\u062f\u0631\u0627\u0633\u0629", "\u0645\u0646\u0647\u062c", "\u0645\u0646\u0647\u062c\u064a\u0629",
+                "\u062a\u062d\u0644\u064a\u0644", "\u0645\u0633\u062d", "\u0627\u0633\u062a\u0628\u064a\u0627\u0646",
+                "\u0628\u064a\u0627\u0646\u0627\u062a")
+DESIGN_VERBS = ("was", "were", "is", "are", "remained", "being", "be", "used", "use", "using", "employed", "employ",
+                "adopted", "adopt", "conducted", "conduct", "applied", "followed", "designed", "carried", "chose")
+PREPOSITIONS = ("in", "of", "for", "about", "on", "with", "from", "by", "into", "within", "at", "to")
+SMALL_BEFORE = ("not", "only", "also", "still", "mainly", "primarily", "essentially", "clearly", "no", "longer",
+                "a", "an", "the", "of", "as", "and")
+
+
+def _design_position(t, pos, word):
+    """True when this design word is attached to the study rather than to a noun phrase around it.
+
+    The word counts in three positions: it is followed by a design noun ("a longitudinal design", "a survey study"),
+    it is a predicate after a copula ("the study was longitudinal"), or a design verb governs it ("we used a survey",
+    "the study employed a longitudinal approach"). Anything else is a noun phrase the study happens to mention, and a
+    design read from it would be the engine's, not the study's.
+    """
+    after = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[pos + len(word):pos + len(word) + 40].split()]
+    after = [w for w in after if w]
+    if any(w in DESIGN_NOUNS for w in after[:2]):
+        return True
+    before = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[max(0, pos - 45):pos].split()]
+    before = [w for w in before if w]
+    if not before:
+        # a design word that opens the sentence is the subject of it, and it names the design only when a design verb
+        # follows: "Interviews with teachers were analysed" is a qualitative design, "Longitudinal coaching programs
+        # have become an important component" is not
+        return any(w in DESIGN_VERBS for w in after[:5])
+    if any(n in word for n in DESIGN_NOUNS):
+        # "a case study of 200 teachers" names the design; "in a case study" only mentions one, so a preposition in
+        # front of it means the study is not claiming that design here
+        prev = before[-2] if len(before) >= 2 else ""
+        return before[-1] not in PREPOSITIONS and prev not in PREPOSITIONS
+    # the design word after a copula or a design verb, with only small words between: "was not longitudinal",
+    # "was not only longitudinal", "used a longitudinal design"
+    trimmed = list(before)
+    while trimmed and trimmed[-1] in SMALL_BEFORE:
+        trimmed.pop()
+    return bool(trimmed) and trimmed[-1] in DESIGN_VERBS
+
+
 def designs_in(text):
     """Every design the abstract asserts, with the word that asserts it. Priority order, all of them kept.
 
@@ -104,7 +152,7 @@ def designs_in(text):
         for w in words:
             pos = t.find(w)
             while pos >= 0:
-                if not _denied(t, pos):
+                if not _denied(t, pos) and _design_position(t, pos, w):
                     hit = w
                     break
                 pos = t.find(w, pos + 1)
@@ -138,6 +186,34 @@ def _int_of(tok):
         return 0
 
 
+# a number inside a bracket or followed by one of these names a group inside the study, not the study's sample:
+# "37 schools (18 intervention, 19 control) ... 2896 pupils were analysed" reports 2896, not 19
+GROUP_WORDS = ("intervention", "control", "experimental", "comparison", "treatment", "group", "groups", "arm", "cohort",
+               "\u062a\u062f\u062e\u0644", "\u0636\u0627\u0628\u0637\u0629", "\u062a\u062c\u0631\u064a\u0628\u064a\u0629",
+               "\u0645\u062c\u0645\u0648\u0639\u0629")
+
+
+def _in_group_bracket(t, pos):
+    """True when this position sits inside a bracket that lists groups, not inside a bracket that states the sample.
+
+    "Participants (N = 250)" states the sample; "(18 intervention, 19 control)" lists two groups inside the study.
+    """
+    if t.rfind("(", 0, pos) <= t.rfind(")", 0, pos):
+        return False
+    inner = t[t.rfind("(", 0, pos):pos + 15]
+    words = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in inner.split()]
+    return "," in inner or any(w in GROUP_WORDS for w in words)
+
+
+def _group_count(t, pos, word):
+    """True when this number counts a group inside the study rather than the sample."""
+    if _in_group_bracket(t, pos):
+        return True
+    after = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[pos + len(word):pos + len(word) + 30].split()]
+    before = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[max(0, pos - 25):pos].split()]
+    return any(w in GROUP_WORDS for w in after[:2] + before[-2:])
+
+
 def sample_of(text):
     """The sample a study reports, as the abstract writes it: a labelled count, or the number a participant word follows.
 
@@ -149,7 +225,7 @@ def sample_of(text):
     counts = []
     for m in SAMPLE_RE.finditer(t):
         tail = re.sub(r"[^\w\u0600-\u06ff]", "", (t[m.end():m.end() + 30].split() or [""])[0]).lower()
-        if tail and _is_participant(tail):
+        if tail and _is_participant(tail) and not _group_count(t, m.start(1), m.group(1)):
             n = _int_of(m.group(1))
             if n > 0:
                 counts.append(n)
@@ -157,7 +233,7 @@ def sample_of(text):
         return {}          # "Group 1 had 25 pupils and Group 2 had 30": the study reports two samples, not one
     for m in SAMPLE_LABEL.finditer(t):
         n = _int_of(m.group(2))
-        if n <= 0:
+        if n <= 0 or _group_count(t, m.start(2), m.group(2)):
             continue
         rest = t[m.end(2):].strip()
         word = re.sub(r"[^\w\u0600-\u06ff]", "", rest.split()[0]) if rest.split() else ""
@@ -169,6 +245,8 @@ def sample_of(text):
             pass
         return {"n": n, "phrase": WS_RE.sub(" ", t[m.start(1):m.end(2)]).strip()}
     for m in SAMPLE_RE.finditer(t):
+        if _group_count(t, m.start(1), m.group(1)):
+            continue
         tail = [re.sub(r"[^\w\u0600-\u06ff]", "", w) for w in t[m.end():m.end() + 40].split()]
         tail = [w for w in tail if w]
         for j, word in enumerate(tail[:2]):

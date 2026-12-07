@@ -854,6 +854,74 @@ for label, text, word, want in GUESSED:
     ok(stats._denied_in(text, text.lower().index(word)) is want,
        "refused rather than guessed: %s" % label, stats._denied_in(text, text.lower().index(word)))
 
+# ================================================================ 21. the twelfth review: the rule, not the list
+# K1. a verb the engine does not know is withheld, so the denying verbs nobody listed are covered too
+for _verb in ("sidestepped", "overlooked", "skipped", "dodged", "bypassed", "declined", "shunned", "ignored",
+              "avoided"):
+    _t = "The study did not examine teachers but %s pupils." % _verb
+    ok(stats._denied_in(_t, _t.index("pupils")),
+       "a verb the engine cannot vouch for is withheld after a contrast: %s" % _verb,
+       stats._denied_in(_t, _t.index("pupils")))
+for _verb in ("studied", "examined", "included", "surveyed"):
+    _t = "The study did not examine teachers but %s pupils." % _verb
+    ok(not stats._denied_in(_t, _t.index("pupils")),
+       "and a verb it can vouch for is asserted: %s" % _verb, stats._denied_in(_t, _t.index("pupils")))
+SIDESTEP = "The study did not use a survey but sidestepped longitudinal work; 200 teachers took part."
+ok([d["key"] for d in litreview.designs_in(SIDESTEP)] == [],
+   "a design word behind a verb the engine cannot vouch for is not a design",
+   [d["key"] for d in litreview.designs_in(SIDESTEP)])
+SIDE_SRC = src(301, "Salem", 2021, "The study did not examine teachers but sidestepped pupils.")
+ok(bind.bind_sentence("Salem (2021) examined pupils.", [SIDE_SRC], lang="en")["status"] == bind.UNSUPPORTED,
+   "and a claim that welds the denied word to the withheld one is refused")
+
+# K2. a design word names the study's design only when it is attached to the study
+for _t in ("Little is known about longitudinal academic trajectories in this population.",
+           "This study aimed to examine the longitudinal association between the two.",
+           "Longitudinal coaching programs have become an increasingly important component."):
+    ok([d["key"] for d in litreview.designs_in(_t)] == [],
+       "a design word inside a noun phrase is not the design: %s" % _t[:48],
+       [d["key"] for d in litreview.designs_in(_t)])
+for _t, _want in (("The study was longitudinal and followed 200 teachers.", ["longitudinal"]),
+                  ("We used a longitudinal design with 200 teachers.", ["longitudinal"]),
+                  ("A cross-sectional survey of 200 teachers took part.", ["survey"]),
+                  ("This randomized controlled trial included 200 teachers.", ["experiment"]),
+                  ("The study employed a qualitative approach with interviews.", ["qualitative"]),
+                  ("Interviews with teachers were analysed thematically.", ["qualitative"]),
+                  ("A case study of 200 teachers was conducted.", ["case"])):
+    ok([d["key"] for d in litreview.designs_in(_t)] == _want,
+       "and the design the study states is read: %s" % _t[:48], [d["key"] for d in litreview.designs_in(_t)])
+
+# K3. a group size is not the study's sample
+GROUP_ONLY = "The trial had 18 intervention and 19 control pupils."
+ok(litreview.sample_of(GROUP_ONLY) == {}, "a study whose only numbers are group sizes reports no sample",
+   litreview.sample_of(GROUP_ONLY))
+BIG = ("This randomized controlled trial included 37 German primary schools (18 intervention, 19 control). "
+       "Data from 2896 pupils were analyzed between 2023 and 2024, with 62.3% completing.")
+ok(litreview.sample_of(BIG).get("n") == 2896, "the sample is the number the study analysed, not a group inside it",
+   litreview.sample_of(BIG))
+ok(litreview.sample_of("Participants (N = 250) completed the survey.").get("n") == 250,
+   "while a bracket that states the sample is still the sample")
+_BIG_SRC = src(302, "Author", 2026, BIG)
+_big_rec = compose.build(_BIG_SRC, "en")
+ok("sample of 2896" in _big_rec["text"] and "sample of 19" not in _big_rec["text"],
+   "and the delivered sentence reports the sample the study analysed", _big_rec["text"])
+
+# K4. a year is not a reported value
+ok(not any(v in (2023.0, 2024.0) for v, _u in _big_rec["fields"]["numbers"]),
+   "the years are not printed as reported values", _big_rec["fields"]["numbers"])
+ok("2023" not in _big_rec["text"] and "2024" not in _big_rec["text"], "and they are not in the sentence",
+   _big_rec["text"])
+ok(any(v == 2896.0 for v, _u in _big_rec["fields"]["numbers"]), "while the sample is still a reported value")
+
+# K5. a sentence with a design and no number still says something the abstract carries
+_DESIGN_ONLY = src(303, "Author", 2026, "The study used a longitudinal design.")
+ok(compose.verify({"text": "From Author (2026): longitudinal design.", "fields": {"design": "longitudinal"}},
+                  _DESIGN_ONLY) is True, "a design sentence with no number is verified, not dropped")
+ok(compose.verify({"text": "From Author (2026): experimental design.", "fields": {"design": "experiment"}},
+                  _DESIGN_ONLY) is False, "while a design the abstract does not state is refused")
+ok(compose.verify({"text": "From Author (2026): .", "fields": {}}, _DESIGN_ONLY) is False,
+   "and a sentence with nothing to check is still refused")
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":

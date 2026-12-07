@@ -312,10 +312,8 @@ MUT = [
                 continue""", "t_prod_round5"),
  # --- tenth review
  ("R10 a denial reaches past the contrast (words)", "academic/stats.py",
-  """        if cut >= 0:
-            if _denies_itself(tail[cut:]):""",
-  """        if False:
-            if _denies_itself(tail[cut:]):""", "t_prod_round5"),
+  "            if not _asserts_positively(rest):",
+  "            if False:", "t_prod_round5"),
  ("R10 a denial reaches past the contrast (numbers)", "academic/stats.py",
   '    cut = max([window.rfind(","), window.rfind("("), window.rfind(")"), _last_contrast(window)])',
   '    cut = max([window.rfind(","), window.rfind("("), window.rfind(")")])', "t_prod_round5"),
@@ -337,8 +335,9 @@ MUT = [
   "    for a, _k, b in _label_claims(text):", "t_prod_round5"),
  # --- eleventh review
  ("R11 a contrast whose other side denies is released", "academic/stats.py",
-  """            if _denies_itself(tail[cut:]):""",
-  """            if False:""", "t_prod_round5"),
+  """                # both sides of the contrast deny: the engine cannot place the denial, so it offers neither side
+                return True""",
+  """                return False""", "t_prod_round5"),
  ("R11 not only denies what follows it", "academic/stats.py",
   """        if str(w).lower() == "not" and idx + 1 < len(words) and str(words[idx + 1][0]).lower() == "only":
             continue""",
@@ -359,6 +358,32 @@ MUT = [
  ("R11 the Arabic contrast needs a space after it", "academic/stats.py",
   "    cuts = [tail.rfind(m) for m in DENIAL_ENDS] + [m.start() for m in DENIAL_END_RE.finditer(tail)]",
   "    cuts = [tail.rfind(m) for m in DENIAL_ENDS]", "t_prod_round5"),
+ # --- twelfth review
+ ("R12 an unknown verb is taken as an assertion", "academic/stats.py",
+  """        if VERB_SHAPE.match(w):
+            return False""",
+  """        if VERB_SHAPE.match(w):
+            return True""", "t_prod_round5"),
+ ("R12 the contrast clause is read only up to the word", "academic/stats.py",
+  "            rest = t[start + s0 + cut:_sentence_end(t, pos)]",
+  "            rest = tail[cut:]", "t_prod_round5"),
+ ("R12 a design word in a noun phrase is the design", "academic/litreview.py",
+  "    return bool(trimmed) and trimmed[-1] in DESIGN_VERBS",
+  "    return True", "t_prod_round5"),
+ ("R12 a sentence-initial design word needs no verb", "academic/litreview.py",
+  "        return any(w in DESIGN_VERBS for w in after[:5])",
+  "        return True", "t_prod_round5"),
+ ("R12 every bracketed number is a group count", "academic/litreview.py",
+  """    if t.rfind("(", 0, pos) <= t.rfind(")", 0, pos):
+        return False""",
+  """    if True:
+        return True""", "t_prod_round5"),
+ ("R12 a year is a reported value", "academic/compose.py",
+  "                             if not (not axes and 1900 <= float(v) <= 2100)],",
+  "                             if True],", "t_prod_round5"),
+ ("R12 a sentence with no number is refused", "academic/compose.py",
+  '        return bool(design) and design in [d.get("key") for d in litreview.designs_in(abstract)]',
+  "        return False", "t_prod_round5"),
 ]
 only = sys.argv[1:] or None
 bad = 0
