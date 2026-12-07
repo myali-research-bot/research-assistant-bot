@@ -1080,8 +1080,76 @@ ok((litreview.sample_of("Twelve schools and 240 pupils took part.") or {}).get("
 ok(litreview.sample_of("Nineteen pupils were excluded.") == {},
    "a count the abstract excludes is not a sample", litreview.sample_of("Nineteen pupils were excluded."))
 
+# ================================================================ 26. the fifteenth review: the instrument is not the design
+print()
+print("26. the fifteenth review: the instrument, the mention, the compound")
+
+INSTRUMENTS = ("Usability was assessed using the system usability scale (sus), the questionnaire for user interaction "
+               "satisfaction (quis), and task performance metrics.",
+               )
+for text in INSTRUMENTS:
+    ok((litreview.design_of(text) or {}).get("key") != "survey",
+       "an instrument's own name is not the study's design", litreview.design_of(text))
+ok((litreview.design_of("Survey marginalia are the unsolicited annotations left by participants.") or {}).get("key") != "survey",
+   "a compound noun that opens the sentence is not a design",
+   litreview.design_of("Survey marginalia are the unsolicited annotations left by participants."))
+ok((litreview.design_of("Pooled multi-site surveys mix several reasons a predictor can be absent.") or {}).get("key") != "survey",
+   "a general statement about surveys is not this study's design",
+   litreview.design_of("Pooled multi-site surveys mix several reasons a predictor can be absent."))
+ok((litreview.design_of("These findings add nuance to survey design.") or {}).get("key") != "survey",
+   "a design noun inside a prepositional phrase is a mention",
+   litreview.design_of("These findings add nuance to survey design."))
+KEPT = (("We conducted a survey among residents of 25 villages.", "survey"),
+        ("Data came from a three-year longitudinal study of lower secondary schools.", "longitudinal"),
+        ("Participants completed a survey of 40 items.", "survey"),
+        ("A quasi-experimental design was used.", "quasi"))
+for text, want in KEPT:
+    ok((litreview.design_of(text) or {}).get("key") == want,
+       "the study's own design is still read: %s" % want, litreview.design_of(text))
+
+# ================================================================ 27. the sixteenth review: the -ing denial, the stated total
+print()
+print("27. the sixteenth review: the -ing denial and the stated total")
+
+DENY_ING = ("but surveyed 200 pupils, excluding parents.",
+            "but surveyed 200 pupils, omitting parents.",
+            "but surveyed 200 pupils, ignoring parents.",
+            "but surveyed 200 pupils, avoiding parents.",
+            "but surveyed 200 pupils, failing to reach parents.",
+            "but surveyed 200 pupils, lacking parents.",
+            "but surveyed 200 pupils and excluding parents.",
+            "but surveyed 200 pupils, barring parents.")
+for tail in DENY_ING:
+    text = "The study did not examine teachers " + tail
+    ok(stats._denied_in(text, text.find("parents")) is True,
+       "a denial written as an -ing participle is still a denial: %s" % tail[-22:], text)
+HONEST_AGAIN = ("but carried out interviews with 200 pupils.",
+                "but the study set out to survey 200 pupils.",
+                "but pointed out that 200 pupils took part.",
+                "but surveyed 200 pupils in a deprived area.",
+                "but surveyed 200 pupils in selected schools.")
+for tail in HONEST_AGAIN:
+    text = "The study did not examine teachers " + tail
+    ok(stats._denied_in(text, text.find("pupils")) is False,
+       "an honest clause is not refused: %s" % tail[-26:], text)
+ok(stats._denied_in("The study did not examine teachers but surveyed 200 pupils including 50 with special needs.",
+                    "The study did not examine teachers but surveyed 200 pupils including 50 with special needs.".find("pupils")) is False,
+   "including is still not a denial")
+TOTALS = (("A total of 120 patients were included, 60 in the intervention group and 60 in the control group.", 120),
+          ("A total of 150 patients were recruited: 100 patients and 50 healthy controls.", 150))
+for text, want in TOTALS:
+    ok((litreview.sample_of(text) or {}).get("n") == want,
+       "a stated total wins over the arms it splits into: %d" % want, litreview.sample_of(text))
+ok((litreview.sample_of("The study included 80 patients and 40 immunocompetent healthy controls.") or {}).get("n") == 120,
+   "an arm is still an arm when no total is stated",
+   litreview.sample_of("The study included 80 patients and 40 immunocompetent healthy controls."))
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
+if __name__ == "__main__":
+    sys.exit(1 if FAIL else 0)
+if __name__ == "__main__":
+    sys.exit(1 if FAIL else 0)
 if __name__ == "__main__":
     sys.exit(1 if FAIL else 0)
 if __name__ == "__main__":

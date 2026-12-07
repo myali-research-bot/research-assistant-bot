@@ -361,10 +361,10 @@ MUT = [
  # --- twelfth review
  ("R12 an unknown verb is taken as an assertion", "academic/stats.py",
   """        if VERB_SHAPE.match(w):
-            # the whole clause is read""",
+            # a participle used as an adjective""",
   """        if VERB_SHAPE.match(w):
             return True
-            # the whole clause is read""", "t_prod_round5"),
+            # a participle used as an adjective""", "t_prod_round5"),
  ("R12 the contrast clause is read only up to the word", "academic/stats.py",
   "            rest = t[start + s0 + cut:_sentence_end(t, pos)]",
   "            rest = tail[cut:]", "t_prod_round5"),
@@ -372,8 +372,8 @@ MUT = [
   "    return bool(trimmed) and trimmed[-1] in DESIGN_VERBS",
   "    return True", "t_prod_round5"),
  ("R12 a sentence-initial design word needs no verb", "academic/litreview.py",
-  "        return any(w in DESIGN_VERBS for w in after[:5])",
-  "        return True", "t_prod_round5"),
+  "        if after[:1] and after[0] not in DESIGN_VERBS and after[0] not in PREPOSITIONS and after[0] != \"and\":",
+  "        if False:", "t_prod_round5"),
  ("R12 every bracketed number is a group count", "academic/litreview.py",
   """    if t.rfind("(", 0, pos) <= t.rfind(")", 0, pos):
         return False""",
@@ -409,8 +409,8 @@ MUT = [
   '    s = TAG_RE.sub(" ", norm_arabic(str(text or ""))).lower()',
   '    s = TAG_RE.sub("", norm_arabic(str(text or ""))).lower()', "t_prod_round5"),
  ("R13 the stated total is ignored", "academic/litreview.py",
-  "    stated = _stated_total(t)\n    arms = _arms(t)\n    if stated:",
-  "    stated = 0\n    arms = _arms(t)\n    if stated:", "t_prod_round5"),
+  "    stated = _stated_total(t)\n    arms = _arms(t)",
+  "    stated = 0\n    arms = _arms(t)", "t_prod_round5"),
  ("R13 a quasi design has no label", "academic/compose.py",
   '    "quasi": ("تصميم شبه تجريبي", "quasi-experimental design"),\n',
   "", "t_prod_round5"),
@@ -418,11 +418,11 @@ MUT = [
   "    head = next((j for j, w in enumerate(after[:3]) if w in DESIGN_NOUNS), None)",
   "    head = next((j for j, w in enumerate(after[:0]) if w in DESIGN_NOUNS), None)", "t_prod_round5"),
  ("R13 the sentence before the design word is not read", "academic/litreview.py",
-  "    start = _st._sentence_start(t, pos)",
-  "    start = max(0, pos - 45)", "t_prod_round5"),
+  "    seg = t[_st._sentence_start(t, pos):pos]\n    cut = seg.rfind(\",\")",
+  "    seg = t[max(0, pos - 45):pos]\n    cut = seg.rfind(\",\")", "t_prod_round5"),
  ("R13 the clause is read only up to its first known verb", "academic/stats.py",
-  "        if VERB_SHAPE.match(w):\n            # the whole clause is read",
-  "        if VERB_SHAPE.match(w):\n            return asserted\n            # the whole clause is read", "t_prod_round5"),
+  "        if VERB_SHAPE.match(w):\n            # a participle used as an adjective",
+  "        if VERB_SHAPE.match(w):\n            return asserted\n            # a participle used as an adjective", "t_prod_round5"),
  # --- thirteenth review (second half)
  ("R13 a literature review is not a review", "academic/litreview.py",
   '"scoping review", "narrative review", "review of the literature", ',
@@ -442,7 +442,7 @@ bad = 0
 MUT.extend([
  # --- fourteenth review
  ("R14 a particle denies too", "academic/stats.py",
-  "    if any(w in PARTICLES for w in words):", "    if False:", "t_prod_round5"),
+  "        if w not in PARTICLES:\n            continue", "        if True:\n            continue", "t_prod_round5"),
  ("R14 plurals are not verbs", "academic/stats.py",
   r'(ed|\u062a|\u0648\u0627)$")', r'(ed|es|ing|\u062a|\u0648\u0627)$")', "t_prod_round5"),
  ("R14 two arms are one sample", "academic/litreview.py",
@@ -456,6 +456,33 @@ MUT.extend([
  ("R14 an arm in a bracket is not an arm", "academic/litreview.py",
   "        if _in_paren(t, m.start()) or SPLIT_RE.search(t[max(0, m.start() - 90):m.start()]):",
   "        if False:", "t_prod_round5"),
+])
+MUT.extend([
+ # --- fifteenth review (F2: the instrument is not the design)
+ ("R15 an instrument name is not a design", "academic/litreview.py",
+  '    if after[:1] == ["for"] and "(" in t[pos:pos + 90]:', "    if False:", "t_prod_round5"),
+ ("R15 a compound noun opening the sentence", "academic/litreview.py",
+  "        if after[:1] and after[0] not in DESIGN_VERBS and after[0] not in PREPOSITIONS and after[0] != \"and\":",
+  "        if False:", "t_prod_round5"),
+ ("R15 a general statement about surveys", "academic/litreview.py",
+  "    if after and after[0] in GENERAL_VERBS:", "    if False:", "t_prod_round5"),
+ ("R15 a mention inside a prepositional phrase", "academic/litreview.py",
+  "    if any(n in word or word in n for n in DESIGN_NOUNS) and before and \\",
+  "    if False and before and \\", "t_prod_round5"),
+ ("R15 the plural belongs to the token", "academic/litreview.py",
+  "    while end < len(t) and t[end].isalpha():\n        end += 1",
+  "    pass", "t_prod_round5"),
+])
+MUT.extend([
+ # --- sixteenth review (the -ing denial, the neutral phrasal verb, the stated total)
+ ("R16 a denial is caught by its stem", "academic/stats.py",
+  "    for v in NEGATIVE_STEMS:", "    for v in ():", "t_prod_round5"),
+ ("R16 a phrasal verb that asserts is not a denial", "academic/stats.py",
+  '        if i and "%s %s" % (words[i - 1], w) in NEUTRAL_PARTICLES:', "        if True:", "t_prod_round5"),
+ ("R16 a participle used as an adjective", "academic/stats.py",
+  "            if prev in ADJECTIVE_BEFORE:", "            if False:", "t_prod_round5"),
+ ("R16 a stated total wins over the arms", "academic/litreview.py",
+  "    if stated and _explicit_total(t):", "    if False:", "t_prod_round5"),
 ])
 for label, rel, old, new, suite in MUT:
     if only and not any(o in label for o in only):

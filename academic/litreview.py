@@ -118,6 +118,46 @@ SMALL_BEFORE = ("not", "only", "also", "still", "mainly", "primarily", "essentia
                 "a", "an", "the", "of", "as", "and")
 
 
+# F2: the instrument is not the design. "participants completed a questionnaire", "they answered the survey",
+# "the questionnaire for user interaction satisfaction (quis)" and a word inside quotation marks name what was
+# administered or mentioned, not the design the study used.
+INSTRUMENT_VERBS = ("completed", "completing", "complete", "answered", "answering", "answer", "filled", "filling",
+                    "administered", "administering", "returned", "received")
+# a design word that is the subject of one of these is a general statement about the instrument: "pooled multi-site
+# surveys mix several reasons", "surveys measure knowledge". A study's own design is stated passively ("interviews
+# were conducted") or by a design verb ("we used a survey").
+GENERAL_VERBS = ("mix", "mixes", "measure", "measures", "record", "records", "report", "reports", "show", "shows",
+                 "tend", "tends", "vary", "varies", "differ", "differs", "provide", "provides", "offer", "offers",
+                 "capture", "captures", "rely", "relies", "depend", "depends", "often", "usually", "can", "may")
+
+
+def _tokens(chunk):
+    out = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in chunk.split()]
+    return [w for w in out if w]
+
+
+def _after_word(t, pos, word, width):
+    """The words after this design word, read past the plural: "surveys" is one token, not "survey" + "s"."""
+    end = pos + len(word)
+    while end < len(t) and t[end].isalpha():
+        end += 1
+    return _tokens(t[end:end + width])
+
+
+def _instrument_position(t, pos, word, after):
+    """True when this design word names an instrument or a mention rather than the study's design."""
+    from . import stats as _st
+    before = _tokens(t[_st._sentence_start(t, pos):pos])
+    seg = t[_st._sentence_start(t, pos):pos]
+    if seg.count('"') % 2 == 1 or seg.count("\u201c") > seg.count("\u201d") or seg.count("\u00ab") > seg.count("\u00bb"):
+        return True                   # inside quotation marks: the abstract is naming the word, not using it
+    if after[:1] == ["for"] and "(" in t[pos:pos + 90]:
+        return True                   # "the questionnaire for user interaction satisfaction (quis)": an instrument name
+    if after and after[0] in GENERAL_VERBS:
+        return True                   # "surveys mix several reasons": a general statement, not this study's design
+    return False
+
+
 def _design_position(t, pos, word):
     """True when this design word is attached to the study rather than to a noun phrase around it.
 
@@ -126,27 +166,35 @@ def _design_position(t, pos, word):
     "the study employed a longitudinal approach"). Anything else is a noun phrase the study happens to mention, and a
     design read from it would be the engine's, not the study's.
     """
-    after = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[pos + len(word):pos + len(word) + 40].split()]
-    after = [w for w in after if w]
+    from . import stats as _st
+    after = _after_word(t, pos, word, 40)
+    if _instrument_position(t, pos, word, after):
+        return False                  # an instrument or a mention is not the design the study used
     if any(w in FUTURE_WORDS for w in after[:6]):
         return False                  # "randomized controlled trials are needed": the study is not that trial
+    seg = t[_st._sentence_start(t, pos):pos]
+    cut = seg.rfind(",")
+    before = _tokens(seg[cut + 1:] if cut >= 0 else seg)
+    if any(n in word or word in n for n in DESIGN_NOUNS) and before and \
+            any(w in PREPOSITIONS for w in before[-4:]) and not any(w in DESIGN_VERBS for w in before[-4:]):
+        # "in survey design", "in a case study", "in the national survey": a noun that is itself a design word, inside
+        # a prepositional phrase with no design verb after the preposition, is being mentioned. An adjective such as
+        # "longitudinal" is left alone: "data from a longitudinal study" names the design of that study.
+        return False
     head = next((j for j, w in enumerate(after[:3]) if w in DESIGN_NOUNS), None)
     if head is not None and "and" not in after[:head]:
         # "This randomized controlled experimental study was conducted": the word modifies the study noun, with only
         # adjectives between. "Questionnaires, and interviews are" coordinates two instruments, not one design.
         return True
-    from . import stats as _st
-    start = _st._sentence_start(t, pos)
-    before = [re.sub(r"[^\w\u0600-\u06ff]", "", w).lower() for w in t[start:pos].split()]
-    before = [w for w in before if w]
     if not before:
         # a design word that opens the sentence is the subject of it, and it names the design only when a design verb
-        # follows: "Interviews with teachers were analysed" is a qualitative design, "Longitudinal coaching programs
-        # have become an important component" is not
+        # follows: "Interviews with teachers were analysed" is a qualitative design, "survey marginalia are the
+        # unsolicited annotations" opens with a compound noun the paper is about
+        if after[:1] and after[0] not in DESIGN_VERBS and after[0] not in PREPOSITIONS and after[0] != "and":
+            return False
         return any(w in DESIGN_VERBS for w in after[:5])
     if any(n in word or word in n for n in DESIGN_NOUNS):
-        # "a case study of 200 teachers" names the design; "in a case study" only mentions one, so a preposition in
-        # front of it means the study is not claiming that design here
+        # "a case study of 200 teachers" names the design; "in a case study" only mentions one
         prev = before[-2] if len(before) >= 2 else ""
         return before[-1] not in PREPOSITIONS and prev not in PREPOSITIONS
     # the design word after a copula or a design verb, with only small words between: "was not longitudinal",
@@ -307,6 +355,16 @@ TOTAL_RE = re.compile(r"(?:total\s+(?:n|number|sample)\s*[=:]?\s*|a total of\s+|
 PARTICIPANT_RE = re.compile(r"^\s*([^\W\d_]+)")
 
 
+# the phrases that state a total in the abstract's own words, rather than a count a verb happens to precede
+EXPLICIT_TOTAL_RE = re.compile(r"(?:total\s+(?:n|number|sample)\s*[=:]?\s*|a total of\s+|in total,?\s*|"
+                               r"(?:comprised|comprising|consisted of|enrolled)\s+)")
+
+
+def _explicit_total(t):
+    """True when the abstract states a total itself, before it splits it into arms."""
+    return bool(EXPLICIT_TOTAL_RE.search(t))
+
+
 def _stated_total(t):
     """The count the abstract states as the study's sample, before any split into groups, or 0."""
     for m in TOTAL_RE.finditer(t):
@@ -391,6 +449,10 @@ def sample_of(text):
     t = _norm(text)
     stated = _stated_total(t)
     arms = _arms(t)
+    if stated and _explicit_total(t):
+        # "A total of 120 patients were included, 60 in the intervention group and 60 in the control group": the
+        # total the abstract states itself is the sample, and the arms it then splits into are already inside it.
+        return {"n": stated, "phrase": _phrase_at(t, stated)}
     if stated:
         if arms:
             return {"n": stated + sum(arms), "phrase": "%d + %d" % (stated, sum(arms))}
