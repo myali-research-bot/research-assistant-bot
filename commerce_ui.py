@@ -671,17 +671,17 @@ def start_student(cid):
     no = acct_of(cid)
     if no and not (C.get_account(no) or {}).get("auto"): return B.menu(cid)   # already has a named account
     B.state[cid] = {"await": "cm:sname"}
-    return say(cid, "تسجيل حساب طالب 🎓\nاكتب اسمك الكامل (من 3 لـ 24 حرف) — هتدخل بيه على حسابك، وممكن تدخل برقم موبايلك كمان.")
+    return say(cid, "تسجيل حساب طالب 🎓\nاكتب اسم المستخدم اللي عايزه: حروف إنجليزي صغيرة وأرقام ونقطة بس، يبدأ بحرف، من 3 لـ 20 حرف.\nهتدخل بيه على حسابك، وممكن تدخل برقم موبايلك كمان.")
 
 
 def _finish_student(cid, rec, pv):
     try:
         have = acct_of(cid); have_rec = C.get_account(have) if have else None
         if have_rec and have_rec.get("auto"):
-            C.attach_identity(have, rec["name"], rec.get("phone"), {"salt": pv["salt"], "h": pv["h"]})
+            C.attach_identity(have, rec["name"], rec.get("phone"), {"salt": pv["salt"], "h": pv["h"], "auth": pv.get("auth")})
             no = have
         else:
-            no, _pin = C.create_account(rec["name"], cid, rec.get("phone"), {"salt": pv["salt"], "h": pv["h"]}, role="s")
+            no, _pin = C.create_account(rec["name"], cid, rec.get("phone"), {"salt": pv["salt"], "h": pv["h"], "auth": pv.get("auth")}, role="s")
     except Exception as ex:
         B.state.pop(cid, None)
         why = str(ex)
@@ -690,14 +690,14 @@ def _finish_student(cid, rec, pv):
         traceback.print_exc(); return say(cid, "مقدرتش أفتح الحساب دلوقتي، جرّب تاني بعد شوية.")
     _reg_del(rec["id"], "stu")
     SESS[cid] = no; set_role(cid, "s"); B.state.pop(cid, None)
-    say(cid, f"✅ تم تسجيل حسابك يا {rec['name']}.\nرقم حسابك الداخلي: {no} — بتدخل بالاسم أو رقم الموبايل والرقم السري.")
+    say(cid, f"✅ تم تسجيل حسابك يا {rec['name']}.\nرقم حسابك الداخلي: {no} — بتدخل باسم المستخدم أو رقم الموبايل والباسورد.")
     return resume_pending(cid)
 
 
 def on_login_no(cid, text):
     name = (text or "").strip()[:40]
     if not C.norm_name(name): return say(cid, "اكتب اسم الحساب (حروف وأرقام).")
-    B.state[cid] = {"await": f"cm:pin:{name}"}; say(cid, "اكتب الرقم السري (8 حروف أو أرقام إنجليزي). هامسح رسالتك بعدها.")
+    B.state[cid] = {"await": f"cm:pin:{name}"}; say(cid, "اكتب الباسورد أو الرقم السري بتاعك. هامسح رسالتك بعدها.")
 
 
 def on_login_pin(msg, cid, no):
@@ -745,6 +745,71 @@ def pin_error_text(why):
             }.get(why, "الرقم السري مش مقبول. اكتب 8 حروف أو أرقام إنجليزي.")
 
 
+def username_error_text(why):
+    """One short line per username problem, naming the exact cause instead of a generic refusal."""
+    return {"empty": "اكتب اسم المستخدم الأول.",
+            "space": "اسم المستخدم فيه مسافة. من غير مسافات خالص.",
+            "ar_letters": "اسم المستخدم بالعربي. لازم حروف إنجليزي صغيرة (a-z).",
+            "ar_digits": "فيه أرقام عربي. اكتب الأرقام إنجليزي (0-9).",
+            "upper": "فيه حرف كبير. الحروف كلها صغيرة (a-z).",
+            "symbol": "فيه رمز مش مسموح. المسموح: حروف إنجليزي صغيرة، أرقام، ونقطة بس.",
+            "start": "اسم المستخدم لازم يبدأ بحرف، مش رقم ولا نقطة.",
+            "length": "اسم المستخدم لازم يكون من 3 لـ 20 حرف.",
+            }.get(why, "اسم المستخدم مش مقبول. حروف إنجليزي صغيرة وأرقام ونقطة، يبدأ بحرف، من 3 لـ 20 حرف.")
+
+
+def username_error_screen(cid, why):
+    """A refused username: the exact cause in one line, plus the way back to his existing account."""
+    msg = username_error_text(why)
+    try: return B.ask(cid, msg, [[("🔑 دخول بحسابي", "cm:login")]])
+    except Exception: return say(cid, msg)
+
+
+def password_error_text(why):
+    return {"short": "الباسورد أقل من 8 حروف. اكتب 8 على الأقل (مفيش حد أقصى).",
+            "pw_mismatch": "الباسوردين مش متطابقين. نبدأ من الأول: اكتب الباسورد اللي عايزه.",
+            }.get(why, "الباسورد مش مقبول. اكتب 8 حروف على الأقل.")
+
+
+def ask_password(cid, P, first=True):
+    """Registration step 3 and 4: the password he chooses himself, typed twice. Eight characters or more, no ceiling."""
+    B.state[cid] = {"await": f"cm:pw1:{P}" if first else f"cm:pw2:{P}"}
+    if first:
+        return say(cid, "اختار باسورد لحسابك: 8 حروف على الأقل، ومفيش حد أقصى. اكتبه هنا، ومش هيظهر تاني.")
+    return say(cid, "اكتب نفس الباسورد تاني للتأكيد.")
+
+
+def on_pw1(msg, cid, P, text):
+    rec = _reg_rec(P)
+    if not isinstance(rec, dict):
+        B.state.pop(cid, None); return say(cid, "الطلب ده مش لاقيه. ابدأ من الأول.")
+    pw = text or ""
+    e = C.password_error(pw)
+    _del(msg)                      # never leave the password in the chat
+    if e:
+        say(cid, password_error_text(e)); return ask_password(cid, P)
+    salt = secrets.token_hex(16)
+    PINPEND[cid] = {"salt": salt, "h": C._hash(pw, salt), "auth": "password", "P": P}
+    return ask_password(cid, P, first=False)
+
+
+def on_pw2(msg, cid, P, text):
+    pv = PINPEND.pop(cid, None)
+    _del(msg)
+    if not pv or pv.get("P") != P:
+        say(cid, "نبدأ من الأول."); return ask_password(cid, P)
+    if C._hash(text or "", pv["salt"]) != pv["h"]:
+        say(cid, password_error_text("pw_mismatch")); return ask_password(cid, P)
+    rec = _reg_rec(P)
+    if not isinstance(rec, dict):
+        B.state.pop(cid, None); return say(cid, "الطلب ده مش لاقيه. ابدأ من الأول.")
+    if rec.get("kind") == "stu": return _finish_student(cid, rec, pv)
+    rec["pin"] = {"salt": pv["salt"], "h": pv["h"], "auth": pv.get("auth")}; rec["status"] = "await_shot"
+    store.put(f"pay/{P}.json", rec)
+    say(cid, "تمام، الباسورد اتسجل ✅")
+    return ask_shot(cid, rec)
+
+
 def _contact_kb():
     return json.dumps({"keyboard": [[{"text": "📱 مشاركة رقمي", "request_contact": True}]], "resize_keyboard": True, "one_time_keyboard": True}, ensure_ascii=False)
 
@@ -781,7 +846,7 @@ def on_phone(msg, cid, P):
         return say(cid, "الرقم ده متسجل على حساب تاني. لو ده رقمك ومحتاج مساعدة كلم الإدارة.")
     rec["phone"] = C.norm_phone(ph); _reg_put(P, rec)
     _del(msg)                      # the contact message carries his number: remove it after reading
-    return ask_pin(cid, P)
+    return ask_password(cid, P)
 
 
 def on_pin1(msg, cid, P, text):
@@ -1546,6 +1611,10 @@ def handle_msg(msg, uid, text):
             on_pin1(msg, cid, aw.split(":", 2)[2], text); return True
         if aw.startswith("cm:pin2:"):
             on_pin2(msg, cid, aw.split(":", 2)[2], text); return True
+        if aw.startswith("cm:pw1:"):
+            on_pw1(msg, cid, aw.split(":", 2)[2], text); return True
+        if aw.startswith("cm:pw2:"):
+            on_pw2(msg, cid, aw.split(":", 2)[2], text); return True
         if aw == "cm:fgno":
             forgot_issue(cid, text); return True
         if aw.startswith("cm:fgcode:"):
@@ -1579,6 +1648,8 @@ def handle_msg(msg, uid, text):
             say(cid, _pol(cid, "payment_wait", "تمام، بنفعّل الحساب.", must=r"(فعّل|فعل|تفعيل)")); owner_decide(B.OWNER, "ok", P); return True
         if aw == "cm:sname":
             name = (text or "").strip()
+            ue = C.username_error(name)
+            if ue: username_error_screen(cid, ue); return True     # consumed: the signup step stays open
             okn, why = C.check_name(name)
             if not okn: name_error_screen(cid, why); return True   # consumed: the signup step stays open
             P = f"r{int(time.time() * 1000)}{secrets.token_hex(2)}-{cid}"
