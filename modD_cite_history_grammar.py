@@ -1398,10 +1398,11 @@ def _split_by_gate(acad, parsed, res):
         if accepted and ref:
             keep.append(ref)
             continue
-        reason = status_ar.get(status, status) or "مش متحقق"
+        reason = status_ar.get(status) or "مش متحقق"
         reasons = getattr(q, "reasons", None) or []
         if reasons:
-            reason = "%s - %s" % (reason, str(reasons[0])[:120])
+            # the registry's sentence is English; said in Arabic it stops being cut off inside the RTL line
+            reason = "%s - %s" % (reason, acad.reason_ar(reasons[0]))
         dropped.append((label(ref), reason))
     # a reference whose check raised never produced a record: it was not verified, and it must be named.
     # Leaving these out silently removed the student's reference from the file and from the counts, and if
@@ -1480,7 +1481,7 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
     if dropped:
         _add_par(d, [("مراجع مش داخلة القائمة (ما اتحققتش من المصدر)", False)], True, size=14, bold=True, space_after=4)
         for label, reason in dropped[:40]:
-            _add_par(d, [(("• %s — %s" % (label, reason)).strip(), False)], True, size=10, space_after=2)
+            _add_par(d, [(acad.plain_ar("• %s — %s" % (label, reason)), False)], True, size=10, space_after=2)
     lst = format_refs(keep, style)
     text = ("📚 \u0627\u0644\u0645\u0631\u0627\u062c\u0639 \u0628\u0646\u0645\u0637 %s:\n\n" % names[style] + "\n\n".join(lst))
     if dropped:
@@ -1499,7 +1500,8 @@ def run_cite(refs, style="apa", workdir=".", progress=lambda msg: None, net=None
         if problems:
             _add_par(d, [("\u0641\u062d\u0635 \u0627\u0644\u0645\u0631\u0627\u062c\u0639", False)], True, size=14, bold=True, space_after=4)
             for l in problems[:20]:
-                _add_par(d, [(l, False)], True, size=10, space_after=2)
+                # the symbol in front is drawn as an empty box by the file's Arabic font, so it is left out
+                _add_par(d, [(acad.plain_ar(l), False)], True, size=10, space_after=2)
         notes = ("\u0627\u0644\u0645\u0631\u0627\u062c\u0639 \u0627\u062a\u0641\u062d\u0635\u062a \u0639\u0644\u0649 \u0627\u0644\u0645\u0635\u0627\u062f\u0631 \u0627\u0644\u0645\u0641\u062a\u0648\u062d\u0629: doi.org \u0648 Crossref \u0648 OpenAlex. "
                  "\u0627\u0644\u0645\u062a\u062d\u0642\u0642 \u0645\u0639\u0646\u0627\u0647 \u0623\u0646 \u0627\u0644\u0645\u0635\u062f\u0631 \u0644\u0642\u0649 \u0646\u0641\u0633 \u0627\u0644\u0628\u062d\u062b \u0628\u0628\u064a\u0627\u0646\u0627\u062a\u0647\u061b \u0645\u0634 \u0645\u0639\u0646\u0627\u0647 \u0623\u0646 \u0627\u0644\u0628\u062d\u062b \u0646\u0641\u0633\u0647 \u0635\u062d\u064a\u062d \u0623\u0648 \u0645\u0646\u0627\u0633\u0628 \u0644\u0645\u0648\u0636\u0648\u0639\u0643.")
     else:

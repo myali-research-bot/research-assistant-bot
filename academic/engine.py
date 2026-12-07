@@ -30,6 +30,42 @@ FLAG_AR = {
     "retraction_unknown": "مش قادر أتأكد من حالة السحب",
 }
 SOFT = ("single_source",)
+# The registry explains a rejection in English, and that sentence used to be pasted into an Arabic line:
+# it ran the wrong way inside the RTL paragraph, so the end of it was cut off. The code is kept, the
+# sentence is said in Arabic. A code we do not know says so instead of dropping English into the line.
+REASON_AR = {
+    "R1": "الـDOI مش مسجل على doi.org",
+    "R2": "مفيش سجل في المصادر بعنوان مطابق كفاية",
+    "R3": "مفيش تطابق في المؤلف أو العنوان مع السجل",
+    "R7": "البحث مسحوب أو متشال",
+    "R9": "كل المصادر كانت مش متاحة وقت الفحص",
+    "R13": "الـDOI بيوصل لبحث تاني",
+}
+_MARKS = ("\u2705", "\u26a0\ufe0f", "\u26a0", "\u274c", "\U0001f6ab", "\u2753", "\u23f3", "\u2022")
+
+
+def reason_ar(text):
+    """One reason, in Arabic, with its code kept so the owner can trace it."""
+    s = str(text or "").strip()
+    if not s:
+        return "من غير سبب مسجل"
+    code = s.split(":", 1)[0].strip() if ":" in s else ""
+    if code in REASON_AR:
+        return "%s (كود %s)" % (REASON_AR[code], code)
+    return "سبب مش متسجل بالعربي (كود %s)" % (code or "بدون كود")
+
+
+def plain_ar(text):
+    """A line without the symbol in front: the Arabic font in the file draws several of them as a box."""
+    s = str(text or "")
+    changed = True
+    while changed:
+        changed = False
+        for m in _MARKS:
+            if s.startswith(m):
+                s = s[len(m):].lstrip()
+                changed = True
+    return s
 DEFAULT_LIMIT = 25
 DEFAULT_DEADLINE = 90.0
 
@@ -119,10 +155,10 @@ def details_ar(res, max_lines=12):
         if q.status in GOOD:
             # verified, but not identical: the difference is the whole point, so it is shown, never swallowed
             why = "; ".join(FLAG_AR.get(f, f) for f in q.flags)
-            extra = (" | " + "; ".join(q.reasons)[:120]) if q.reasons else ""
+            extra = (" | " + reason_ar((q.reasons or [""])[0])) if q.reasons else ""
             out.append("⚠️ %s — متحقق بس فيه اختلاف: %s%s" % (_label(ref), why, extra))
             continue
-        why = "; ".join(q.reasons)[:160] if q.reasons else "من غير سبب مسجل"
+        why = reason_ar(q.reasons[0]) if q.reasons else "من غير سبب مسجل"
         if q.status in SOFT:
             out.append("⚠️ %s — مصدر واحد بس: %s" % (_label(ref), why))
         elif q.status == "retracted":
