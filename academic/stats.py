@@ -726,19 +726,46 @@ def _sentence_end(text, pos):
     return len(t)
 
 
-def _asserts_nothing(text, pos):
-    """True when the sentence holding this position is a question or a condition: it asserts nothing.
+# a denial reaches the end of its sentence, not past a contrast: "did not examine teachers but studied pupils" denies
+# the teachers and asserts the pupils, and "was not longitudinal, but it was a survey" denies the design and keeps the
+# survey. The same words end the reach of a denial over a number.
+DENIAL_ENDS = (" but ", " although ", " though ", " while ", " whereas ", " however ", " yet ",
+               " \u0644\u0643\u0646 ", " \u0644\u0643\u0646\u0651 ", " \u0628\u064a\u0646\u0645\u0627 ",
+               " \u0625\u0644\u0627 ", " \u063a\u064a\u0631 \u0623\u0646 ", " \u0628\u0644 ")
 
-    "was the study longitudinal?" and "if the study had been longitudinal" are not designs the study had, and "was
-    Group 1 higher than Group 2?" is not a comparison the study made. The scope is the sentence, as everywhere else
-    in this module.
+# the sentence forms that ask or suppose rather than assert: a question mark, an inverted verb at the head of the
+# sentence ("Was the study longitudinal."), or a word that opens the question or the condition
+ASK_FIRST = ("if", "whether", "was", "were", "is", "are", "did", "does", "do", "has", "have", "had", "can", "could",
+             "should", "would", "will", "\u0647\u0644", "\u0644\u0648", "\u0625\u0630\u0627", "\u0627\u0630\u0627")
+ASK_MARKERS = (" whether ", " if ")
+CLAUSE_SEP = re.compile(r"[;.]|\bbut\b|\band\b|\bwhile\b|\bwhereas\b|\bhowever\b|\u060c|\u061b")
+
+
+def _asserts_nothing(text, pos):
+    """True when the clause holding this position asks or supposes instead of asserting.
+
+    "was the study longitudinal?" and "if the study had been longitudinal" are not designs the study had, "was Group 1
+    higher than Group 2?" is not a comparison the study made, and "the study asked whether it was longitudinal" reports
+    a question rather than a design. The scope is the clause, so a sentence that asks and then reports a finding keeps
+    the finding.
     """
     t = _plain(text)
-    sentence = t[_sentence_start(t, pos):_sentence_end(t, pos)]
+    start = _sentence_start(t, pos)
+    sentence = t[start:_sentence_end(t, pos)]
     if sentence.rstrip().endswith(("?", "\u061f")):
         return True
     first = (_words(sentence) or [("", 0, 0)])[0][0].lower()
-    return first in ("if", "whether", "\u0644\u0648", "\u0625\u0630\u0627", "\u0627\u0630\u0627")
+    if first in ASK_FIRST:
+        return True                       # "Was the study longitudinal." asks, with or without the mark
+    rel = max(0, pos - start)
+    clause_start = 0
+    for m in CLAUSE_SEP.finditer(sentence):
+        if m.end() <= rel:
+            clause_start = m.end()
+        else:
+            break
+    clause = " %s " % sentence[clause_start:rel].lower()
+    return any(m in clause for m in ASK_MARKERS)
 
 
 def _denied_in(text, pos):
@@ -762,6 +789,8 @@ def _denied_in(text, pos):
             continue
         if "," in window[:s0] and "," in window[s0:]:
             continue                      # inside a parenthetical: "which was not small"
+        if any(m in window[s0:] for m in DENIAL_ENDS):
+            continue                      # "not X but Y": the contrast ends the reach of this denial
         return True
     for m in CONTRAST_MARKERS + OTHER_STUDY_MARKERS:
         i = window.rfind(m)
@@ -780,7 +809,8 @@ def _denied_number(text, pos):
     """
     t = _plain(text)
     window = t[_sentence_start(t, pos):pos]
-    cut = max(window.rfind(","), window.rfind("("), window.rfind(")"))
+    cut = max([window.rfind(","), window.rfind("("), window.rfind(")")]
+              + [window.rfind(m) + len(m) - 1 for m in DENIAL_ENDS])
     if cut >= 0:
         window = window[cut + 1:]
     return any(_is_neg(w, "en") or _is_neg(w, "ar") for w, _s, _e in _words(window))
@@ -1225,7 +1255,9 @@ def _coverage(body, texts, lang, names=()):
     missing = []
     for w, s0, _e in _words(body):
         wl = w.lower()
-        pool = denied_pool if _denied_in(body, s0) else pool
+        # the pool this word is read against, never the pool the next word will be read against: rebinding `pool` here
+        # made one denied word send every word after it to the denied pool
+        here = denied_pool if _denied_in(body, s0) else pool
         if len(wl) < 4 or wl in STOP_WORDS or wl in TRANSFER_VERBS or _ar_strip(wl) in TRANSFER_VERBS or wl in names:
             continue
         # a claim word is a claim word in either language, whatever the document says it is written in
@@ -1237,13 +1269,13 @@ def _coverage(body, texts, lang, names=()):
             numbers = []                  # unreadable as a number, so it is checked as the word it is
         if numbers:
             continue                      # a number written in words is checked as a number, not as a word
-        if wl in pool or _ar_strip(wl) in pool:
+        if wl in here or _ar_strip(wl) in here:
             continue
-        if any(_ar_key(p) == _ar_key(wl) for p in pool):
+        if any(_ar_key(p) == _ar_key(wl) for p in here):
             continue                      # the same word with a different ending: "farqan" against "al-farq"
-        if len(wl) >= 5 and any(len(p) >= 5 and (p.startswith(wl) or wl.startswith(p)) for p in pool):
+        if len(wl) >= 5 and any(len(p) >= 5 and (p.startswith(wl) or wl.startswith(p)) for p in here):
             continue
-        if any(syn in pool or _ar_strip(syn) in pool for syn in SYNONYMS.get(wl, ())):
+        if any(syn in here or _ar_strip(syn) in here for syn in SYNONYMS.get(wl, ())):
             continue
         missing.append(w)
     return missing
@@ -1475,7 +1507,8 @@ def _label_singles(text):
     spans = [(m.group(0).lower(), m.start(), m.end()) for m in _TOK_RE.finditer(plain)]
     toks = [w for w, _s, _e in spans]
     paired = set()
-    for a, _k, b in _label_claims(text):
+    # a group named inside a comparison is not a lone group, whether the text makes that comparison or denies it
+    for a, _k, b in _label_claims(text) + _label_denials(text):
         paired.add(a)
         paired.add(b)
     out = []
@@ -1511,7 +1544,8 @@ def _label_problems(body, texts):
     """
     mine = _label_claims(body)
     singles = _label_singles(body)
-    if not mine and not singles:
+    denied = _label_denials(body)
+    if not mine and not singles and not denied:
         return []
     theirs = set()
     for t in texts:
@@ -1525,10 +1559,15 @@ def _label_problems(body, texts):
     for a, k in singles:
         ranked = any(x == a for x, _k2, _y in theirs) if k == "up" else any(y == a for _x, _k2, y in theirs)
         if not ranked:
+            # the abstract's own single, in the same direction, is the same statement: "Group 3 scored lower" over an
+            # abstract that says "Group 3 scored lower" is the abstract's, not the writer's
+            ranked = any(x == a and kk == k for t in texts for x, kk in _label_singles(t))
+        if not ranked:
             out.append(str(a))
-    for a, k, b in _label_denials(body):
-        if (a, k, b) in theirs:
-            out.append("%s>%s denied" % (a, b))
+    for a, k, b in denied:
+        # a sentence that denies a comparison is never licensed, whatever the abstract does with it: the engine can
+        # report the study's comparison, and it cannot report a negative finding as the writer's own
+        out.append("%s>%s denied" % (a, b))
     return out
 
 

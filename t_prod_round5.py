@@ -697,6 +697,99 @@ ok(not [t for t in _PROD if t not in set(re.findall(r"t_[a-z0-9_]+", _WF))],
    "every production-engine suite in the tree is named in the workflow",
    [t for t in _PROD if t not in set(re.findall(r"t_[a-z0-9_]+", _WF))])
 
+# ================================================================ 19. the tenth review: the denial stops at the contrast
+# I1. "not X but Y" denies X and asserts Y, in the words, the design and the numbers
+NOT_X = src(101, "Salem", 2021, "The study did not examine teachers but studied pupils in 3 schools.")
+r = bind.bind_sentence("Salem (2021) studied pupils in 3 schools.", [NOT_X], lang="en")
+ok(r["status"] == bind.SUPPORTED, "the clause after 'but' is asserted, not denied", r)
+r = bind.bind_sentence("Salem (2021) examined teachers.", [NOT_X], lang="en")
+ok(r["status"] == bind.UNSUPPORTED, "and the clause before the contrast is still denied", r)
+ok(stats._coverage("Salem (2021) studied pupils in 3 schools.", [NOT_X["text"]], "en", ("salem",)) == [],
+   "the words after the contrast sit in the abstract's own pool",
+   stats._coverage("Salem (2021) studied pupils in 3 schools.", [NOT_X["text"]], "en", ("salem",)))
+ok(stats._coverage("Salem (2021) examined teachers.", [NOT_X["text"]], "en"),
+   "and the denied ones do not", stats._coverage("Salem (2021) examined teachers.", [NOT_X["text"]], "en"))
+BUT_DESIGN = "The study was not longitudinal, but it was a survey of 200 teachers."
+ok([d["key"] for d in litreview.designs_in(BUT_DESIGN)] == ["survey"],
+   "a design denied before the contrast and asserted after it is the design the study used",
+   [d["key"] for d in litreview.designs_in(BUT_DESIGN)])
+BUT_NUM = src(102, "Salem", 2021, "The programme did not include 200 pupils, but it did include 300 teachers.")
+ok(claims.source_values(BUT_NUM["text"]) == {300.0}, "a number denied before the contrast is not reported",
+   sorted(claims.source_values(BUT_NUM["text"])))
+r = bind.bind_sentence("Salem (2021) included 300 teachers.", [BUT_NUM], lang="en")
+ok(r["status"] == bind.SUPPORTED, "and a sentence built on the clause after it is kept", r)
+ok(bind.bind_sentence("Salem (2021) included 200 pupils.", [BUT_NUM], lang="en")["status"] == bind.UNSUPPORTED,
+   "while a sentence built on the denied clause is refused")
+AR_BUT = ("\u0644\u0645 \u062a\u0641\u062d\u0635 \u0627\u0644\u062f\u0631\u0627\u0633\u0629 "
+          "\u0627\u0644\u0645\u0639\u0644\u0645\u064a\u0646 \u0644\u0643\u0646 \u062f\u0631\u0633\u062a "
+          "\u0627\u0644\u0637\u0644\u0627\u0628 \u0641\u064a 3 \u0645\u062f\u0627\u0631\u0633.")
+ok(stats._coverage("\u062f\u0631\u0633\u062a \u0627\u0644\u062f\u0631\u0627\u0633\u0629 \u0627\u0644\u0637\u0644\u0627\u0628",
+                   [AR_BUT], "ar") == [],
+   "and the Arabic contrast ends the denial the same way",
+   stats._coverage("\u062f\u0631\u0633\u062a \u0627\u0644\u062f\u0631\u0627\u0633\u0629 \u0627\u0644\u0637\u0644\u0627\u0628",
+                   [AR_BUT], "ar"))
+
+# I1b. one denied word does not send the rest of the sentence to the denied pool
+ok(stats._coverage("The study did not examine teachers but studied pupils in 3 schools.",
+                   ["The study did not examine teachers but studied pupils in 3 schools."], "en", ("study",)) == [],
+   "a sentence read against its own abstract finds every word it uses",
+   stats._coverage("The study did not examine teachers but studied pupils in 3 schools.",
+                   ["The study did not examine teachers but studied pupils in 3 schools."], "en", ("study",)))
+
+# I2. a question inside the sentence is not a finding
+ASKED_DESIGN = "The study asked whether it was longitudinal."
+ok([d["key"] for d in litreview.designs_in(ASKED_DESIGN)] == [],
+   "a design the abstract only asked about is not a design it had",
+   [d["key"] for d in litreview.designs_in(ASKED_DESIGN)])
+ok("longitudinal" not in compose.build(src(103, "Salem", 2021, ASKED_DESIGN), "en")["text"].lower(),
+   "and the engine does not write it into a sentence")
+ASKED_DIR = src(104, "Salem", 2021, "We asked whether scores rose.")
+ok(bind.bind_sentence("Salem (2021) found scores rose.", [ASKED_DIR], lang="en")["status"] == bind.UNSUPPORTED,
+   "a direction the abstract only asked about licenses nothing")
+ok(bind.bind_sentence("Salem (2021) asked whether scores rose.", [ASKED_DIR], lang="en")["status"] == bind.SUPPORTED,
+   "while a sentence that reports the asking is what the abstract says")
+ASKED_IF = "The authors did not know if the sample was large."
+ok([d["key"] for d in litreview.designs_in(ASKED_IF)] == [],
+   "and an 'if' the sentence does not settle is not a design either",
+   [d["key"] for d in litreview.designs_in(ASKED_IF)])
+REPORTED = "Teachers were asked whether they used the programme, and scores rose."
+ok(bool(stats._asserted(REPORTED, "en", "up")),
+   "a finding reported after the question it began with is still a finding",
+   stats._asserted(REPORTED, "en", "up"))
+
+ASK_THEN_FIND = "The study asked whether it was longitudinal and it was a survey of 200 teachers."
+ok([d["key"] for d in litreview.designs_in(ASK_THEN_FIND)] == ["survey"],
+   "the question's reach stops at its own clause, so the design after it is read",
+   [d["key"] for d in litreview.designs_in(ASK_THEN_FIND)])
+
+# I3. a question with no question mark
+NO_MARK = "Was the study longitudinal. We asked 200 teachers."
+ok([d["key"] for d in litreview.designs_in(NO_MARK)] == [],
+   "an inverted verb at the head of a sentence asks, with or without the mark",
+   [d["key"] for d in litreview.designs_in(NO_MARK)])
+ok([d["key"] for d in litreview.designs_in("Was the study longitudinal. The study was a survey of 200 teachers.")]
+   == ["survey"], "while the sentence after the question is still read")
+
+# H8 residual: a single group the abstract itself ranks is licensed
+RANKED_LOWER = src(105, "Okafor", 2019, "Group 3 scored lower than Group 1.")
+ok(bind.bind_sentence("Okafor (2019) found that Group 3 scored lower.", [RANKED_LOWER], lang="en")["status"]
+   == bind.SUPPORTED, "a lone group the abstract itself ranks the same way is licensed",
+   bind.bind_sentence("Okafor (2019) found that Group 3 scored lower.", [RANKED_LOWER], lang="en"))
+ok(bind.bind_sentence("Okafor (2019) found that Group 3 scored higher.", [RANKED_LOWER], lang="en")["status"]
+   == bind.UNSUPPORTED, "and the same group the other way round is still refused")
+
+# H8b. the two label traps the tenth review found on the way
+SINGLE_ONLY = src(106, "Okafor", 2019, "Group 3 scored lower.")
+ok(bind.bind_sentence("Okafor (2019) found that Group 3 scored lower.", [SINGLE_ONLY], lang="en")["status"]
+   == bind.SUPPORTED, "a group the abstract ranks on its own licenses the same statement",
+   bind.bind_sentence("Okafor (2019) found that Group 3 scored lower.", [SINGLE_ONLY], lang="en"))
+DENIED_PAIR = src(107, "Okafor", 2019, "Group 1 did not score higher than Group 2.")
+ok(bind.bind_sentence("Okafor (2019) found that Group 2 scored higher.", [DENIED_PAIR], lang="en")["status"]
+   == bind.UNSUPPORTED, "a group named in a denied comparison is not a lone group the abstract ranked")
+ok(stats._label_singles("Group 1 did not score higher than Group 2.") == [],
+   "a denied comparison ranks nobody and leaves no lone group behind",
+   stats._label_singles("Group 1 did not score higher than Group 2."))
+
 print()
 print("checks: %d, failed: %d" % (N[0], len(FAIL)))
 if __name__ == "__main__":
