@@ -669,7 +669,10 @@ def home_text(cid):
     """The main menu's words: the brand, the customer's own name, and one line telling him what to do."""
     nm = _user_name(cid)
     hi = ("مرحبًا " + UI.esc(nm) + " 👋") if nm else "مرحبًا بيك 👋"
-    return UI.head("%s <b>%s</b>" % (UI.E["brand"], UI.BRAND), hi + "\nاختر الخدمة اللي محتاجها من القائمة 👇")
+    body = hi + "\nاختر الخدمة اللي محتاجها من القائمة 👇"
+    if [1 for lab, d in HOME_ACCOUNT if _offer(cid, lab, d)]:
+        body += "\n\n▫️ حسابك ومحفظتك"   # عنوان يفصل البلوكين، مش زرار ميت
+    return UI.head("%s <b>%s</b>" % (UI.E["brand"], UI.BRAND), body)
 
 def welcome_text(cid):
     """The first screen a new customer gets: who this is, what it does, and the two ways in."""
@@ -690,8 +693,7 @@ def home_rows(cid):
         rows.append([("🕘 آخر الخدمات", "m:recent")])
     acct = [(lab, d) for lab, d in HOME_ACCOUNT if _offer(cid, lab, d)]
     if acct:
-        rows.append([("▫️ حسابك ومحفظتك", "m:noop")])   # a label, not an action: it only separates the two blocks
-        rows += UI.grid(acct)
+        rows += UI.grid(acct)   # the divider that used to sit here was a button that did nothing: the label is in the text now
     return rows
 
 def all_services(cid):
@@ -3158,6 +3160,9 @@ def step(cid):
         return ask(cid, "تحب الشغل يبقى بالطريقة اللي في دماغك؟ قوللي بالظبط: المراجع في آخر البحث ولا في كل صفحة، المقدمة قد إيه، والصفحات كام، وأي شرط تاني — اكتبه أو ابعت صوت وأنا أمشي عليه بالحرف.",
                    [[("المراجع في آخر البحث", "cs:refs_end"), ("مراجع في كل صفحة", "cs:refs_page")], [("⏭ تخطي", "cs:skip")]])
     if not job.get("pages"):
+        # السؤال نفسه بيثبت الحالة: النص الحر بعد كده يترفض بالمدقق بدل ما يروح للتصنيف ويتحاسب.
+        # في الطلب المتعدد (batch) بنسيب الحالة زي ما هي: مساره بيقرا الإلغاء بنفسه.
+        if not st.get("batch"): st["await"] = "pages"
         return _a("كام صفحة؟", [[(str(n), f"p:{n}") for n in (3, 5, 8, 10)], [(str(n), f"p:{n}") for n in (15, 20, 30, 50)], [("رقم تاني (اكتبه)", "x:pages")], [("🏠 القائمة", "m:menu")]])
     if not job.get("language"):
         return _a("لغة الكتابة؟", [[("🇪🇬 عربي", "l:ar"), ("🇬🇧 English", "l:en")], [("🏠 القائمة", "m:menu")]])
@@ -4840,6 +4845,12 @@ def handle(msg):
             if not text: return cv_ask(cid, st)
             r = s.answer(text)
             if not r["ok"]:
+                _k = (r.get("next") or {}).get("key")
+                if _k and (getattr(s, "fails", {}) or {}).get(_k, 0) >= 3:
+                    # تلات محاولات غلط في نفس الحقل: بنقفل الطلب برسالة وزرار، بدل "مرة أخيرة" تتكرر للأبد
+                    state.pop(cid, None)
+                    return ask(cid, "مش قادر أكمّل السيرة بالبيانات دي بعد تلات محاولات.\nتقدر تبدأ من الأول وقت ما تحب.",
+                               [[("🏠 القائمة", "m:menu")]])
                 send(cid, r["message"]); return cv_ask(cid, st)
             return cv_polish(cid, st) if r["stage"] == "confirm" else cv_ask(cid, st)
         if aw == "cv:confirm":

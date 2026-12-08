@@ -68,7 +68,9 @@ def invite(cid):
         B.BOT_USER = me
     c = _pr().cfg()
     link = f"https://t.me/{me}?start=ref_{cid}" if me else None
-    if not link: return say(cid, "الرابط مش جاهز دلوقتي، جرّب بعد شوية.")
+    if not link:
+        return B.ask(cid, "مش قادر أجيب رابط الدعوة دلوقتي. جرّب تاني بعد شوية، ولو محتاج الرابط حالًا كلّم الدعم.",
+                     [[("🎧 الدعم الفني", "m:report")], [("🏠 القائمة", "m:menu")]])
     txt = f"🎁 ادعُ صديق\nابعت له الرابط ده:\n{link}\n\nلما صديقك يدخل بالرابط ويدفع أول مرة (واتأكد الدفع)، " + (f"هو ياخد {c['invitee']} رصيد وانت تاخد {c['referrer']} رصيد." if c['invitee'] else f"انت تاخد {c['referrer']} رصيد.")
     say(cid, txt)
 
@@ -1218,7 +1220,10 @@ def on_cb(cid, v):
     if k == "recharge":
         _st, _no = acct_state(cid)
         if _st == "error": return _gate_refuse(cid, "acct_unreadable")
-        if not _no: return merchant_entry(cid)
+        if not _no:
+            # الطالب مالوش حساب تاجر: الشحن مالوش طريق هنا، فبنقوله الحقيقة بدل ما نوديه على تسجيل تاجر
+            return B.ask(cid, "الشحن المتاح من هنا لحسابات التجار بس.\nرصيدك كطالب بيتحسب من الطلبات والكوبونات، ولو محتاج مساعدة في الدفع كلّم الدعم.",
+                         [[("🎧 الدعم الفني", "m:report")], [("🏠 القائمة", "m:menu")]])
         return packs_screen(cid, "rc")
     if k == "rc":
         _st, no = acct_state(cid)

@@ -177,6 +177,10 @@ class Session:
         q = self.next_question()
         key = q["key"]
         t = (text or "").strip()
+        if q.get("buttons") and t and not any(t == b["label"] or t.lower() == str(b["value"]).lower() for b in q["buttons"]):
+            # سؤال بيختار من أزرار: نص حر مش إجابة. بنقوله كده بدل ما الرسالة تضيع ويرجع للقائمة
+            return {"ok": False, "buttons_only": True, "next": q, "stage": "asking",
+                    "message": ("اختار من الأزرار اللي تحت من فضلك." if self.lang == "ar" else "Please choose from the buttons below.")}
         if not q["required"] and t.lower() in SKIP_WORDS:
             self.data.pop(key, None); self.data[key + "_skipped"] = True
         else:

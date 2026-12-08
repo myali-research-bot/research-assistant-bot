@@ -93,11 +93,13 @@ def check_minimum(files):
     """(ok, why not). The smallest thing that can honestly be called a backup of this bot's money data."""
     accounts = sum(1 for p in files if p.startswith("accounts/"))
     ledger = sum(1 for p in files if p.startswith("ledger/"))
-    if accounts < MIN_ACCOUNTS:
-        return False, "no accounts in the store"
-    if ledger < MIN_LEDGER:
-        return False, "no ledger entries in the store"
-    return True, ""
+    if accounts >= MIN_ACCOUNTS and ledger >= MIN_LEDGER:
+        return True, ""
+    # مخزن فيه عملاء أو طلبات أو دفعات بس من غير حسابات تجار هو مخزن فيه بيانات: النسخة لازم تطلع.
+    # الإعدادات لوحدها مش بيانات، فمخزن فيه config بس لسه بيترفض.
+    if [p for p in files if not p.startswith("config/")]:
+        return True, ""
+    return False, "no accounts in the store and no other data either"
 
 def collect():
     """{path: text} of everything worth restoring. Raises when any listed file cannot be read (no half backups)."""
