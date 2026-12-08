@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html as html_lib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -56,6 +57,7 @@ MESSAGES = {
     "login": "المحتوى ده مش متاح للسيرفر: الموقع بيطلبه حساب مستخدم، ومش بستخدم حساب حد. جرّب لينك عام.",
     "no_audio": "نزّلت الملف بس مش قدرت أطلع منه الصوت.",
     "no_media_page": "اللينك ده صفحة مفيهاش فيديو ولا صورة ولا ملف أقدر أنزّله.",
+    "bad_link": "اللينك ده مش مسموح: مسموح بس لينكات http/https لمواقع عامة (مش عناوين داخلية).",
 }
 
 
@@ -134,6 +136,48 @@ class _Logger:
 
     def error(self, msg):
         self.lines.append(msg)
+
+
+# --------------------------------------------------------------------------- حماية اللينكات
+# المسار ده بينزّل أي لينك بيجي من المستخدم، وأي لينك بيلاقيه في وسوم الصفحة. من غير الحاجز
+# ده، لينك زي file:///etc/passwd أو http://169.254.169.254/ يبقى بوابة على السيرفر نفسه.
+ALLOWED_SCHEMES = frozenset({"http", "https"})
+MAX_REDIRECTS = 5
+_BLOCKED_HOSTS = frozenset({"localhost", "localhost.localdomain", "metadata.google.internal",
+                            "metadata", "instance-data"})
+
+
+def _ip_ok(ip) -> bool:
+    """العنوان ده عام؟ (مش داخلي ولا loopback ولا link-local ولا metadata)."""
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified)
+
+
+def check_url(url: str) -> str:
+    """حاجز واحد لكل لينك قبل أي اتصال: السكيم، الاسم، والعنوان اللي الاسم بيتحل ليه."""
+    parts = urllib.parse.urlsplit(url or "")
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ALLOWED_SCHEMES:
+        raise MediaError(MESSAGES["bad_link"], f"scheme={scheme!r}")
+    host = (parts.hostname or "").strip().lower()
+    if not host or host in _BLOCKED_HOSTS:
+        raise MediaError(MESSAGES["bad_link"], f"host={host!r}")
+    try:
+        infos = socket.getaddrinfo(host, parts.port or (443 if scheme == "https" else 80),
+                                   proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError, ValueError) as error:
+        raise MediaError(MESSAGES["bad_link"], str(error))
+    ips = []
+    for info in infos:
+        try:
+            ips.append(ipaddress.ip_address(str(info[4][0]).split("%")[0]))
+        except ValueError:
+            continue
+    if not ips or not all(_ip_ok(ip) for ip in ips):
+        raise MediaError(MESSAGES["bad_link"], f"resolved={[str(i) for i in ips]}")
+    return url
 
 
 def _params(settings, **extra):
@@ -419,7 +463,7 @@ def _download_image(entry: dict, settings, platform: Platform, title: str) -> It
         ext = "jpg"
     target = settings.work_dir / f"img-{int(time.time() * 1000)}.{ext}"
     request = urllib.request.Request(link, headers={"User-Agent": UA})
-    with urllib.request.urlopen(request, timeout=60) as response, target.open("wb") as handle:
+    with _open(request, timeout=60) as response, target.open("wb") as handle:
         while chunk := response.read(1024 * 256):
             handle.write(chunk)
             if handle.tell() > settings.max_bytes:
@@ -582,15 +626,25 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
     http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # كل خطوة redirect بتعدي من نفس الحاجز: الصفحة ممكن تحوّلنا على عنوان داخلي.
+        hops = getattr(req, "_hops", 0) + 1
+        if hops > MAX_REDIRECTS:
+            raise MediaError(MESSAGES["bad_link"], f"too many redirects ({hops})")
+        check_url(newurl)
         if code in (307, 308):
-            return urllib.request.Request(newurl, headers=dict(req.headers),
-                                          origin_req_host=req.origin_req_host,
-                                          unverifiable=True, method=req.get_method())
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+            new = urllib.request.Request(newurl, headers=dict(req.headers),
+                                         origin_req_host=req.origin_req_host,
+                                         unverifiable=True, method=req.get_method())
+        else:
+            new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            new._hops = hops
+        return new
 
 
 def _open(request, timeout: int = 45):
     """فتح لينك مع متابعة 307/308. دالة مش أوبجكت ثابت عشان الاختبارات تقدر تستبدلها."""
+    check_url(request.full_url)
     return urllib.request.build_opener(_Redirects).open(request, timeout=timeout)
 
 
