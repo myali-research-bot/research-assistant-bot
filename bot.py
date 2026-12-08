@@ -706,7 +706,11 @@ def thesis_menu(cid):
 
 def ocr_help(cid):
     """OCR is a real service here and its trigger is the file itself. The button says that instead of opening a
-    screen that does not exist."""
+    screen that does not exist.
+
+    The screen pins the service: without this await the next file fell through to the general classifier and was
+    priced and charged as a research request while the OCR never ran."""
+    state[cid] = {"await": "other:ocr", "job": {}}
     ask(cid, UI.info("استخراج النصوص OCR",
                      "ابعت صورة واضحة أو ملف PDF، وأنا بطلّعلك النص اللي جواه وأرجعهولك نص في الشات أو ملف Word.",
                      "سكانر الموبايل وصور الكتب بتشتغل عادي."), [])
@@ -3080,7 +3084,10 @@ def _flow_text(cid, st, text):
                         "faculty": _j.get("faculty") or _j.get("college"), "field": _j.get("field"),
                         "topic": _j.get("topic"), "pages": _j.get("pages"), "language": _j.get("language")}
                 got = _clean_got({k: str(v).strip()[:200] for k, v in _map.items() if v and str(v).strip().lower() not in ("null", "none")})
-                if got.get("pages"): got["pages"] = "".join(ch for ch in str(got["pages"]) if ch.isdigit())
+                if got.get("pages"):
+                    # عدد الصفحات من الـAI بيتقيّد بنفس حد الشات: رقم بره 1..300 بيتشال، والطلب بيسأل تاني
+                    _pg = "".join(ch for ch in str(got["pages"]) if ch.isdigit())
+                    got["pages"] = _pg if (_pg and 1 <= int(_pg) <= 300) else ""
                 got = {k: v for k, v in got.items() if v}
         except Exception: _elog()
     if not got and not _ALREADY.search(raw) and not _isq:
@@ -3119,6 +3126,10 @@ def step(cid):
     if not st or not isinstance(st.get("job"), dict): return menu(cid)   # a session that is not a research job (the commerce screens keep their own state) has nothing to step
     job = st["job"]
     if not job.get("type"): return menu(cid)
+    _pg = "".join(ch for ch in str(job.get("pages") or "") if ch.isdigit())
+    if _pg and not (1 <= int(_pg) <= 300):
+        job["pages"] = ""   # رقم بره الحد مايتحسبش طلب بفلوس: الطلب بيسأل تاني بدل ما يمشي بكارت سعر
+        st["job"] = job
     _bad = _bad_fields(job)          # junk never drives a question or the card: drop it first
     if _bad:
         for _k in _bad: job.pop(_k, None)
@@ -4733,7 +4744,11 @@ def handle(msg):
         if uid != OWNER: return menu(cid)   # owner-only
         return restore_preview(cid, msg)
     if CU.handle_msg(msg, uid, text): return
-    if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")) and run_command(cid, text): return
+    if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")):
+        if run_command(cid, text): return
+        # أمر مش معروف: مايتحولش لطلب بفلوس. من غير السطرين دول "/users" كان بيوصل للتصنيف ويطلعلوه كارت بحث بفلوس
+        send(cid, "الأمر ده مش موجود. دي القائمة 👇")
+        return menu(cid)
     if text.startswith("/start") or text.startswith("/menu"):
         if text.startswith("/start"):
             _banner_ensure(cid)          # banner first, then the welcome words, then the menu
@@ -4798,6 +4813,7 @@ def handle(msg):
             st2 = state.pop(cid, {}); return ask_preview(cid, "rewrite", {"msg": msg, "text": text, "mode": st2.get("rw_mode", "paraphrase")}, "✏️ إعادة الصياغة", aw)
         if aw == "other:format":
             state.pop(cid, None); return ask_preview(cid, "format", {"msg": msg}, "🧾 تنسيق ملف", aw)
+        if aw == "other:ocr": return do_transcribe(cid, msg)   # same reader as a transcription photo: text in chat or a Word file
         if aw == "other:transcribe":
             state.pop(cid, None); return ask_preview(cid, "transcribe", {"msg": msg}, "🎙 تفريغ صوت/صورة", aw)
         if aw == "other:convert":   # file sent before choosing a direction: never ignore it silently
@@ -4862,7 +4878,7 @@ def handle(msg):
         if st and aw in ("pages", "field", "topic") and (text or media):
             if aw == "pages":
                 digits = "".join(ch for ch in _num_ar(text) if ch.isdigit()) or _pages_word(text)
-                if not digits: return send(cid, "اكتب رقم بس، مثلاً 12.")
+                if not digits: return send(cid, "اكتب عدد صفحات من 1 لحد 300، أو اختار من الأزرار.")
                 st["job"]["pages"] = digits
             elif aw == "field": st["job"]["field"] = text
             else:
@@ -4887,6 +4903,10 @@ def handle(msg):
             if _pt.isdigit():
                 _n = int(_pt)
                 if 1 <= _n <= 300: st["job"]["pages"] = str(_n); return step(cid)
+                return send(cid, "اكتب عدد صفحات من 1 لحد 300، أو اختار من الأزرار.")
+            # مش رقم خالص ("abc"): يتقاله نفس الرفض ويستنى، ومايخرجش للتصنيف ويسأله جامعة/كلية ويطلعلوه كارت بفلوس.
+            # كلمات الإلغاء ("بلاش") مستثناة: ليها مسارها تحت، ومايصحش الرفض يبلعها.
+            if not re.search(r"(الغاء|إلغاء|بلاش|مش عايز|قف|ايقاف|إيقاف|كنسل|cancel)", text or "", re.I):
                 return send(cid, "اكتب عدد صفحات من 1 لحد 300، أو اختار من الأزرار.")
         # multi-job: several research jobs in ONE message -> batch intake (the single-job path below is untouched)
         if not aw and text and not media:
