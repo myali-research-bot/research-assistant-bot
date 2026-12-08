@@ -701,7 +701,9 @@ def on_login_no(cid, text):
 
 
 def on_login_pin(msg, cid, no):
-    pin = (msg.get("text") or "").strip()[:40]; _del(msg); B.state.pop(cid, None)   # the PIN is letters or digits: never strip it down to digits
+    # the secret is compared exactly as it was typed: the signup accepts any length and any spaces, so trimming or
+    # cutting it here would create an account that can never log in
+    pin = msg.get("text") or ""; _del(msg); B.state.pop(cid, None)
     r = C.login(no, pin, cid)
     if r[0] == "ok":
         SESS[cid] = r[1]; set_role(cid, (C.get_account(r[1]) or {}).get("role") or "m")

@@ -146,6 +146,20 @@ CU.on_phone({"chat": {"id": MID}, "from": {"id": MID}, "message_id": 91,
 ok((CU.B.state.get(MID) or {}).get("await", "").startswith(f"cm:pin1:{P2}"),
    "the merchant request still asks for its 8-character PIN, not a password", CU.B.state.get(MID))
 
+# ---------------------------------------------------------------- 10. the login screen takes the password exactly as typed
+LONG = "x" * 40 + "-tail-1234"          # 49 characters: the signup accepts it, so login must too
+no_l, _ = C.create_account("long.pass", None, None, C.password_record(LONG, LONG), role="s")
+CID3 = 880003
+CU.on_login_no(CID3, "long.pass")
+CU.on_login_pin({"chat": {"id": CID3}, "from": {"id": CID3}, "message_id": 5, "text": LONG}, CID3, "long.pass")
+ok(CU.acct_of(CID3) == no_l, "a 49-character password logs in from the login screen", (CU.acct_of(CID3), no_l))
+SP = "pw-with-space "
+no_s, _ = C.create_account("space.pass", None, None, C.password_record(SP, SP), role="s")
+CID4 = 880004
+CU.on_login_no(CID4, "space.pass")
+CU.on_login_pin({"chat": {"id": CID4}, "from": {"id": CID4}, "message_id": 6, "text": SP}, CID4, "space.pass")
+ok(CU.acct_of(CID4) == no_s, "a password with a trailing space logs in exactly as typed", (CU.acct_of(CID4), no_s))
+
 print()
 print("ALL SIGNUP USERNAME/PASSWORD CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
 sys.exit(1 if FAIL else 0)
