@@ -141,6 +141,11 @@ _FILLER_TXT = {
     "اشتركوا في القناة", "لا تنسوا الاشتراك في القناة", "اشترك في القناة", "الموسيقى", "موسيقى",
     "thanks for watching", "thank you for watching", "subscribe to the channel", "please subscribe",
     "字幕", "ご視聴ありがとうございました", "ありがとうございました",
+    # the same lines in the Arabic and English shapes the speech models actually produce on music and noise
+    "ترجمة نانسي قنقر", "الترجمة نانسي قنقر", "ترجمة نانسي", "نانسي قنقر", "ترجمة: نانسي قنقر",
+    "لا تنسوا الاشتراك", "لا تنسى الاشتراك في القناة", "لا تنسوا الاشتراك في القناة",
+    "أهلاً بكم في قناتي", "مرحباً بكم في قناتي", "الموسيقى الهادئة", "موسيقى هادئة", "لايك واشتراك",
+    "subscribe to my channel", "like and subscribe", "thanks for watching subscribe",
 }
 def _norm_filler(t):
     s = (t or "").strip().lower()

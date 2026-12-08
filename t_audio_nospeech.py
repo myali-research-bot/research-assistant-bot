@@ -117,6 +117,16 @@ ok(not CALLS, "a no-speech answer from the engine never reaches a generative mod
 ok(any(NOSPEECH in m for m in msgs), "and it is answered as no speech", msgs)
 ok(n == 0, "nothing is delivered for a no-speech answer", n)
 
+# the engine's other favourite lines: what a music or noise clip gets captioned with, and it is not a transcript
+HALL = ["ترجمة نانسي قنقر", "الترجمة نانسي قنقر", "ترجمة نانسي", "نانسي قنقر", "لا تنسوا الاشتراك",
+        "لا تنسى الاشتراك في القناة", "أهلاً بكم في قناتي", "مرحباً بكم في قناتي", "الموسيقى الهادئة",
+        "subscribe to my channel", "like and subscribe", "لايك واشتراك"]
+for _h in HALL:
+    fl, sc = tq.check(_h, 30.0)
+    ok(bool(fl.get("filler")), "a known engine hallucination is never a transcript: %s" % _h[:26], fl)
+fl, sc = tq.check("السلام عليكم، عايز أعرف سعر البحث", 30.0)
+ok(not fl.get("filler"), "real speech is still not called filler", fl)
+
 print()
 print("ALL AUDIO NO-SPEECH CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
 sys.exit(1 if FAIL else 0)
