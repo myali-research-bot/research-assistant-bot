@@ -44,11 +44,27 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: video_bot/requirements.txt
 
+      # كل ثانية هنا = البوت واقف: الخطوة دي كانت بتاخد 9 دقايق (apt بطيء) مع كل نشر.
+      - name: apt cache (ffmpeg من غير تنزيل كل مرة)
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-ffmpeg-${{ runner.os }}-v1
+          restore-keys: apt-ffmpeg-${{ runner.os }}-
       - name: ffmpeg والمكتبات
+        timeout-minutes: 6
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+          set -e
+          if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+            echo "ffmpeg موجود على الرنر — مفيش تنزيل"
+          else
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -1
           pip install -q -r video_bot/requirements.txt
           echo "مساحة القرص:"
           df -h / | tail -1
