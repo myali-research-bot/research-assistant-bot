@@ -717,6 +717,28 @@ chk("ومفيش رسالة رفض لتليجرام للمستخدم", not any("�
     bot27.texts())
 chk("والملف السليم بيتبعت فيديو عادي", True)
 
+# ---------------------------------------------------------- 26) سجل التسليم في الستور
+_seen = []
+_orig_record = vbot.record_delivery.record
+vbot.record_delivery.record = lambda payload: (_seen.append(dict(payload)), True)[1]
+bot28 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item("rec.mp4")]
+vbot.handle(bot28, settings, message())
+chk("تسليم ناجح: سطر واحد في الستور نتيجته تم",
+    len(_seen) == 1 and _seen[0].get("result") == "تم", _seen)
+chk("وفيه الحجم والثواني والنوع والبصمة",
+    all(k in _seen[0] for k in ("size_mb", "seconds", "kind", "fp")) and _seen[0]["kind"] == "video",
+    _seen[0] if _seen else None)
+chk("ومفيش رقم حساب خام في السجل", str(USER) not in json.dumps(_seen, ensure_ascii=False), _seen)
+_seen.clear()
+def _boom(url, st, mode="auto"):
+    raise media.MediaError("الموقع رافض")
+vbot.download = _boom
+vbot.handle(bot28, settings, message())
+chk("تسليم فاشل: نتيجته فشل ومعاه السبب",
+    len(_seen) == 1 and _seen[0].get("result") == "فشل" and _seen[0].get("reason"), _seen)
+vbot.record_delivery.record = _orig_record
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()
