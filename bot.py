@@ -2092,6 +2092,27 @@ def do_transcribe(cid, msg):
         tr_buttons(cid, tr_save(cid, t)); rate_ask(cid, "transcribe")
     except Exception: _elog(); send(cid, "حصل خطأ أثناء التفريغ، جرّب تاني.")
     finally: active.pop(cid, None)
+def _local_text_of(msg, limit=4000):
+    """نص المرفق من غير أي مزوّد: PDF/Word بـpymupdf، وصورة بالـOCR المحلي. بيرجع "" لو مش قادر.
+
+    بيخلي الطلب اللي فيه مرفق يتفهم من غير نداء مزوّد، وبيخليه شغال لما مفيش مزوّد مسموح له ياخد صور.
+    """
+    try:
+        path, mime = get_file(msg)
+        if path:
+            _t = (_extract_text(path) or "").strip()
+            if _t: return _t[:limit]
+        if msg.get("photo") or (path and str(mime or "").startswith("image/")):
+            import ocr_layout
+            _p = path or (media_of(msg) or (None, None))[1]
+            if _p:
+                _doc = ocr_layout.extract(_p, mime or "image/jpeg")
+                _t = (ocr_layout.to_text(_doc, handwriting_marks=False) or "").strip()
+                if _t: return _t[:limit]
+    except Exception: _elog()
+    return ""
+
+
 def _text_source(msg, text):
     """(text, file_path) from a message: pasted text, or downloaded document to extract from."""
     if (text or "").strip(): return (text.strip(), None)
@@ -4950,9 +4971,15 @@ def handle(msg):
                         if _hollow(_r["text"]) and _real_screen(cid, text, _r["text"]): return True
                         return send(cid, _r["text"])
             except Exception: _elog()
-        # free-form request: classify, then fill the rest with buttons
-        try: job = pipeline.classify(text, media, budget=30, light=True)   # routing only: a PDF is read from page one here
-        except TypeError: job = pipeline.classify(text, media)   # older/stubbed classifiers without the budget argument
+        # free-form request: classify, then fill the rest with buttons.
+        # The attachment is read locally first (pymupdf for a document, the local OCR for a photo): the request is then
+        # understood with no provider call at all, and it still works when no provider may take images.
+        _cls_text, _cls_media = text, media
+        if media:
+            _local = _local_text_of(msg)
+            if _local: _cls_text, _cls_media = ((text + "\n\n" + _local).strip() if text else _local), None
+        try: job = pipeline.classify(_cls_text, _cls_media, budget=30, light=True)   # routing only: a PDF is read from page one here
+        except TypeError: job = pipeline.classify(_cls_text, _cls_media)   # older/stubbed classifiers without the budget argument
         job = {k: v for k, v in job.items() if v not in (None, "", [])}
         try:
             if job.get("type") in TYPES and text: LASTREQ[cid] = {"ts": time.time(), "job": {k: v for k, v in job.items() if v and k in ("type", "pages", "field", "language", "topic")}}
@@ -4985,6 +5012,8 @@ def handle(msg):
             send(cid, _pol(cid, "menu", "اختار من الأزرار اللي تحت، أو اضغط 🏠 القائمة لو عايز تبدأ حاجة تانية.", text or "", must=r"(الأزرار|القائمة|زرار)"))
             return step(cid)
         menu(cid)
+    except llm.NoRouteError as _nr:   # no provider may take this kind at all: waiting cannot help, so say it plainly
+        send(cid, _noroute_text(getattr(_nr, "kind", "")))
     except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
     except Exception as _ex: _elog(); send(cid, _err_text(_ex))
 MULTIJOB_ON = False   # flipped when the batch feature is merged
