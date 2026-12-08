@@ -54,7 +54,7 @@ _DNS_FIX = {"localhost": "127.0.0.1", "127.0.0.1": "127.0.0.1",
             "169.254.169.254": "169.254.169.254"}
 
 
-def _fake_gai(host, port, **kwargs):
+def _fake_gai(host, port, *args, **kwargs):
     ip = _DNS_FIX.get(host, "93.184.216.34")
     family = media.socket.AF_INET6 if ":" in ip else media.socket.AF_INET
     return [(family, media.socket.SOCK_STREAM, 6, "", (ip, port or 0))]
@@ -621,6 +621,11 @@ finally:
     media._set_deadline(None)
 chk("yt-dlp بيتوقف لما المهلة تخلص (progress hook)", hook_stopped)
 
+
+# ---------------------------------------------------------- 20) ملف واحد + وضع الصوت
+_single = media._candidates({"id": "x", "title": "t", "ext": "mp4", "duration": 5}, True)
+chk("لينك ملف واحد في وضع الصوت: بنستخرج الصوت منه بدل ما نقول مفيش صوت",
+    bool(_single) and _single[0].fmt == "best", _single)
 
 print()
 print("checks: %d, failed: 0" % n)

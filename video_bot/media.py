@@ -381,6 +381,9 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
                      default=None)
 
     if audio_only:
+        if not formats:
+            # ملف واحد جاهز (mp4/webm مباشر): الصوت بيتستخرج منه بـffmpeg.
+            return [Candidate("best", entry.get("height"), entry.get("ext"), None, 0, "mp4")]
         if best_audio:
             return [Candidate(best_audio["format_id"], None, best_audio.get("ext"),
                               _size_of(best_audio, duration), best_audio.get("tbr") or 0, "mp4")]

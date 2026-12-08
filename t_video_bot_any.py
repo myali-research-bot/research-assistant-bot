@@ -69,7 +69,7 @@ PUBLIC_IP = "93.184.216.34"
 _real_gai = media.socket.getaddrinfo
 
 
-def _fake_gai(host, port, **kwargs):
+def _fake_gai(host, port, *args, **kwargs):
     ip = _FAKE_DNS.get(host, PUBLIC_IP)
     family = media.socket.AF_INET6 if ":" in ip else media.socket.AF_INET
     return [(family, media.socket.SOCK_STREAM, 6, "", (ip, port or 0))]
