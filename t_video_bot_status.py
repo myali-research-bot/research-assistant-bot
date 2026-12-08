@@ -1274,6 +1274,35 @@ chk("المستخدم اتبلغ إنه وصل حد البلاغات",
     any("بلاغات في اليوم" in t for t in b_4.texts()), b_4.texts()[-3:])
 
 
+# -------------------------------------- 53) ترحيب واحد بس لأول رسالة
+# محمد بعت /start والترحيب نزل مرتين: أول مرة بياخد ترحيب "أول مرة" وبعده ترحيب /start.
+NEW53 = 700053
+vbot.users_store._USERS.pop(NEW53, None)
+b_53 = FakeBot()
+vbot.handle(b_53, st_open2, {"message_id": 101, "chat": {"id": NEW53},
+                             "from": {"id": NEW53}, "text": "/start"})
+_wel = [t for t in b_53.texts() if t.startswith("أهلًا")]
+chk("مستخدم جديد بعت /start بياخد ترحيب واحد بس (مش اتنين)", len(_wel) == 1, b_53.texts())
+chk("الترحيب الوحيد معاه الكيبورد",
+    any(m for (t, m) in b_53.markups if t.startswith("أهلًا")), b_53.markups)
+
+NEW53b = 700054
+vbot.users_store._USERS.pop(NEW53b, None)
+b_53b = FakeBot()
+vbot.handle(b_53b, st_open2, {"message_id": 102, "chat": {"id": NEW53b},
+                              "from": {"id": NEW53b}, "text": vbot.BTN_START})
+chk("زرار ▶️ بدء من مستخدم جديد بياخد ترحيب واحد بس",
+    len([t for t in b_53b.texts() if t.startswith("أهلًا")]) == 1, b_53b.texts())
+
+NEW53c = 700055
+vbot.users_store._USERS.pop(NEW53c, None)
+b_53c = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item()]
+vbot.handle(b_53c, st_open2, {"message_id": 103, "chat": {"id": NEW53c},
+                              "from": {"id": NEW53c}, "text": TIKTOK})
+chk("أول رسالة لينك من مستخدم جديد: الترحيب لسه بييجي مرة واحدة",
+    len([t for t in b_53c.texts() if t.startswith("أهلًا")]) == 1, b_53c.texts())
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()

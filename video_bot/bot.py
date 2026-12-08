@@ -760,15 +760,18 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
 
     who = message.get("from") or {}
     name = " ".join(str(x) for x in (who.get("first_name"), who.get("last_name")) if x)
+    low = text.lower()
+    # الترحيب مرة واحدة بس. قبل كده أول رسالة كانت بتاخد ترحيب "أول مرة" وبعده ترحيب
+    # /start على طول، فنفس الرسالة كانت بتنزل مرتين ورا بعض في الشات. اللي بيبعت
+    # الترحيب بنفسه (/start أو زرار ▶️ بدء) مابياخدش ترحيب زيادة من هنا.
+    greets_itself = low.startswith("/start") or text == BTN_START
     is_new = users_store.remember(settings, user_id, name, who.get("username") or "")
-    if is_new:
+    if is_new and not greets_itself:
         # أول مرة: الكيبورد لازم يبان من غير ما نطلب منه /start
         try:
             bot.send_message(chat_id, WELCOME, reply_markup=_keyboard(settings, user_id))
         except tg.TelegramError as error:
             log.warning("كيبورد الترحيب فشل: %s", error)
-
-    low = text.lower()
     if low.startswith("/start"):
         bot.send_message(chat_id, WELCOME, reply_markup=_keyboard(settings, user_id))
         return
