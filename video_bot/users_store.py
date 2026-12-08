@@ -66,7 +66,8 @@ def _write_cache(settings, users: dict[int, dict]) -> None:
     try:
         path = _cache_path(settings)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
+        # اسم مؤقت فريد لكل خيط: ٨ عمال بيكتبوا في نفس اللحظة، وملف مؤقت واحد بيتخانق.
+        tmp = path.with_suffix(".%d.%d.tmp" % (os.getpid(), threading.get_ident()))
         tmp.write_text(json.dumps({str(k): v for k, v in users.items()},
                                   ensure_ascii=False), encoding="utf-8")
         tmp.replace(path)
