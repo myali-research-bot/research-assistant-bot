@@ -4974,20 +4974,22 @@ def _tap_button(cid, data):
 
 _CB_LOCKS = {}
 _CB_L0 = threading.Lock()
-def _cb_lock(cid):
-    """One lock per chat, used by button handlers only. Two taps never touch the same session at once; a message
-    (a long transcription, a stop request) never waits behind a tap."""
-    with _CB_L0: return _CB_LOCKS.setdefault(cid, threading.Lock())
+_CB_BUSY = set()   # chats whose lock is being taken right now: never trimmed between the lookup and the acquire
 def _cb_lock_acquire(cid):
-    """Look the chat's lock up, trim the registry and take the lock in one step under the registry lock: a lock can
-    never be trimmed between the lookup and the acquire, because an acquired lock is never trimmed. Returns the
-    held lock, so the caller only has to release it in a finally."""
+    """Look the chat's lock up under the registry lock, then take it OUTSIDE that lock: holding the registry lock
+    across a blocking acquire stalls every chat behind one slow handler. A chat is never trimmed between the lookup
+    and the acquire, because it is marked busy for exactly that window (and a held lock is never trimmed either).
+    Returns the held lock, so the caller only has to release it in a finally."""
     with _CB_L0:
         if len(_CB_LOCKS) > 2048:
-            for k in [k for k, v in _CB_LOCKS.items() if not v.locked()][:1024]: _CB_LOCKS.pop(k, None)
+            for k in [k for k, v in _CB_LOCKS.items() if k not in _CB_BUSY and not v.locked()][:1024]: _CB_LOCKS.pop(k, None)
         lk = _CB_LOCKS.setdefault(cid, threading.Lock())
+        _CB_BUSY.add(cid)
+    try:
         lk.acquire()
-        return lk
+    finally:
+        with _CB_L0: _CB_BUSY.discard(cid)
+    return lk
 def _run_then_save(fn, arg, cid):
     """Run the handler, then persist the session snapshot (unless menu() already saved it)."""
     _lk = None
