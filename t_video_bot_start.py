@@ -153,6 +153,8 @@ server.shutdown()
 chk("البوت قرأ الإعدادات وبدأ من غير ما يقع", "getMe" in [m for m, _ in SENT], out)
 chk("البوت سأل تليجرام عن التحديثات (اللوب شغال)", "getUpdates" in [m for m, _ in SENT], out)
 chk("/start اترد عليه برسالة الترحيب", welcome is not None, out)
+chk("سطر التشغيل بيقول على أي API البوت شغال وحد الإرسال",
+    "سيرفر محلي" in out and "حد الإرسال" in out, out[-400:])
 chk("والرد راح لنفس الشات", (welcome or {}).get("chat_id") in (str(CHAT), CHAT), welcome)
 chk("البوت فضل شغال بعد الرد (مش خرج)", alive_after, out)
 commands = [params for method, params in SENT if method == "setMyCommands"]

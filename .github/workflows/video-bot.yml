@@ -59,8 +59,9 @@ jobs:
           TELEGRAM_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
           if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
+            # البوت ميقفش أبدًا: بنرجع للـAPI العام بحد 50 ميجا، بس بصوت عالي.
             echo "::error::مفيش api_id/api_hash — السيرفر المحلي مش هينزل، والبوت هيشتغل على api.telegram.org بحد 50 ميجا"
-            exit 1
+            exit 0
           fi
           mkdir -p data/bot-api
           # نفس الاستدعاء اللي بوت الأكاديمي بيستخدمه وبيشتغل: الصورة بتقرا api id/hash
@@ -91,9 +92,9 @@ jobs:
           echo "url=" >> "$GITHUB_OUTPUT"
           # الفشل لازم يبان فاشل: الخطوة دي كانت بتخرج بنجاح وهي راجعة للـAPI العام،
           # فأي حد يقرا "success" يفتكر السيرفر شغال والحد 2000 ميجا وهو 50.
-          echo "::error::السيرفر المحلي مش شغال — البوت هينزل بحد 50 ميجا بدل 2000"
+          echo "::error::السيرفر المحلي مش شغال — البوت هينزل بحد 50 ميجا بدل 2000 (الرن مكمل، مش فاشل)"
           docker logs video-bot-api 2>&1 | tail -40 || true
-          exit 1
+          exit 0
 
       - name: تشغيل البوت
         id: bot
