@@ -122,12 +122,14 @@ def remember(url: str, highest: bool, item=None, settings=None) -> str:
         _JOBS.pop(key, None)
     token = secrets.token_hex(4)
     job = {"url": url, "highest": highest, "ts": now, "path": None, "kind": None,
-           "title": "", "platform": "", "size": 0, "duration": None, "height": None}
+           "title": "", "platform": "", "size": 0, "duration": None, "height": None,
+           "note": ""}
     if item is not None and settings is not None:
         stored = store_file(item, settings)
         if stored:
             job.update(path=stored, kind=item.kind, title=item.title, platform=item.platform,
-                       size=item.size, duration=item.duration, height=item.height)
+                       size=item.size, duration=item.duration, height=item.height,
+                       note=item.note or "")
     _JOBS[token] = job
     return token
 
@@ -380,7 +382,8 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         return
 
     if action == "hd" and job.get("highest"):
-        bot.send_message(chat_id, "دي أعلى دقة متاحة للفيديو ده.")
+        # لو الجودة نزلت بسبب الحد، الزرار يكرر السبب مش يقول "مفيش أعلى" بعد ما قال العكس.
+        bot.send_message(chat_id, job.get("note") or "دي أعلى دقة متاحة للفيديو ده.")
         return
 
     stored = job.get("path")
@@ -433,7 +436,8 @@ def main() -> None:
         log.warning("setMyCommands فشل: %s", error)
     cleanup(settings)
 
-    pool = ThreadPoolExecutor(max_workers=2)
+    # ٨ عمال: عاملين اتنين كانوا بيسيبوا المستخدم التالت من غير أي رد لحد ما واحد يخلص
+    pool = ThreadPoolExecutor(max_workers=8)
     offset = 0
     while True:
         try:

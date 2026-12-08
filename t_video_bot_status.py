@@ -627,6 +627,17 @@ _single = media._candidates({"id": "x", "title": "t", "ext": "mp4", "duration": 
 chk("لينك ملف واحد في وضع الصوت: بنستخرج الصوت منه بدل ما نقول مفيش صوت",
     bool(_single) and _single[0].fmt == "best", _single)
 
+# ---------------------------------------------------------- 21) زرار دقة أعلى يكرر سبب الحد
+bot21 = FakeBot()
+_capped_item = fake_item("cap21.mp4", highest=True)
+_capped_item.note = "أعلى نسخة كانت 286.5 ميجا وأكبر من حد الإرسال (49.0 ميجا)"
+vbot.download = lambda url, st, mode="auto": [_capped_item]
+vbot.handle(bot21, settings, message())
+token = json.loads(bot21.first("send_video")[3])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+vbot.handle_callback(bot21, settings, callback(f"hd:{token}"))
+chk("زرار دقة أعلى بيكرر سبب الحد بدل ما يقول مفيش أعلى نسخة",
+    any("286.5" in t for t in bot21.texts()), bot21.texts())
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()
