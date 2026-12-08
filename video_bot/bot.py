@@ -168,7 +168,8 @@ def send_item(bot: tg.Bot, chat_id: int, item, reply_markup: str | None = None) 
             return True
         except tg.TelegramError as error:
             log.warning("إرسال %s كملف فشل كمان: %s", item.path.name, error)
-            bot.send_message(chat_id, f"الملف نزل بس تليجرام رفض يستقبله: {error}")
+            log.warning("تليجرام رفض الملف %s: %s", item.path.name, error)
+            bot.send_message(chat_id, "الملف نزل بس تليجرام رفض يستقبله. جرّب لينك تاني أو ملف أصغر.")
     return False
 
 

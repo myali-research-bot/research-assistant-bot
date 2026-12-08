@@ -29,7 +29,7 @@ import yt_dlp
 from platforms import GENERIC, Platform, detect
 
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
-VIDEO_EXTS = {"mp4", "mov", "m4v"}
+VIDEO_EXTS = {"mp4", "mov", "m4v", "webm", "mkv"}
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -57,7 +57,8 @@ MESSAGES = {
     "no_file": "مش قادر أنزّل الملف من اللينك ده.",
     "empty": "الملف اللي طلع من الصفحة فاضي.",
     "not_video": "اللينك رجّع صفحة مش فيديو.",
-    "login": "المحتوى ده مش متاح للسيرفر: الموقع بيطلبه حساب مستخدم، ومش بستخدم حساب حد. جرّب لينك عام.",
+    "login": "الموقع بيطلب تسجيل دخول للسيرفر، والبوت مش بيدخل بحساب حد. جرّب لينك عام تاني.",
+    "youtube_blocked": "يوتيوب مش متاح من السيرفر ده: يوتيوب بيمنع طلبات السيرفرات وبيطلب تسجيل دخول. لينك يوتيوب مش هينفع دلوقتي.",
     "no_audio": "نزّلت الملف بس مش قدرت أطلع منه الصوت.",
     "no_audio_track": "الفيديو ده مفيهوش صوت أصلًا، فمفيش ملف صوت أبعته.",
     "timeout": "التنزيل أخد وقت أطول من المسموح فوقفته. جرّب لينك تاني أو ملف أصغر.",
@@ -613,8 +614,13 @@ def _download_image(entry: dict, settings, platform: Platform, title: str) -> It
                 if handle.tell() > settings.max_bytes:
                     handle.close()
                     target.unlink(missing_ok=True)
-                    raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
-                                   is_local=settings.is_local)
+                    declared = response.headers.get("Content-Length")
+                    try:
+                        real = int(declared) if declared else settings.max_bytes + 1
+                    except (TypeError, ValueError):
+                        real = settings.max_bytes + 1
+                    raise TooLarge(max(real, settings.max_bytes + 1), settings.max_bytes,
+                                   link, is_local=settings.is_local)
     except BaseException:
         target.unlink(missing_ok=True)
         raise
@@ -936,9 +942,12 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
         target.unlink(missing_ok=True)
         raise
     size = target.stat().st_size
-    if size < 1000:
+    if size == 0:
         target.unlink(missing_ok=True)
         raise MediaError(MESSAGES["empty"])
+    if size < 1000 and require_video:
+        target.unlink(missing_ok=True)
+        raise MediaError(MESSAGES["not_video"])
     if require_video and not _looks_like_video(target):
         target.unlink(missing_ok=True)
         raise MediaError(MESSAGES["not_video"])
@@ -1056,6 +1065,9 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
     if _is_network(error):
         return MediaError(MESSAGES["blocked"], text)
     if _needs_login(error):
+        key = str(getattr(platform, "key", "") or "")
+        if "youtube" in key or "youtube.com" in str(url) or "youtu.be" in str(url):
+            return MediaError(MESSAGES["youtube_blocked"], text)
         return MediaError(MESSAGES["login"], text)
     if page_read or _no_video_formats(error):
         return MediaError(MESSAGES["no_media_page"], text)
@@ -1064,10 +1076,26 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
 
 # --------------------------------------------------------------------------- تنظيف
 def cleanup(settings, older_than_seconds: int = 3600) -> None:
-    """بيمسح الملفات القديمة من مجلد التنزيل."""
+    """بيمسح الملفات القديمة ومجلدات job-* كلها.
+
+    البوت بيعيد تشغيل نفسه على مؤقت، وأي نص تنزيل في مجلد job-* من رن قديم
+    (قتل، OOM، نشر) بيقعد على القرص للأبد. في بداية التشغيل مفيش حاجة شغالة،
+    فمسح job-* بلا شرط عمر.
+    """
+    work = settings.work_dir
     now = time.time()
-    for path in settings.work_dir.glob("*"):
+    for entry in list(work.glob("job-*")):
         try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            continue
+    for path in work.glob("*"):
+        try:
+            if path.name == "keep":
+                continue
             if path.is_file() and now - path.stat().st_mtime > older_than_seconds:
                 path.unlink(missing_ok=True)
         except OSError:
