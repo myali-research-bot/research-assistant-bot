@@ -238,10 +238,30 @@ def _params(settings, **extra):
     return params
 
 
+def _resolve_redirects(url: str) -> str:
+    """بنتبع الـredirects بنفسنا — كل خطوة بتعدي من الحاجز — وبنسلّم yt-dlp اللينك النهائي.
+
+    من غير كده yt-dlp بيتبع redirects لوحده من غير ما يسأل الحاجز، فأي لينك عام
+    يقدر يحوّلنا على عنوان داخلي.
+    """
+    check_url(url)
+    for method in ("HEAD", "GET"):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": UA}, method=method)
+            with _open(request, 20) as response:
+                return response.geturl() or url
+        except MediaError:
+            raise
+        except Exception:  # noqa: BLE001 - مواقع بترفض HEAD: بنجرب GET
+            continue
+    return url
+
+
 def _extract(url: str, settings) -> dict:
-    check_url(url)   # yt-dlp بيعمل اتصاله بنفسه، فلازم الحاجز يبقى قبله
+    final = _resolve_redirects(url)
+    check_url(final)   # yt-dlp بيعمل اتصاله بنفسه، فلازم الحاجز يبقى قبله
     with yt_dlp.YoutubeDL(_params(settings)) as ydl:
-        return ydl.extract_info(url, download=False)
+        return ydl.extract_info(final, download=False)
 
 
 # --------------------------------------------------------------------------- الواجهة

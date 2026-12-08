@@ -417,6 +417,45 @@ _pruned = media._prune_formats({"formats": [
     {"format_id": "c", "url": "https://example.com/ok.mp4"}]})
 chk("تنقية النسخ بتسيب المسموح بس", _pruned and len(_page_entry.get("formats") or []) >= 0, _pruned)
 
+# ---------------------------------------- 12) redirect على عنوان داخلي قبل yt-dlp
+_orig_open_any = media._open
+
+
+class _FakeResp:
+    def __init__(self, url):
+        self._url = url
+
+    def geturl(self):
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, *a):
+        return b""
+
+
+media._open = lambda request, timeout=45: _FakeResp("https://example.com/final")
+_resolved = media._resolve_redirects("https://example.com/start")
+chk("لينك عام: بنوصل للّينك النهائي قبل yt-dlp", _resolved == "https://example.com/final", _resolved)
+
+
+def _open_to_internal(request, timeout=45):
+    raise media.MediaError(media.MESSAGES["bad_link"], "redirect داخلي")
+
+
+media._open = _open_to_internal
+_blocked = False
+try:
+    media._resolve_redirects("https://example.com/start")
+except media.MediaError:
+    _blocked = True
+media._open = _orig_open_any
+chk("redirect على عنوان داخلي بيوقف قبل yt-dlp", _blocked)
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()
