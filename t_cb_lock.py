@@ -79,6 +79,24 @@ if len(sp) >= 2:
     ok(msg[1] < tap[2] - 0.001, "a message does not wait for a running tap", "tap %.2f-%.2f msg %.2f-%.2f" % (tap[1] - tap[1], tap[2] - tap[1], msg[1] - tap[1], msg[2] - tap[1]))
 else:
     ok(False, "a message does not wait for a running tap", "only %d runs recorded" % len(sp))
+# 3. anything that raises between taking the chat's lock and the handler body must still release it,
+#    or every later tap on that chat waits forever
+_real_ack = bot.watchdog.ack
+def _boom_ack(*a, **k): raise RuntimeError("ack boom")
+bot.watchdog.ack = _boom_ack
+FRESH = 991234                     # a chat this test has not touched, so no earlier run can hold its lock
+try:
+    bot._run_then_save(bot.on_callback, {"id": 1, "data": "cm:prices", "message": {"chat": {"id": FRESH}, "message_id": 1}}, FRESH)
+except Exception:
+    pass
+bot.watchdog.ack = _real_ack
+_lk = bot._CB_LOCKS.get(FRESH)
+ok(_lk is None or not _lk.locked(), "an exception right after the acquire still releases the chat's lock", _lk)
+got = []
+def _take(): bot._cb_lock_acquire(FRESH).release(); got.append(1)
+_t = threading.Thread(target=_take); _t.start(); _t.join(1.5)
+ok(bool(got), "the chat's lock can be taken again right after that exception", got)
+
 print()
 print("ALL CALLBACK LOCK CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
 sys.exit(1 if FAIL else 0)

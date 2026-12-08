@@ -3456,7 +3456,6 @@ def _on_callback_run(cid, data, cq):
         if not st.get("cvs"): return menu(cid)
         st["await"] = "cve:" + v
         return send(cid, "اكتب القيمة الجديدة:")
-    if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
     st = state.setdefault(cid, {"job": {}})
     if not isinstance(st.get("job"), dict): st["job"] = {}   # a chat whose session is not a research job (the commerce screens keep their own) still gets a job dict instead of a KeyError
     if k == "t" and THESIS_WHATSAPP and v in ("master", "phd"): return _thesis_wa(cid)
@@ -4979,13 +4978,24 @@ def _cb_lock(cid):
     """One lock per chat, used by button handlers only. Two taps never touch the same session at once; a message
     (a long transcription, a stop request) never waits behind a tap."""
     with _CB_L0: return _CB_LOCKS.setdefault(cid, threading.Lock())
+def _cb_lock_acquire(cid):
+    """Look the chat's lock up, trim the registry and take the lock in one step under the registry lock: a lock can
+    never be trimmed between the lookup and the acquire, because an acquired lock is never trimmed. Returns the
+    held lock, so the caller only has to release it in a finally."""
+    with _CB_L0:
+        if len(_CB_LOCKS) > 2048:
+            for k in [k for k, v in _CB_LOCKS.items() if not v.locked()][:1024]: _CB_LOCKS.pop(k, None)
+        lk = _CB_LOCKS.setdefault(cid, threading.Lock())
+        lk.acquire()
+        return lk
 def _run_then_save(fn, arg, cid):
     """Run the handler, then persist the session snapshot (unless menu() already saved it)."""
-    _lk = _cb_lock(cid) if fn is on_callback else None
-    if _lk is not None: _lk.acquire()
+    _lk = None
     _ack_done = watchdog.ack(tg, cid, arg.get("id") if fn is on_callback and isinstance(arg, dict) else None, send=send)
     _t0 = time.time()
     try:
+        # inside the try: an exception anywhere below must still release the chat's lock
+        if fn is on_callback: _lk = _cb_lock_acquire(cid)
         _st = state.get(cid) or {}
         _tr("h.start", h=fn.__name__, c=_ct(cid), upd_kind=("cb:" + str(arg.get("data") or "").split(":")[0][:6] if fn is on_callback and isinstance(arg, dict) else "msg"),
             has_text=int(bool(isinstance(arg, dict) and (arg.get("text") or arg.get("caption")))), has_state=int(bool(_st)), aw=str(_st.get("await") or "-").split(":")[0][:14],
