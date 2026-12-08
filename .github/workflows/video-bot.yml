@@ -53,16 +53,6 @@ jobs:
           echo "مساحة القرص:"
           df -h / | tail -1
 
-      - name: ملف الكوكيز (اختياري)
-        env:
-          COOKIES_B64: ${{ secrets.COOKIES_B64 }}
-        run: |
-          if [ -n "$COOKIES_B64" ]; then
-            printf '%s' "$COOKIES_B64" | base64 -d > video_bot/cookies.txt
-            echo "COOKIES_FILE=video_bot/cookies.txt" >> "$GITHUB_ENV"
-            echo "ملف الكوكيز جاهز"
-          fi
-
       - name: سيرفر Bot API محلي
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
