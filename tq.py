@@ -266,6 +266,18 @@ def stt_text(res, dur=0.0):
             if UNCLEAR not in t: t = (t + " " + UNCLEAR).strip()
         keep.append(t)
     txt = " ".join(keep).strip()
+    if txt:
+        # a caption line the engine wrote over the music can sit inside one segment next to real words: drop that line
+        # and keep the rest, exactly as the generative branch does
+        _kept, _d2 = strip_filler(txt)
+        if _d2:
+            dropped += _d2
+            txt = _kept.strip()
+    if not txt and not dropped:
+        # a provider that answered with words but no segment detail (some return only {"text"}) still transcribed the
+        # clip: keep its words, minus any caption line, instead of calling a real recording silent
+        _kept, _d = strip_filler((res.get("text") or "").strip())
+        if _kept.strip(): txt = _kept.strip()
     fl = {}
     if dropped: fl["silent"] = dropped
     if unsure: fl["unsure"] = unsure
