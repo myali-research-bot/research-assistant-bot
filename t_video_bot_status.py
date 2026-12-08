@@ -683,6 +683,21 @@ chk("والبصمة ثابتة لنفس الحساب ومختلفة لغيره",
     vbot._fp(settings, USER) == vbot._fp(settings, USER) and vbot._fp(settings, USER) != vbot._fp(settings, USER + 1))
 chk("والبصمة مش رقم الحساب ولا جزء منه", str(USER) not in vbot._fp(settings, USER))
 
+# ---------------------------------------------------------- 24) إقرار قبل الطابور
+bot26 = FakeBot()
+_sid = vbot._ack_first(bot26, settings, message())
+chk("الإقرار بيتبعت من لوب الاستقبال قبل أي عامل",
+    isinstance(_sid, int) and "⏳" in (bot26.texts()[0] if bot26.texts() else ""), bot26.calls[:3])
+vbot.download = lambda url, st, mode="auto": [fake_item("ack.mp4")]
+vbot.handle(bot26, settings, message(), _sid)
+_status_msgs = [c for c in bot26.calls if c[0] == "send_message" and "⏳" in c[1]]
+chk("ومفيش رسالة حالة تانية لما العامل يبدأ (مش بنكرر الإقرار)",
+    len(_status_msgs) == 1, _status_msgs)
+chk("والملف اتبعت عادي بعد كده", any(c[0] == "send_video" for c in bot26.calls), bot26.methods()[:8])
+chk("رسالة مش لينك: مفيش إقرار", vbot._ack_first(FakeBot(), settings, message("هاي")) is None)
+chk("حساب مش مسموح: مفيش إقرار",
+    vbot._ack_first(FakeBot(), replace(settings, allowed_users=frozenset()), message()) is None)
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()
