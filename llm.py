@@ -17,6 +17,14 @@ class CapacityError(LLMError):
     allowed to see this content. The work itself is fine, so the request is kept and tried again later (bot._defer_item);
     it is not a failed request and the customer is never asked to send it again."""
     pass
+class NoRouteError(CapacityError):
+    """No provider is allowed or configured for this kind of content at all: waiting will not change it. It is still a
+    CapacityError (nothing is wrong with the work), but it is marked permanent and carries the kind, so the caller says
+    so plainly instead of keeping the request forever."""
+    permanent = True
+    def __init__(self, msg, kind=""):
+        super().__init__(msg)
+        self.kind = kind
 on_wait = [None]
 def _note(msg):
     f = on_wait[0]
@@ -190,7 +198,7 @@ def audio_try(model, prompt, media, timeout=150, temperature=0.1, fc=False, tag=
     With fc, the audio is a customer's file: it is never sent to a model that may keep it (Gemini), so no compliant route
     means waiting for capacity."""
     if fc and router._env("ROUTER_FILES") == "1" and router.groq_ok() and os.environ.get("GROQ_API_KEY", "").strip(): raise LLMError("file audio: Groq Whisper route")
-    if fc: raise CapacityError("no provider may serve file audio")
+    if fc: raise NoRouteError("no provider may serve file audio", "other")
     parts = [{"text": prompt}, {"inline_data": {"mime_type": media[0], "data": base64.b64encode(media[1]).decode()}}]
     last = ""
     for attempt in range(2):
@@ -211,7 +219,7 @@ def text_try(model, prompt, timeout=120, temperature=0.0, fc=False, tag="transcr
     With fc, the text came out of a customer's file: never sent to a model that may keep it.
     Only the transcription path calls this without fc, so the log label defaults to transcribe."""
     if fc and router.available("text", PROVIDERS): raise LLMError("file text: compliant route only")
-    if fc: raise CapacityError("no provider may serve file text")
+    if fc: raise NoRouteError("no provider may serve file text", "text")
     r = None
     for attempt in range(2):
         try: r = _call(model, [{"text": prompt}], None, False, temperature, timeout, label=tag)
@@ -239,7 +247,7 @@ def _ask_files(prompt, system, json_mode, media, temperature, timeout, budget, t
         # may keep or train on it. Never the old route: that one ends at Gemini, and a file never goes there.
         router.count(tag, "no_provider")
         router.rec("NO_PROVIDER", "-", "%s:%s" % (tag, kind), 0.0, False, err="no compliant provider")
-        raise CapacityError("no provider may serve file content (%s)" % kind)
+        raise NoRouteError("no provider may serve file content (%s)" % kind, kind)
     by = {p["name"]: p for p in PROVIDERS}; last = None; t0 = time.time(); _budget = budget or 480
     def _text_gate(why):
         """Every compliant provider failed. The text of a customer's file has no other route: waiting for capacity is the
