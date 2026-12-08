@@ -213,6 +213,93 @@ chk("والصور مش بتتقري لما allow_images=False",
     media.parse_page_media('<meta property="og:image" content="https://a/i.jpg">',
                            allow_images=False) == [])
 
+# ------------------------------------------------------- 8ب) حماية اللينكات (SSRF)
+# البوت بينزّل أي لينك المستخدم يبعته، وأي لينك بيلاقيه في وسوم الصفحة. الحاجز لازم يشتغل
+# قبل أي اتصال، وإلا file:// و 169.254.169.254 يبقوا بوابة على السيرفر.
+_real_gai = media.socket.getaddrinfo
+_FAKE_DNS = {
+    "example.com": "93.184.216.34",
+    "www.pinterest.com": "151.101.0.84",
+    "pin.it": "151.101.0.84",
+    "localhost": "127.0.0.1",
+    "127.0.0.1": "127.0.0.1",
+    "169.254.169.254": "169.254.169.254",
+    "10.1.2.3": "10.1.2.3",
+    "192.168.1.10": "192.168.1.10",
+    "172.16.0.5": "172.16.0.5",
+    "::1": "::1",
+    "fe80::1": "fe80::1",
+    "metadata.google.internal": "169.254.169.254",
+}
+
+
+def _fake_gai(host, port, **kwargs):
+    ip = _FAKE_DNS.get(host)
+    if ip is None:
+        raise media.socket.gaierror("اسم مش معروف في التست")
+    family = media.socket.AF_INET6 if ":" in ip else media.socket.AF_INET
+    return [(family, media.socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+
+media.socket.getaddrinfo = _fake_gai
+
+
+class _NoOpen:
+    def __init__(self, *a, **k):
+        raise AssertionError("حاول يفتح اتصال بلينك كان لازم يترفض قبل كده")
+
+
+for bad in ("file:///etc/passwd", "ftp://example.com/x.mp4", "data:text/html,hi",
+            "gopher://example.com/", "javascript:alert(1)",
+            "http://127.0.0.1/x", "http://localhost:8081/bot/getMe",
+            "http://169.254.169.254/latest/meta-data/", "http://10.1.2.3/a.mp4",
+            "http://192.168.1.10/a.mp4", "http://172.16.0.5/a.mp4",
+            "http://[::1]/x", "http://[fe80::1]/x", "http://metadata.google.internal/x"):
+    _orig_open = media._open
+    try:
+        media._open = _NoOpen
+        try:
+            media.check_url(bad)
+            chk("لينك خطر بيترفض قبل أي اتصال: " + bad, False, "عدّى")
+        except media.MediaError:
+            chk("لينك خطر بيترفض قبل أي اتصال: " + bad, True)
+    finally:
+        media._open = _orig_open
+
+chk("لينك عام عادي بيعدي", media.check_url("https://example.com/video") == "https://example.com/video")
+
+_handler = media._Redirects()
+_hop = media.urllib.request.Request("https://example.com/a")
+try:
+    _handler.redirect_request(_hop, None, 302, "Found", {}, "http://169.254.169.254/latest/meta-data/")
+    chk("redirect على عنوان داخلي بيترفض", False, "عدّى")
+except media.MediaError:
+    chk("redirect على عنوان داخلي بيترفض", True)
+
+_chain = media.urllib.request.Request("https://example.com/a")
+_hops_done = 0
+try:
+    for _i in range(media.MAX_REDIRECTS + 1):
+        _chain = _handler.redirect_request(_chain, None, 302, "Found", {},
+                                           "https://example.com/step%d" % _i)
+        _hops_done += 1
+    chk("سلسلة redirect محدودة", False, _hops_done)
+except media.MediaError:
+    chk("سلسلة redirect محدودة", _hops_done <= media.MAX_REDIRECTS, _hops_done)
+
+# صفحة بتحاول تخلّينا نفتح عنوان داخلي: الحاجز بيرفض قبل ما urllib يفتح أي اتصال
+_orig_build = media.urllib.request.build_opener
+try:
+    media.urllib.request.build_opener = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("اتصال حصل بلينك داخلي"))
+    _page = ('<meta property="og:video" content="http://169.254.169.254/a.mp4">'
+             '<meta property="og:image" content="http://10.1.2.3/b.jpg">')
+    _items = media._page_items(_page, "https://example.com/p", SET,
+                               media.detect("https://example.com/p"))
+    chk("وسوم صفحة بتشاور على عنوان داخلي مبتتنزّلش ومفيش أي اتصال", _items == [], _items)
+finally:
+    media.urllib.request.build_opener = _orig_build
+
 # ------------------------------------------------------------------ 9) redirect 308
 # pin.it بيرد 308، وurllib ماعندهاش معالج ليه خالص (بترميه HTTPError) — ده كان سبب فشل لينك محمد.
 handler = media._Redirects()
@@ -223,6 +310,8 @@ followed = handler.redirect_request(request, None, 308, "Permanent Redirect",
 chk("308 بيتتبع بدل ما يبقى خطأ",
     followed is not None and followed.full_url == "https://www.pinterest.com/pin/1/", followed)
 chk("والمعالج مسجّل على 308", hasattr(handler, "http_error_308"))
+
+media.socket.getaddrinfo = _real_gai
 
 print()
 print("checks: %d, failed: 0" % n)

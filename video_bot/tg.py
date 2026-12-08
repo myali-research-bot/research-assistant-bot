@@ -173,6 +173,13 @@ class Bot:
              "disable_web_page_preview": "true", "reply_markup": reply_markup},
         )
 
+    def set_my_commands(self, commands: list[dict]):
+        """قايمة الأوامر اللي بتظهر في زرار ☰ في تليجرام. بتستبدل القديمة كلها."""
+        return self.call("setMyCommands", {"commands": json.dumps(commands, ensure_ascii=False)})
+
+    def get_my_commands(self):
+        return self.call("getMyCommands")
+
     def answer_callback_query(self, callback_query_id: str, text: str = "",
                               show_alert: bool = False):
         return self.call(
