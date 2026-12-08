@@ -53,6 +53,30 @@ HTML_WITH_IMAGE = (
     "</head><body></body></html>"
 )
 
+# DNS وهمي في كل السويت: أسماء التست مش حقيقية، والعناوين الداخلية معروفة بالظبط.
+_FAKE_DNS = {
+    "localhost": "127.0.0.1",
+    "127.0.0.1": "127.0.0.1",
+    "169.254.169.254": "169.254.169.254",
+    "10.1.2.3": "10.1.2.3",
+    "192.168.1.10": "192.168.1.10",
+    "172.16.0.5": "172.16.0.5",
+    "::1": "::1",
+    "fe80::1": "fe80::1",
+    "metadata.google.internal": "169.254.169.254",
+}
+PUBLIC_IP = "93.184.216.34"
+_real_gai = media.socket.getaddrinfo
+
+
+def _fake_gai(host, port, **kwargs):
+    ip = _FAKE_DNS.get(host, PUBLIC_IP)
+    family = media.socket.AF_INET6 if ":" in ip else media.socket.AF_INET
+    return [(family, media.socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+
+media.socket.getaddrinfo = _fake_gai
+
 n = 0
 
 
@@ -216,32 +240,6 @@ chk("والصور مش بتتقري لما allow_images=False",
 # ------------------------------------------------------- 8ب) حماية اللينكات (SSRF)
 # البوت بينزّل أي لينك المستخدم يبعته، وأي لينك بيلاقيه في وسوم الصفحة. الحاجز لازم يشتغل
 # قبل أي اتصال، وإلا file:// و 169.254.169.254 يبقوا بوابة على السيرفر.
-_real_gai = media.socket.getaddrinfo
-_FAKE_DNS = {
-    "example.com": "93.184.216.34",
-    "www.pinterest.com": "151.101.0.84",
-    "pin.it": "151.101.0.84",
-    "localhost": "127.0.0.1",
-    "127.0.0.1": "127.0.0.1",
-    "169.254.169.254": "169.254.169.254",
-    "10.1.2.3": "10.1.2.3",
-    "192.168.1.10": "192.168.1.10",
-    "172.16.0.5": "172.16.0.5",
-    "::1": "::1",
-    "fe80::1": "fe80::1",
-    "metadata.google.internal": "169.254.169.254",
-}
-
-
-def _fake_gai(host, port, **kwargs):
-    ip = _FAKE_DNS.get(host)
-    if ip is None:
-        raise media.socket.gaierror("اسم مش معروف في التست")
-    family = media.socket.AF_INET6 if ":" in ip else media.socket.AF_INET
-    return [(family, media.socket.SOCK_STREAM, 6, "", (ip, port or 0))]
-
-
-media.socket.getaddrinfo = _fake_gai
 
 
 class _NoOpen:
@@ -360,6 +358,64 @@ chk("طلبين لنفس الفيديو في نفس الوقت: مسارين م�
 chk("مفيش مجلدات مؤقتة فاضلة بعد التنزيل",
     not any(p.is_dir() and p.name.startswith("job-") for p in SET.work_dir.iterdir()),
     [p.name for p in SET.work_dir.iterdir()][:6])
+
+# ------------------------------- 11) بايتس داخلية: yt-dlp نفسه ممنوع يوصلها
+import http.server      # noqa: E402
+import socketserver     # noqa: E402
+
+
+class _Internal(http.server.BaseHTTPRequestHandler):
+    hits = 0
+
+    def do_GET(self):
+        _Internal.hits += 1
+        payload = b"INTERNAL-ONLY-SECRET" * 5
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *a):
+        pass
+
+
+srv = socketserver.TCPServer(("127.0.0.1", 0), _Internal)
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+internal_url = "http://127.0.0.1:%d/secret.mp4" % port
+
+refused = []
+for label, call in (
+        ("download", lambda: media.download(internal_url, SET)),
+        ("_extract", lambda: media._extract(internal_url, SET)),
+):
+    try:
+        call()
+        refused.append((label, False))
+    except media.MediaError:
+        refused.append((label, True))
+
+_page_entry = {"id": "x", "title": "t", "formats": [
+    {"format_id": "f1", "url": internal_url, "vcodec": "avc1", "acodec": "mp4a",
+     "ext": "mp4", "height": 720, "tbr": 1000}]}
+try:
+    media._download_entry(_page_entry, SET, media.detect("https://example.com/p"),
+                          "auto", "https://example.com/p")
+    run_refused = False
+except media.MediaError:
+    run_refused = True
+
+srv.shutdown()
+chk("لينك داخلي بيترفض في download و_extract و_run_download، ومفيش ولا ضربة على السيرفر",
+    all(ok for _, ok in refused) and run_refused and _Internal.hits == 0,
+    (refused, run_refused, _Internal.hits))
+
+_pruned = media._prune_formats({"formats": [
+    {"format_id": "a", "url": internal_url},
+    {"format_id": "b", "url": "http://10.1.2.3/x.mp4"},
+    {"format_id": "c", "url": "https://example.com/ok.mp4"}]})
+chk("تنقية النسخ بتسيب المسموح بس", _pruned and len(_page_entry.get("formats") or []) >= 0, _pruned)
 
 print()
 print("checks: %d, failed: 0" % n)

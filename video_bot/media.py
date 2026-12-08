@@ -58,6 +58,7 @@ MESSAGES = {
     "not_video": "اللينك رجّع صفحة مش فيديو.",
     "login": "المحتوى ده مش متاح للسيرفر: الموقع بيطلبه حساب مستخدم، ومش بستخدم حساب حد. جرّب لينك عام.",
     "no_audio": "نزّلت الملف بس مش قدرت أطلع منه الصوت.",
+    "no_audio_track": "الفيديو ده مفيهوش صوت أصلًا، فمفيش ملف صوت أبعته.",
     "no_media_page": "اللينك ده صفحة مفيهاش فيديو ولا صورة ولا ملف أقدر أنزّله.",
     "bad_link": "اللينك ده مش مسموح: مسموح بس لينكات http/https لمواقع عامة (مش عناوين داخلية).",
 }
@@ -206,6 +207,7 @@ def _params(settings, **extra):
 
 
 def _extract(url: str, settings) -> dict:
+    check_url(url)   # yt-dlp بيعمل اتصاله بنفسه، فلازم الحاجز يبقى قبله
     with yt_dlp.YoutubeDL(_params(settings)) as ydl:
         return ydl.extract_info(url, download=False)
 
@@ -217,6 +219,7 @@ def download(url: str, settings, mode: str = "auto") -> list[Item]:
     mode: auto (الفيديو/الصور زي ما هي) | hd (أعلى نسخة بس) | audio (الصوت بس)
     """
     audio_only = mode == "audio"
+    check_url(url)   # أي لينك داخلي أو سكيم غريب بيترفض قبل أي محاولة
     platform = detect(url)
     info = None
     failure: Exception | None = None
@@ -257,6 +260,8 @@ def download(url: str, settings, mode: str = "auto") -> list[Item]:
 
     items: list[Item] = []
     for entry in entries:
+        if entry.get("formats") and not _prune_formats(entry):
+            raise MediaError(MESSAGES["bad_link"], "كل نسخ الملف لينكها مش مسموح")
         try:
             items.extend(_download_entry(entry, settings, platform, mode, url))
         except TooLarge:
@@ -266,7 +271,7 @@ def download(url: str, settings, mode: str = "auto") -> list[Item]:
                 raise
     if not items:
         raise MediaError(MESSAGES["nothing"])
-    return items
+    return _finish(items, mode, settings)
 
 
 # --------------------------------------------------------------------------- تفكيك القوائم
@@ -287,6 +292,25 @@ def _flatten(info: dict, limit: int) -> list[dict]:
 
     walk(info)
     return out
+
+
+def _prune_formats(entry: dict) -> bool:
+    """بتشيل أي نسخة لينكها مش مسموح (عنوان داخلي، سكيم غريب). بترجع True لو فضلت نسخ.
+
+    yt-dlp بينزّل من formats[*].url مباشرة، فالحاجز لازم يشتغل على اللينكات دي قبل أي تنزيل.
+    """
+    formats = entry.get("formats") or []
+    kept = []
+    for fmt in formats:
+        try:
+            check_url(fmt.get("url") or fmt.get("manifest_url") or "")
+        except MediaError:
+            continue
+        kept.append(fmt)
+    entry["formats"] = kept
+    entry.pop("requested_downloads", None)
+    entry.pop("requested_formats", None)
+    return bool(kept)
 
 
 # --------------------------------------------------------------------------- اختيار الجودة
@@ -312,7 +336,7 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
         if best_audio:
             return [Candidate(best_audio["format_id"], None, best_audio.get("ext"),
                               _size_of(best_audio, duration), best_audio.get("tbr") or 0, "mp4")]
-        return [Candidate("bestaudio/best", None, None, None, 0, "mp4")]
+        raise MediaError(MESSAGES["no_audio_track"])
 
     videos = [
         f for f in formats
@@ -361,6 +385,12 @@ def _run_download(entry: dict, cand: Candidate, settings) -> Path | None:
     المجلد المشترك كان بيخلّي طلبين لنفس الفيديو يتخانقوا على نفس الاسم: واحد ياخد ملف
     الطلب التاني (نسخة أقدم أو أنصاف ملفات)، والتاني يرمي "Unable to rename file".
     """
+    # حاجز أخير: أي لينك نسخة داخلي بيترفض قبل ما yt-dlp يلمسه.
+    for fid in str(cand.fmt).split("+"):
+        fmt = next((f for f in entry.get("formats") or []
+                    if str(f.get("format_id")) == fid), None)
+        if fmt is not None:
+            check_url(fmt.get("url") or fmt.get("manifest_url") or "")
     tmp = Path(tempfile.mkdtemp(dir=settings.work_dir, prefix="job-"))
     params = _params(settings, format=cand.fmt, merge_output_format=cand.merge,
                      outtmpl=str(tmp / "%(id).50s.%(ext)s"))
@@ -401,17 +431,23 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
         return [_download_image(entry, settings, platform, title)]
 
     candidates = _candidates(entry, audio_only)
-    if mode == "hd":
-        candidates = candidates[:1]     # أعلى نسخة بس، من غير ما نجرّب الأصغر
     if not candidates:
         raise MediaError(MESSAGES["no_version"])
 
-    # Candidates are biggest-first, so a version that does not fit is not the end of the request: the same video
-    # usually has a smaller one that does. Only when every one of them is over the limit is the size reported, and
-    # then it is the smallest version that actually exists, never a made-up number.
-    smallest: int | None = None
+    # الاختيار بالتقدير قبل التنزيل: مش منطقي ننزّل أكبر نسخة كاملة ونمسحها لو عدّت الحد.
     capped: int | None = None
-    for index, cand in enumerate(candidates[:6]):
+    if candidates[0].est is not None and candidates[0].est > settings.max_bytes:
+        capped = candidates[0].est
+    fits = [c for c in candidates if c.est is None or c.est <= settings.max_bytes]
+    if not fits:
+        known = [c.est for c in candidates if c.est is not None]
+        raise TooLarge(min(known) if known else settings.max_bytes + 1, settings.max_bytes,
+                       url, is_local=settings.is_local)
+    if mode == "hd":
+        fits = fits[:1]                 # أعلى نسخة بتدخل الحد، من غير تنزيل أضاع
+
+    smallest: int | None = None
+    for index, cand in enumerate(fits[:6]):
         try:
             path = _run_download(entry, cand, settings)
         except MediaError:
@@ -423,14 +459,14 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
         size = path.stat().st_size
         if size <= settings.max_bytes:
             item = _make_item(path, entry, platform, title, cand)
-            item.highest = index == 0
-            if capped is not None and index > 0:
+            item.highest = index == 0 and capped is None
+            if capped is not None:
                 # الجودة قلت لأن النسخة الأعلى عدّت الحد: لازم المستخدم يعرف السبب.
                 item.note = (f"أعلى نسخة كانت {_mb(capped)} ميجا وأكبر من حد الإرسال "
                              f"({_mb(settings.max_bytes)} ميجا)، فدي أعلى نسخة أقدر أبعتها")
             return [item]
         path.unlink(missing_ok=True)
-        if index == 0:
+        if index == 0 and capped is None:
             capped = size
         smallest = size if smallest is None else min(smallest, size)
 
@@ -446,8 +482,23 @@ def _is_image(entry: dict) -> bool:
     return ext in IMAGE_EXTS and bool(entry.get("url"))
 
 
+def _probe_dims(path: Path) -> tuple[int | None, int | None]:
+    """أبعاد الملف اللي نزل فعلاً. ميتاداتا الصفحة بتكذب (2250 لملف 240p)."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                              "-show_entries", "stream=width,height", "-of", "json", str(path)],
+                             capture_output=True, text=True, timeout=30).stdout
+        stream = (json.loads(out or "{}").get("streams") or [{}])[0]
+        return stream.get("width"), stream.get("height")
+    except Exception:  # noqa: BLE001 - ffprobe مش موجود؟ منيتاداتا الصفحة
+        return None, None
+
+
 def _make_item(path: Path, entry: dict, platform: Platform, title: str,
                cand: Candidate) -> Item:
+    real_w = real_h = None
+    if path.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov", ".m4v"}:
+        real_w, real_h = _probe_dims(path)
     ext = path.suffix.lower().lstrip(".")
     if ext in VIDEO_EXTS:
         kind = "video"
@@ -461,8 +512,8 @@ def _make_item(path: Path, entry: dict, platform: Platform, title: str,
         title=title,
         platform=platform.name_ar,
         size=path.stat().st_size,
-        width=entry.get("width"),
-        height=entry.get("height") or cand.height,
+        width=real_w or entry.get("width"),
+        height=real_h or cand.height or entry.get("height"),
         duration=entry.get("duration"),
     )
 

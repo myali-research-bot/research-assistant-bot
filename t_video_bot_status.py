@@ -453,7 +453,7 @@ cap_entry = {"id": "x", "title": "t", "duration": 10, "formats": [
     {"format_id": "v2", "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4",
      "height": 720, "tbr": 1500},
 ]}
-cap_settings = replace(settings, max_bytes=1048576)
+cap_settings = replace(settings, max_bytes=3 * 1048576)
 cap_items = media._download_entry(cap_entry, cap_settings, platforms.detect(TIKTOK),
                                  "auto", TIKTOK)
 media._run_download = _orig_run
@@ -473,6 +473,72 @@ chk("البوت بيقول للمستخدم ليه الجودة أقل (مش ي�
 chk("tg.Bot فيه edit/delete/answer/sendMediaGroup",
     all(callable(getattr(tg.Bot, name, None)) for name in
         ("edit_message_text", "delete_message", "answer_callback_query", "send_media_group")))
+
+# ---------------------------------------------------------- 16) وضع الصوت مايرجعش فيديو
+_no_audio_entry = {"id": "x", "title": "t", "duration": 10, "formats": [
+    {"format_id": "v1", "vcodec": "avc1", "acodec": "none", "ext": "mp4",
+     "height": 720, "tbr": 1200}]}
+try:
+    media._candidates(_no_audio_entry, True)
+    audio_failed = False
+except media.MediaError as err:
+    audio_failed = "صوت" in err.user_message
+chk("وضع الصوت على فيديو من غير صوت: رسالة صريحة مش فيديو", audio_failed)
+
+_orig_finish = media._finish
+_called = {"finish": 0}
+
+
+def _count_finish(items, mode, settings):
+    _called["finish"] += 1
+    return _orig_finish(items, mode, settings)
+
+
+media._finish = _count_finish
+media._extract = lambda url, st: {"id": "x", "title": "t", "formats": [
+    {"format_id": "v1", "vcodec": "avc1", "acodec": "none", "ext": "mp4",
+     "height": 720, "tbr": 1200, "url": "https://example.com/v.mp4"},
+    {"format_id": "a1", "vcodec": "none", "acodec": "mp4a", "ext": "m4a",
+     "abr": 128, "url": "https://example.com/a.m4a"}]}
+_orig_run2 = media._run_download
+_ok_file = WORK / "ok-audio.mp4"
+_ok_file.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+media._run_download = lambda entry, cand, st: _ok_file
+try:
+    media.download("https://example.com/p", settings, mode="audio")
+except media.MediaError:
+    pass
+media._run_download = _orig_run2
+media._finish = _orig_finish
+chk("مسار النجاح بينادي _finish (وضع الصوت كان بيرجع فيديو)",
+    _called["finish"] >= 1, _called)
+
+# ---------------------------------------------------------- 17) التقدير قبل التنزيل
+_runs = {"n": 0}
+_orig_run3 = media._run_download
+
+
+def _counting_run(entry, cand, settings):
+    _runs["n"] += 1
+    target = WORK / ("est-%s.mp4" % cand.height)
+    with open(target, "wb") as handle:
+        handle.truncate(200 * 1024)
+    return target
+
+
+media._run_download = _counting_run
+_big_entry = {"id": "x", "title": "t", "duration": 100, "formats": [
+    {"format_id": "big", "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4",
+     "height": 2160, "tbr": 20000, "url": "https://example.com/big.mp4"},
+    {"format_id": "small", "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4",
+     "height": 480, "tbr": 500, "url": "https://example.com/small.mp4"}]}
+_est_settings = replace(settings, max_bytes=50 * 1048576)
+_est_items = media._download_entry(_big_entry, _est_settings, platforms.detect(TIKTOK),
+                                   "auto", TIKTOK)
+media._run_download = _orig_run3
+chk("النسخة اللي تقديرها أكبر من الحد مبتتنزّلش أصلًا (تنزيل واحد بس)",
+    _runs["n"] == 1 and _est_items and _est_items[0].height == 480,
+    (_runs["n"], [(i.height, i.note) for i in _est_items]))
 
 print()
 print("checks: %d, failed: 0" % n)
