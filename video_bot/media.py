@@ -238,10 +238,30 @@ def _params(settings, **extra):
     return params
 
 
+def _resolve_redirects(url: str) -> str:
+    """بنتبع الـredirects بنفسنا — كل خطوة بتعدي من الحاجز — وبنسلّم yt-dlp اللينك النهائي.
+
+    من غير كده yt-dlp بيتبع redirects لوحده من غير ما يسأل الحاجز، فأي لينك عام
+    يقدر يحوّلنا على عنوان داخلي.
+    """
+    check_url(url)
+    for method in ("HEAD", "GET"):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": UA}, method=method)
+            with _open(request, 20) as response:
+                return response.geturl() or url
+        except MediaError:
+            raise
+        except Exception:  # noqa: BLE001 - مواقع بترفض HEAD: بنجرب GET
+            continue
+    return url
+
+
 def _extract(url: str, settings) -> dict:
-    check_url(url)   # yt-dlp بيعمل اتصاله بنفسه، فلازم الحاجز يبقى قبله
+    final = _resolve_redirects(url)
+    check_url(final)   # yt-dlp بيعمل اتصاله بنفسه، فلازم الحاجز يبقى قبله
     with yt_dlp.YoutubeDL(_params(settings)) as ydl:
-        return ydl.extract_info(url, download=False)
+        return ydl.extract_info(final, download=False)
 
 
 # --------------------------------------------------------------------------- الواجهة
@@ -1046,10 +1066,37 @@ def _needs_login(error: Exception | None) -> bool:
 
 
 def _finish(items: list[Item], mode: str, settings) -> list[Item]:
-    """آخر خطوة مشتركة: وضع الصوت بيحوّل أي فيديو اتنزّل لصوت."""
+    """آخر خطوة مشتركة: سقف لكل الطلب، وبعده وضع الصوت بيحوّل أي فيديو اتنزّل لصوت."""
+    items = _cap_total(items, settings)
     if mode != "audio":
         return items
     return [_to_audio(item, settings) for item in items]
+
+
+def _cap_total(items: list[Item], settings) -> list[Item]:
+    """سقف بايتات لكل طلب.
+
+    لينك واحد بيرجّع ألبوم عشر صور مش معناه إننا ننزّل ونرفع أي حجم. بنسيب الملفات
+    بالترتيب لحد السقف، والباقي بيتشال من القرص، والمستخدم بيعرف إننا وقفنا وليه.
+    """
+    cap = int(getattr(settings, "max_total_bytes", 0) or 0)
+    if not cap or len(items) < 2:
+        return items
+    kept: list[Item] = []
+    total = 0
+    for item in items:
+        size = item.size or (item.path.stat().st_size if item.path.is_file() else 0)
+        if kept and total + size > cap:
+            item.path.unlink(missing_ok=True)
+            continue
+        kept.append(item)
+        total += size
+    if len(kept) < len(items):
+        note = (f"وقفت عند {len(kept)} من {len(items)} ملف ({_mb(total)} ميجا) "
+                f"لأن الطلب كله بيعدي سقف {_mb(cap)} ميجا في المرة")
+        first = kept[0]
+        first.note = (first.note + " — " + note) if first.note else note
+    return kept
 
 
 def _explain(error: Exception | None, platform: Platform | None, url: str, settings,

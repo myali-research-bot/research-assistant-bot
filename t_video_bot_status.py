@@ -163,7 +163,7 @@ def final_state(bot, message_id):
 def make_settings():
     base = load_settings(require_token=False)
     return replace(base, work_dir=WORK, max_bytes=49 * 1048576, max_items=4, keep_files=True,
-                   allowed_users=frozenset())
+                   allowed_users=frozenset({USER}))
 
 
 def fake_item(name="video.mp4", kind="video", size=3 * 1048576, note="", highest=False,
@@ -637,6 +637,66 @@ token = json.loads(bot21.first("send_video")[3])["inline_keyboard"][0][0]["callb
 vbot.handle_callback(bot21, settings, callback(f"hd:{token}"))
 chk("زرار دقة أعلى بيكرر سبب الحد بدل ما يقول مفيش أعلى نسخة",
     any("286.5" in t for t in bot21.texts()), bot21.texts())
+
+# ---------------------------------------------------------- 22) قايمة فاضية = البوت مقفول
+bot22 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item()]
+vbot.handle(bot22, replace(settings, allowed_users=frozenset()), message())
+chk("قايمة فاضية: البوت بيرفض ومبينزّلش حاجة",
+    bot22.texts() and "مش متاح" in bot22.texts()[0] and "send_video" not in bot22.methods(),
+    bot22.calls[:3])
+bot23 = FakeBot()
+vbot.handle(bot23, settings, message() | {"from": {"id": USER + 1}})
+chk("حساب مش في القايمة: رفض برضه",
+    bot23.texts() and "مش متاح" in bot23.texts()[0] and "send_video" not in bot23.methods(),
+    bot23.calls[:3])
+bot24 = FakeBot()
+vbot.handle_callback(bot24, replace(settings, allowed_users=frozenset()), callback("hd:zzz"))
+chk("الزرار كمان بيتقفل مع القايمة الفاضية",
+    bot24.texts() and "مش متاح" in bot24.texts()[0], bot24.calls[:3])
+chk("والحساب المسموح بيعدّي عادي", bool(vbot._allowed(settings, USER)) and not vbot._allowed(settings, USER + 1))
+
+# ---------------------------------------------------------- 23) اللوج: بصمة الحساب مش رقمه
+import logging as _logging  # noqa: E402
+
+_records = []
+
+
+class _Grab(_logging.Handler):
+    def emit(self, record):
+        _records.append(record.getMessage())
+
+
+_handler = _Grab()
+vbot.log.addHandler(_handler)
+vbot.log.setLevel(_logging.INFO)
+bot25 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item("fp.mp4")]
+vbot.handle(bot25, settings, message())
+vbot.log.removeHandler(_handler)
+_logged = "\n".join(_records)
+chk("اللوج فيه سطر لكل طلب", any("طلب fp=" in line for line in _records), _records[:4])
+chk("وفي سطر الإتمام بصمة كمان", any("خلصت" in line and "fp=" in line for line in _records), _records[-3:])
+chk("ومفيش رقم حساب خام في اللوج خالص",
+    str(USER) not in _logged and str(CHAT) not in _logged, _logged[:400])
+chk("والبصمة ثابتة لنفس الحساب ومختلفة لغيره",
+    vbot._fp(settings, USER) == vbot._fp(settings, USER) and vbot._fp(settings, USER) != vbot._fp(settings, USER + 1))
+chk("والبصمة مش رقم الحساب ولا جزء منه", str(USER) not in vbot._fp(settings, USER))
+
+# ---------------------------------------------------------- 24) إقرار قبل الطابور
+bot26 = FakeBot()
+_sid = vbot._ack_first(bot26, settings, message())
+chk("الإقرار بيتبعت من لوب الاستقبال قبل أي عامل",
+    isinstance(_sid, int) and "⏳" in (bot26.texts()[0] if bot26.texts() else ""), bot26.calls[:3])
+vbot.download = lambda url, st, mode="auto": [fake_item("ack.mp4")]
+vbot.handle(bot26, settings, message(), _sid)
+_status_msgs = [c for c in bot26.calls if c[0] == "send_message" and "⏳" in c[1]]
+chk("ومفيش رسالة حالة تانية لما العامل يبدأ (مش بنكرر الإقرار)",
+    len(_status_msgs) == 1, _status_msgs)
+chk("والملف اتبعت عادي بعد كده", any(c[0] == "send_video" for c in bot26.calls), bot26.methods()[:8])
+chk("رسالة مش لينك: مفيش إقرار", vbot._ack_first(FakeBot(), settings, message("هاي")) is None)
+chk("حساب مش مسموح: مفيش إقرار",
+    vbot._ack_first(FakeBot(), replace(settings, allowed_users=frozenset()), message()) is None)
 
 print()
 print("checks: %d, failed: 0" % n)

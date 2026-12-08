@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import inspect
 import json
 import logging
@@ -242,10 +244,12 @@ def _is_better(item, old: tuple[int, int]) -> bool:
 
 
 def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
-            better_than: tuple[int, int] | None = None) -> None:
+            better_than: tuple[int, int] | None = None, status_id: int | None = None) -> None:
     platform = detect(url)
-    bot.send_chat_action(chat_id, "upload_voice" if mode == "audio" else "upload_video")
-    status_id = _open_status(bot, chat_id, platform.name_ar)
+    if status_id is None:
+        # مفيش إقرار اتقال قبل الطابور: نقوله هنا (المسار القديم والزراير).
+        bot.send_chat_action(chat_id, "upload_voice" if mode == "audio" else "upload_video")
+        status_id = _open_status(bot, chat_id, platform.name_ar)
 
     started = time.time()
     try:
@@ -254,7 +258,7 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
         _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
         return
     except MediaError as error:
-        log.warning("فشل %s: %s", url, error.detail)
+        log.warning("فشل %s (fp=%s): %s", url, _fp(settings, chat_id), error.detail)
         _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
         return
     except FutureTimeout:
@@ -293,31 +297,58 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
     if first is not None and not settings.keep_files and not _JOBS.get(token, {}).get("path"):
         first.path.unlink(missing_ok=True)
     prune_stored(settings)
-    log.info("خلصت %s من %s في %.1f ثانية (%d ملف، وضع %s)", url, platform.key,
-             time.time() - started, len(items), mode)
+    log.info("خلصت %s من %s في %.1f ثانية (%d ملف، وضع %s، fp=%s)", url, platform.key,
+             time.time() - started, len(items), mode, _fp(settings, chat_id))
 
 
 # --------------------------------------------------------------------------- الأوامر
-def handle(bot: tg.Bot, settings, message: dict) -> None:
-    """كل رسالة محمية: أي استثناء بيتقال للعميل، واللوب بيكمل."""
+def _allowed(settings, user_id) -> bool:
+    """قايمة فاضية = البوت مقفول.
+
+    القايمة الفاضية كانت بتفتح البوت لأي حد على تليجرام: أي شخص يقدر يخلّي
+    البوت ينزّل ويرفع ملفات على حساب صاحبه. الأمان هنا إن الفاضي يقفل، مش يفتح.
+    """
+    return bool(settings.allowed_users) and user_id in settings.allowed_users
+
+
+def _fp(settings, user_id) -> str:
+    """بصمة قصيرة للحساب بدل رقمه.
+
+    الريبو عام ولوجات الأكشنز بتاعته مقروءة لأي حد، فممنوع رقم شات أو رقم حساب يظهر فيها.
+    البصمة (هاش من التوكن + الرقم) بتخلي الواحد يعدّ المستخدمين المختلفين ويقارنهم ببعض
+    من غير ما ينشر رقم حد، ومش ممكن ترجع للرقم من غير التوكن.
+    """
+    key = ("video-bot-fp:" + str(getattr(settings, "token", ""))).encode("utf-8")
+    return hmac.new(key, str(user_id).encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+
+
+def handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) -> None:
+    """كل رسالة محمية: أي استثناء بيتقال للعميل، واللوب بيكمل.
+
+    status_id: رسالة الإقرار اللي اتبعتت في لوب الاستقبال قبل الطابور (لو فيه).
+    """
     try:
-        _handle(bot, settings, message)
+        _handle(bot, settings, message, status_id)
     except Exception:  # noqa: BLE001
         log.exception("رسالة فشلت من غير ما اللوب يقف")
         chat_id = (message.get("chat") or {}).get("id")
         if chat_id is not None:
             try:
-                bot.send_message(chat_id, "حصل خطأ غير متوقع. جرّب تاني بعد شوية.")
+                if status_id:
+                    # فيه إقرار معلّق: بنحوّله لرسالة الخطأ بدل ما نسيبه "جاري التنزيل" للأبد.
+                    _close_status(bot, chat_id, status_id, "⚠️ حصل خطأ غير متوقع. جرّب تاني بعد شوية.")
+                else:
+                    bot.send_message(chat_id, "حصل خطأ غير متوقع. جرّب تاني بعد شوية.")
             except Exception:  # noqa: BLE001
                 pass
 
 
-def _handle(bot: tg.Bot, settings, message: dict) -> None:
+def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) -> None:
     chat_id = message["chat"]["id"]
     user_id = (message.get("from") or {}).get("id")
     text = (message.get("text") or "").strip()
 
-    if settings.allowed_users and user_id not in settings.allowed_users:
+    if not _allowed(settings, user_id):
         bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
         return
 
@@ -345,12 +376,16 @@ def _handle(bot: tg.Bot, settings, message: dict) -> None:
         bot.send_message(chat_id, "مفيش لينك في الرسالة. ابعت اللينك لوحده.")
         return
 
+    log.info("طلب fp=%s: %s", _fp(settings, user_id), url)
     limited = rate_limit_hit(user_id)
     if limited:
-        bot.send_message(chat_id, limited)
+        if status_id:
+            _close_status(bot, chat_id, status_id, limited)
+        else:
+            bot.send_message(chat_id, limited)
         return
     rate_note(user_id)
-    deliver(bot, settings, chat_id, url, mode)
+    deliver(bot, settings, chat_id, url, mode, status_id=status_id)
 
 
 def handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
@@ -371,7 +406,7 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         log.warning("answerCallbackQuery: %s", error)
     if chat_id is None:
         return
-    if settings.allowed_users and user_id not in settings.allowed_users:
+    if not _allowed(settings, user_id):
         bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
         return
 
@@ -423,8 +458,34 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
                          if action == "hd" else None))
 
 
+def _ack_first(bot: tg.Bot, settings, message: dict) -> int | None:
+    """إقرار قبل الطابور.
+
+    العمال ممكن يكونوا كلهم مشغولين، والطلب يستنى دقيقة من غير أي رد — والمستخدم
+    بيفتكر البوت ميت. الإقرار ده بيتبعت من لوب الاستقبال نفسه قبل ما الطلب يستنى دوره.
+    """
+    user_id = (message.get("from") or {}).get("id")
+    text = (message.get("text") or "").strip()
+    if not text or not _allowed(settings, user_id):
+        return None
+    audio = text.lower().startswith("/audio")
+    body = text[len("/audio"):] if audio else text
+    url = extract_url(body)
+    if not url:
+        return None
+    chat_id = (message.get("chat") or {}).get("id")
+    try:
+        bot.send_chat_action(chat_id, "upload_voice" if audio else "upload_video")
+    except tg.TelegramError as error:
+        log.warning("sendChatAction فشل: %s", error)
+    return _open_status(bot, chat_id, detect(url).name_ar)
+
+
 def main() -> None:
     settings = load_settings()
+    if not settings.allowed_users:
+        log.error("ALLOWED_USERS فاضي: البوت مقفول ومش هيرد على أي حد. "
+                  "حط رقم الحساب المسموح في ALLOWED_USERS.")
     bot = tg.Bot(settings.token, api_url=settings.api_url)
     me = bot.get_me()
     log.info("شغال باسم @%s عبر %s", me.get("username"), settings.api_url)
@@ -457,7 +518,8 @@ def main() -> None:
             message = update.get("message") or update.get("edited_message")
             if not message:
                 continue
-            pool.submit(handle, bot, settings, message)
+            # الإقرار هنا (لوب الاستقبال) مش جوه العامل: عشان يتبعت قبل الطابور.
+            pool.submit(handle, bot, settings, message, _ack_first(bot, settings, message))
         cleanup(settings)
 
 

@@ -417,6 +417,66 @@ _pruned = media._prune_formats({"formats": [
     {"format_id": "c", "url": "https://example.com/ok.mp4"}]})
 chk("تنقية النسخ بتسيب المسموح بس", _pruned and len(_page_entry.get("formats") or []) >= 0, _pruned)
 
+# ---------------------------------------- 12) redirect على عنوان داخلي قبل yt-dlp
+_orig_open_any = media._open
+
+
+class _FakeResp:
+    def __init__(self, url):
+        self._url = url
+
+    def geturl(self):
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, *a):
+        return b""
+
+
+media._open = lambda request, timeout=45: _FakeResp("https://example.com/final")
+_resolved = media._resolve_redirects("https://example.com/start")
+chk("لينك عام: بنوصل للّينك النهائي قبل yt-dlp", _resolved == "https://example.com/final", _resolved)
+
+
+def _open_to_internal(request, timeout=45):
+    raise media.MediaError(media.MESSAGES["bad_link"], "redirect داخلي")
+
+
+media._open = _open_to_internal
+_blocked = False
+try:
+    media._resolve_redirects("https://example.com/start")
+except media.MediaError:
+    _blocked = True
+media._open = _orig_open_any
+chk("redirect على عنوان داخلي بيوقف قبل yt-dlp", _blocked)
+
+# ------------------------------------------------ سقف البايتات لكل طلب
+_cap_dir = Path(tempfile.mkdtemp())
+_items = []
+for _i in range(3):
+    _p = _cap_dir / ("c%d.jpg" % _i)
+    _p.write_bytes(b"x" * (3 * 1048576))
+    _items.append(media.Item(path=_p, kind="photo", title="صورة", platform="إنستجرام", size=3 * 1048576))
+_capped = media._cap_total(_items, replace(SET, max_total_bytes=5 * 1048576))
+chk("سقف الطلب: بيسيب اللي يدخل تحت السقف بس", len(_capped) == 1, [i.path.name for i in _capped])
+chk("والباقي بيتشال من القرص", not (_cap_dir / "c1.jpg").exists() and not (_cap_dir / "c2.jpg").exists(),
+    sorted(p.name for p in _cap_dir.iterdir()))
+chk("والمستخدم بيعرف إننا وقفنا وليه",
+    bool(_capped[0].note) and "سقف" in _capped[0].note, _capped[0].note)
+_nocap = []
+for _i in range(3):
+    _p = _cap_dir / ("n%d.jpg" % _i)
+    _p.write_bytes(b"x" * (3 * 1048576))
+    _nocap.append(media.Item(path=_p, kind="photo", title="صورة", platform="إنستجرام", size=3 * 1048576))
+chk("ومن غير سقف مفيش قطع", len(media._cap_total(_nocap, replace(SET, max_total_bytes=0))) == 3,
+    len(media._cap_total(_nocap, replace(SET, max_total_bytes=0))))
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()

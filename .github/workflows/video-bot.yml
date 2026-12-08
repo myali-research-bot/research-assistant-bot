@@ -90,6 +90,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           TG_API_URL: ${{ steps.api.outputs.url }}
+          ALLOWED_USERS: "5550669288"
           WORK_DIR: ${{ github.workspace }}/video_bot/downloads
         run: |
           mkdir -p "$WORK_DIR"
