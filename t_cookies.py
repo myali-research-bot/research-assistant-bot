@@ -176,4 +176,15 @@ chk("وفيها زر المسح", "امسح الكوكيز" in str(OUT), [k.get(
 chk("الجلسة دي في قايمة الجلسات اللي مش بتتعاد", "other:cookies" in bot._SKIP_PREFIX, bot._SKIP_PREFIX)
 cookies.clear()
 print()
+# the key must come from the environment: a key kept in the store sits right beside the file it encrypts
+reset(); cookies.clear()
+_old = os.environ.pop("BACKUP_KEY", None)
+_okr, _msg = cookies.save(GOOD)
+chk("with no BACKUP_KEY in the environment the save is refused", _okr is False, (_okr, _msg))
+chk("and the refusal names the missing key", "مفتاح التشفير" in _msg, _msg)
+chk("and nothing is stored", cookies._record() is None, cookies._record())
+os.environ["BACKUP_KEY"] = _old or "test-key-not-a-real-one"
+_okr2, _msg2 = cookies.save(GOOD)
+chk("with the key in the environment the save works again", _okr2 is True, (_okr2, _msg2))
+
 print("checks: %d, failed: 0" % n)

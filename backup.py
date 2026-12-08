@@ -20,9 +20,12 @@ PREFIXES = ("ledger/", "accounts/", "accounts_revoked/", "names/", "pay/", "role
 SINGLES = ("users.json", "reports.json", "ratings.json", "stats.json", "jobs.json")
 IMMUTABLE = ("ledger/", "names/", "codes_used/")          # created once, never rewritten (same rule as the live code)
 
-def _keymaterial():
+def _keymaterial(require_env=False):
     k = os.environ.get("BACKUP_KEY", "").strip()
     if k: return k, "env"
+    if require_env:
+        # a key kept in the store sits right beside the file it encrypts: for the cookies that is no protection at all
+        raise RuntimeError("BACKUP_KEY is not set")
     d = store.get("backup_key.json", None)   # fallback: lives in the store itself, so it does NOT survive loss of the store
     if not (isinstance(d, dict) and d.get("k")):
         d = {"k": secrets.token_hex(32), "ts": time.time()}
