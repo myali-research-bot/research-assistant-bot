@@ -1066,10 +1066,37 @@ def _needs_login(error: Exception | None) -> bool:
 
 
 def _finish(items: list[Item], mode: str, settings) -> list[Item]:
-    """آخر خطوة مشتركة: وضع الصوت بيحوّل أي فيديو اتنزّل لصوت."""
+    """آخر خطوة مشتركة: سقف لكل الطلب، وبعده وضع الصوت بيحوّل أي فيديو اتنزّل لصوت."""
+    items = _cap_total(items, settings)
     if mode != "audio":
         return items
     return [_to_audio(item, settings) for item in items]
+
+
+def _cap_total(items: list[Item], settings) -> list[Item]:
+    """سقف بايتات لكل طلب.
+
+    لينك واحد بيرجّع ألبوم عشر صور مش معناه إننا ننزّل ونرفع أي حجم. بنسيب الملفات
+    بالترتيب لحد السقف، والباقي بيتشال من القرص، والمستخدم بيعرف إننا وقفنا وليه.
+    """
+    cap = int(getattr(settings, "max_total_bytes", 0) or 0)
+    if not cap or len(items) < 2:
+        return items
+    kept: list[Item] = []
+    total = 0
+    for item in items:
+        size = item.size or (item.path.stat().st_size if item.path.is_file() else 0)
+        if kept and total + size > cap:
+            item.path.unlink(missing_ok=True)
+            continue
+        kept.append(item)
+        total += size
+    if len(kept) < len(items):
+        note = (f"وقفت عند {len(kept)} من {len(items)} ملف ({_mb(total)} ميجا) "
+                f"لأن الطلب كله بيعدي سقف {_mb(cap)} ميجا في المرة")
+        first = kept[0]
+        first.note = (first.note + " — " + note) if first.note else note
+    return kept
 
 
 def _explain(error: Exception | None, platform: Platform | None, url: str, settings,

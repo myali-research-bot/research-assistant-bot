@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import inspect
 import json
 import logging
@@ -254,7 +256,7 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
         _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
         return
     except MediaError as error:
-        log.warning("فشل %s: %s", url, error.detail)
+        log.warning("فشل %s (fp=%s): %s", url, _fp(settings, chat_id), error.detail)
         _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
         return
     except FutureTimeout:
@@ -293,8 +295,8 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
     if first is not None and not settings.keep_files and not _JOBS.get(token, {}).get("path"):
         first.path.unlink(missing_ok=True)
     prune_stored(settings)
-    log.info("خلصت %s من %s في %.1f ثانية (%d ملف، وضع %s)", url, platform.key,
-             time.time() - started, len(items), mode)
+    log.info("خلصت %s من %s في %.1f ثانية (%d ملف، وضع %s، fp=%s)", url, platform.key,
+             time.time() - started, len(items), mode, _fp(settings, chat_id))
 
 
 # --------------------------------------------------------------------------- الأوامر
@@ -305,6 +307,17 @@ def _allowed(settings, user_id) -> bool:
     البوت ينزّل ويرفع ملفات على حساب صاحبه. الأمان هنا إن الفاضي يقفل، مش يفتح.
     """
     return bool(settings.allowed_users) and user_id in settings.allowed_users
+
+
+def _fp(settings, user_id) -> str:
+    """بصمة قصيرة للحساب بدل رقمه.
+
+    الريبو عام ولوجات الأكشنز بتاعته مقروءة لأي حد، فممنوع رقم شات أو رقم حساب يظهر فيها.
+    البصمة (هاش من التوكن + الرقم) بتخلي الواحد يعدّ المستخدمين المختلفين ويقارنهم ببعض
+    من غير ما ينشر رقم حد، ومش ممكن ترجع للرقم من غير التوكن.
+    """
+    key = ("video-bot-fp:" + str(getattr(settings, "token", ""))).encode("utf-8")
+    return hmac.new(key, str(user_id).encode("utf-8"), hashlib.sha256).hexdigest()[:12]
 
 
 def handle(bot: tg.Bot, settings, message: dict) -> None:
@@ -354,6 +367,7 @@ def _handle(bot: tg.Bot, settings, message: dict) -> None:
         bot.send_message(chat_id, "مفيش لينك في الرسالة. ابعت اللينك لوحده.")
         return
 
+    log.info("طلب fp=%s: %s", _fp(settings, user_id), url)
     limited = rate_limit_hit(user_id)
     if limited:
         bot.send_message(chat_id, limited)

@@ -656,6 +656,33 @@ chk("الزرار كمان بيتقفل مع القايمة الفاضية",
     bot24.texts() and "مش متاح" in bot24.texts()[0], bot24.calls[:3])
 chk("والحساب المسموح بيعدّي عادي", bool(vbot._allowed(settings, USER)) and not vbot._allowed(settings, USER + 1))
 
+# ---------------------------------------------------------- 23) اللوج: بصمة الحساب مش رقمه
+import logging as _logging  # noqa: E402
+
+_records = []
+
+
+class _Grab(_logging.Handler):
+    def emit(self, record):
+        _records.append(record.getMessage())
+
+
+_handler = _Grab()
+vbot.log.addHandler(_handler)
+vbot.log.setLevel(_logging.INFO)
+bot25 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item("fp.mp4")]
+vbot.handle(bot25, settings, message())
+vbot.log.removeHandler(_handler)
+_logged = "\n".join(_records)
+chk("اللوج فيه سطر لكل طلب", any("طلب fp=" in line for line in _records), _records[:4])
+chk("وفي سطر الإتمام بصمة كمان", any("خلصت" in line and "fp=" in line for line in _records), _records[-3:])
+chk("ومفيش رقم حساب خام في اللوج خالص",
+    str(USER) not in _logged and str(CHAT) not in _logged, _logged[:400])
+chk("والبصمة ثابتة لنفس الحساب ومختلفة لغيره",
+    vbot._fp(settings, USER) == vbot._fp(settings, USER) and vbot._fp(settings, USER) != vbot._fp(settings, USER + 1))
+chk("والبصمة مش رقم الحساب ولا جزء منه", str(USER) not in vbot._fp(settings, USER))
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()

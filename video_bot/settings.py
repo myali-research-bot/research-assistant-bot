@@ -38,6 +38,7 @@ class Settings:
     allowed_users: frozenset[int]
     max_items: int
     keep_files: bool
+    max_total_bytes: int = 0     # سقف لكل الطلب (مش للملف الواحد)
 
 
 def load_settings(require_token: bool = True) -> Settings:
@@ -70,6 +71,13 @@ def load_settings(require_token: bool = True) -> Settings:
     except ValueError:
         max_items = 10
 
+    # سقف الطلب كله: ألبوم صور كبير ميفضلش ينزّل مئات الميجا ويرفعها في مرة.
+    try:
+        total_mb = int(os.environ.get("MAX_TOTAL_MB") or (max_mb * 4))
+    except ValueError:
+        total_mb = max_mb * 4
+    total_mb = max(max_mb, min(total_mb, 1000))
+
     return Settings(
         token=token,
         api_url=api_url,
@@ -80,4 +88,5 @@ def load_settings(require_token: bool = True) -> Settings:
         allowed_users=allowed,
         max_items=max_items,
         keep_files=(os.environ.get("KEEP_FILES") or "").strip().lower() in {"1", "true", "yes"},
+        max_total_bytes=total_mb * 1048576,
     )
