@@ -38,11 +38,18 @@ def cand(fmt, height, mb):
     return media.Candidate(fmt, height, "mp4", int(mb * MB), 0, "mp4")
 
 MADE = []
+REAL = {}          # مقاسات حقيقية لما التقدير بيغلط أو مش موجود
+
 def fake_run(entry, c, settings):
     p = settings.work_dir / ("f-%s.mp4" % c.fmt)
-    p.write_bytes(b"x" * int(c.est))
+    size = REAL.get(c.fmt, c.est if c.est is not None else 0)
+    p.write_bytes(b"x" * int(size))
     MADE.append(c.fmt)
     return p
+
+def cand_unknown(fmt, height):
+    """نسخة تقدير حجمها مش معروف: لازم تتحاول فعلًا ويتقاس الملف بعد التنزيل."""
+    return media.Candidate(fmt, height, "mp4", None, 0, "mp4")
 
 def run(cands):
     MADE.clear()
@@ -57,9 +64,26 @@ def run(cands):
 items, error = run([cand("a", 1080, 10), cand("b", 720, 7), cand("c", 480, 3)])
 chk("فيه نسخة 3 ميجا تدخل تحت الحد => بتنزل", items is not None and len(items) == 1, error)
 chk("والملف اللي رجع هو 3 ميجا", items and items[0].size == 3 * MB, items and items[0].size)
-chk("وجرّب النسخ من الأكبر للأصغر", MADE == ["a", "b", "c"], MADE)
+chk("النسخ اللي تقديرها أكبر من الحد ماتنزّلتش خالص", MADE == ["c"], MADE)
+chk("والمستخدم عارف إن الجودة قلت لأن الأعلى عدّى الحد",
+    items and getattr(items[0], "note", "") and "10.0" in items[0].note, items and getattr(items[0], "note", ""))
 chk("ومفيش نسخة كبيرة اتسابت على القرص", not list(WORK.glob("f-a.mp4")) and not list(WORK.glob("f-b.mp4")),
     list(WORK.iterdir()))
+
+# ------------------------------------------------------------------ 1ب) التقدير غلط/مش موجود: يتنزّل ويتقاس ويتشال
+REAL.clear()
+REAL["a"] = 10 * MB
+media._candidates = lambda entry, audio_only: [cand_unknown("a", 1080), cand("c", 480, 3)]
+media._run_download = fake_run
+MADE.clear()
+try:
+    items, error = media._download_entry(ENTRY, SET, PLAT, "auto", "https://youtu.be/x"), None
+except media.MediaError as e:
+    items, error = None, e
+chk("تقدير مش معروف: بيتنزّل فعلًا ويتقاس", MADE == ["a", "c"], MADE)
+chk("والملف الكبير اللي اتقاس اتشال من القرص", not list(WORK.glob("f-a.mp4")), list(WORK.iterdir()))
+chk("وطلعت النسخة اللي تدخل الحد", items and items[0].size == 3 * MB, (error, items and items[0].size))
+REAL.clear()
 
 # ------------------------------------------------------------------ 2) كل النسخ أكبر من الحد: الحجم الحقيقي
 items, error = run([cand("a", 1080, 10), cand("b", 720, 7), cand("c", 480, 6)])
