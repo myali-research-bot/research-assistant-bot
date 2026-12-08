@@ -563,6 +563,28 @@ def parse_page_media(page: str, allow_images: bool = True) -> list[Found]:
     return unique
 
 
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """urllib مش بيعرف 307/308، وبيديهم HTTPError.
+
+    pin.it (اللينك المختصر بتاع بنترست) بيرد 308 دائم، فكل الصفحة كانت بتفشل من غير ما نعرف ليه.
+    """
+
+    # urllib ماعندهاش معالج لـ308 خالص، فبيترمى كـHTTPError قبل ما redirect_request تتنداه.
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if code in (307, 308):
+            return urllib.request.Request(newurl, headers=dict(req.headers),
+                                          origin_req_host=req.origin_req_host,
+                                          unverifiable=True, method=req.get_method())
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(request, timeout: int = 45):
+    """فتح لينك مع متابعة 307/308. دالة مش أوبجكت ثابت عشان الاختبارات تقدر تستبدلها."""
+    return urllib.request.build_opener(_Redirects).open(request, timeout=timeout)
+
+
 def _fetch_page(url: str, limit: int = 4 * 1024 * 1024) -> str:
     request = urllib.request.Request(
         url,
@@ -572,7 +594,7 @@ def _fetch_page(url: str, limit: int = 4 * 1024 * 1024) -> str:
             "Accept": "text/html,application/xhtml+xml",
         },
     )
-    with urllib.request.urlopen(request, timeout=45) as response:
+    with _open(request, 45) as response:
         raw = response.read(limit)
         charset = response.headers.get_content_charset() or "utf-8"
     return raw.decode(charset, "replace")
@@ -670,7 +692,7 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
     if referer:
         headers["Referer"] = referer
     request = urllib.request.Request(link, headers=headers)
-    with urllib.request.urlopen(request, timeout=90) as response, target.open("wb") as handle:
+    with _open(request, 90) as response, target.open("wb") as handle:
         while chunk := response.read(1024 * 256):
             handle.write(chunk)
             if handle.tell() > settings.max_bytes:

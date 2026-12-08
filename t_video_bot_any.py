@@ -66,7 +66,7 @@ def chk(name, cond, info=""):
 
 def with_net(files):
     """بديل urlopen: بيرجّع بايتات اللينكات المعروفة، وأي لينك تاني بيفشل."""
-    real = media.urllib.request.urlopen
+    real = media._open
     seen = []
 
     class Headers(dict):
@@ -102,8 +102,8 @@ def with_net(files):
             return Resp(files[url])
         raise OSError("no network in test: %s" % url)
 
-    media.urllib.request.urlopen = fake
-    return seen, lambda: setattr(media.urllib.request, "urlopen", real)
+    media._open = fake
+    return seen, lambda: setattr(media, "_open", real)
 
 
 def no_ytdlp(url, st):
@@ -212,6 +212,17 @@ chk("الفيديو بياخد الأولوية على الصورة", found and 
 chk("والصور مش بتتقري لما allow_images=False",
     media.parse_page_media('<meta property="og:image" content="https://a/i.jpg">',
                            allow_images=False) == [])
+
+# ------------------------------------------------------------------ 9) redirect 308
+# pin.it بيرد 308، وurllib ماعندهاش معالج ليه خالص (بترميه HTTPError) — ده كان سبب فشل لينك محمد.
+handler = media._Redirects()
+request = media.urllib.request.Request("https://pin.it/x")
+followed = handler.redirect_request(request, None, 308, "Permanent Redirect",
+                                    {"location": "https://www.pinterest.com/pin/1/"},
+                                    "https://www.pinterest.com/pin/1/")
+chk("308 بيتتبع بدل ما يبقى خطأ",
+    followed is not None and followed.full_url == "https://www.pinterest.com/pin/1/", followed)
+chk("والمعالج مسجّل على 308", hasattr(handler, "http_error_308"))
 
 print()
 print("checks: %d, failed: 0" % n)

@@ -78,11 +78,11 @@ def fake_net(pages):
 
 
 def with_net(pages):
-    real = media.urllib.request.urlopen
+    real = media._open
     fn, seen = fake_net(pages)
-    media.urllib.request.urlopen = fn
+    media._open = fn                 # الفتح بقى في media._open (عشان متابعة 307/308)
     direct_api.urllib.request.urlopen = fn
-    return seen, lambda: setattr(media.urllib.request, "urlopen", real)
+    return seen, lambda: setattr(media, "_open", real)
 
 
 # ------------------------------------------------------------------ 1) الرسايل: مكان واحد، ومفيش كوكيز
