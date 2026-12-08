@@ -1900,10 +1900,12 @@ def do_translate(cid, msg, text):
         if len(out) > 3500:
             _sj = _subject_of(src); path = os.path.join(tempfile.mkdtemp(), "translation.docx"); text_docx(out, path)
             path = (_rename_for_subject([{"path": path}], _sj, "translate")[0]["path"]) if _sj else path
-            hist_begin(cid); sendfile(cid, path, _pol(cid, "done", "الترجمة", must=r"ترجم")); hist_commit(cid, "translate", _sj or "الترجمة")
+            hist_begin(cid); _sent = sendfile(cid, path, _pol(cid, "done", "الترجمة", must=r"ترجم")); hist_commit(cid, "translate", _sj or "الترجمة")
         else:
             for chunk in _split_msg(out): send(cid, chunk)
+            _sent = True
             hist_commit(cid, "translate", _subject_of(src) or "الترجمة", out)
+        if _sent: CU.OUTCOME[cid] = True   # الترجمة وصلت: الحجز بيتسدد بدل ما يترجع برسالة «ماخلصش»
         rate_ask(cid, "translate")
     except llm.LLMError: send(cid, "⏳ في تأخير بسيط دلوقتي، جرّب تاني بعد دقيقة.")
     except Exception: _elog(); send(cid, "حصل خطأ، جرّب تاني.")
@@ -2080,12 +2082,16 @@ def do_transcribe(cid, msg):
             if n:
                 try: hist_begin(cid); hist_commit(cid, "transcribe", _hist_title_of(full, "تفريغ صوتي"), full)
                 except Exception: _elog()
+                CU.OUTCOME[cid] = True   # التفريغ وصل: الحجز بيتسدد
                 tr_buttons(cid, tr_save(cid, full)); rate_ask(cid, "transcribe")
             return
         try:   # photo of a document: layout-aware reading, then the user picks text in chat and/or a Word file
             import ocr_layout
             _doc = ocr_layout.extract(media[1], media[0])
-            if _doc and _doc.get("blocks"): return _ocr_offer(cid, _doc)
+            if _doc and _doc.get("blocks"):
+                _offer = _ocr_offer(cid, _doc)
+                if cid in OCR_DOCS: CU.OUTCOME[cid] = True   # الصورة اتقرت والنتيجة جاهزة في الشاشة
+                return _offer
         except Exception: _elog()
         j = pipeline.classify("", media)
         t = (j.get("text") or "").strip()
@@ -2093,6 +2099,7 @@ def do_transcribe(cid, msg):
         for chunk in _split_msg(t): send(cid, chunk)
         try: hist_begin(cid); hist_commit(cid, "transcribe", _hist_title_of(t, "قراءة صورة"), t)
         except Exception: _elog()
+        CU.OUTCOME[cid] = True   # نص الصورة وصل: الحجز بيتسدد
         tr_buttons(cid, tr_save(cid, t)); rate_ask(cid, "transcribe")
     except Exception: _elog(); send(cid, "حصل خطأ أثناء التفريغ، جرّب تاني.")
     finally: active.pop(cid, None)
