@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""بيسجّل سطر التشغيل في الستور قبل ما البوت يقوم.
+
+السبب: لوج الرن مش مقروء وهو شغال (404)، فمفيش طريقة نعرف البوت شغال على أي API
+إلا لو وقفناه — وده ممنوع وهو بيخدم عميل. الملف ده بيتكتب من نفس الخطوة اللي
+بتشغّل البوت، بنفس القيم اللي البوت بياخدها (TG_API_URL)، وبيتقرا من الستور في أي وقت.
+
+مش بيفشّل الرن: أي مشكلة هنا بتطلع تحذير وخلاص.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import time
+import urllib.request
+
+PATH = "state/video-bot-start.json"
+
+
+def main() -> int:
+    token = (os.environ.get("STORE_TOKEN") or "").strip()
+    repo = (os.environ.get("STORE_REPO") or "myali-research-bot/research-bot-store").strip()
+    api = (os.environ.get("TG_API_URL") or "").strip()
+    local = bool(api)
+    payload = {
+        "head": (os.environ.get("GITHUB_SHA") or "")[:12],
+        "run_id": os.environ.get("GITHUB_RUN_ID") or "",
+        "api_url": api or "https://api.telegram.org",
+        "local": local,
+        "max_mb": 2000 if local else 50,
+        "ts": int(time.time()),
+    }
+    where = "سيرفر محلي" if local else "API عام"
+    # السطر ده هو الدليل: بيتطبع في اللوج كـnotice، وبيتكتب في الستور في نفس اللحظة.
+    print("::notice::شغال عبر %s — %s، حد الإرسال %d ميجا (head %s)" % (
+        payload["api_url"], where, payload["max_mb"], payload["head"]), flush=True)
+    if not token:
+        print("::warning::مفيش STORE_TOKEN: مفيش تسجيل في الستور", flush=True)
+        return 0
+    url = "https://api.github.com/repos/%s/contents/%s" % (repo, PATH)
+
+    def call(method: str, data: dict | None = None) -> dict:
+        request = urllib.request.Request(
+            url, method=method,
+            data=json.dumps(data).encode() if data else None,
+            headers={"Authorization": "Bearer " + token,
+                     "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.load(response)
+
+    try:
+        sha = call("GET").get("sha")
+    except Exception:  # noqa: BLE001 - أول مرة: الملف مش موجود
+        sha = None
+    body = {"message": "video-bot start",
+            "content": base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode()}
+    if sha:
+        body["sha"] = sha
+    try:
+        call("PUT", body)
+    except Exception as error:  # noqa: BLE001 - عمره ما يوقف البوت
+        print("::warning::تسجيل سطر التشغيل في الستور فشل: %s" % error, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

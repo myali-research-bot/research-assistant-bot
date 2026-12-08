@@ -174,6 +174,24 @@ p2 = subprocess.run([sys.executable, "video_bot/bot.py"], cwd=HERE, env=env2,
                     capture_output=True, text=True, timeout=60)
 chk("من غير توكن البوت بيقف بكود فشل ورسالة واضحة", p2.returncode != 0 and "توكن" in (p2.stderr + p2.stdout), (p2.returncode, (p2.stdout + p2.stderr)[-300:]))
 
+# ------------------------------------------------ سطر التشغيل الحي (record_start)
+import subprocess as _sp  # noqa: E402
+
+_env_local = dict(os.environ, TG_API_URL="http://127.0.0.1:8081")
+_env_local.pop("STORE_TOKEN", None)
+_out_local = _sp.run([sys.executable, "video_bot/record_start.py"], cwd=HERE, env=_env_local,
+                     capture_output=True, text=True).stdout
+chk("سطر التشغيل بيقول سيرفر محلي وحد 2000 لما العنوان محلي",
+    "::notice::" in _out_local and "سيرفر محلي" in _out_local and "2000" in _out_local,
+    _out_local[:300])
+_env_pub = dict(os.environ)
+_env_pub.pop("TG_API_URL", None)
+_env_pub.pop("STORE_TOKEN", None)
+_out_pub = _sp.run([sys.executable, "video_bot/record_start.py"], cwd=HERE, env=_env_pub,
+                   capture_output=True, text=True).stdout
+chk("وبيقول API عام وحد 50 لما مفيش عنوان محلي",
+    "API عام" in _out_pub and "50" in _out_pub, _out_pub[:300])
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()

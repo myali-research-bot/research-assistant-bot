@@ -96,6 +96,15 @@ jobs:
           docker logs video-bot-api 2>&1 | tail -40 || true
           exit 0
 
+      - name: تسجيل سطر التشغيل (دليل حي، من غير ما البوت يقف)
+        if: always()
+        env:
+          STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
+          STORE_REPO: ${{ secrets.STORE_REPO }}
+          TG_API_URL: ${{ steps.api.outputs.url }}
+        run: |
+          python video_bot/record_start.py || echo "::warning::تسجيل سطر التشغيل فشل (الرن مكمل)"
+
       - name: تشغيل البوت
         id: bot
         env:
