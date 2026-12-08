@@ -797,8 +797,7 @@ def _needs_login(error: Exception | None) -> bool:
     low = str(error or "").lower()
     return any(mark in low for mark in (
         "login required", "requires authentication", "sign in to confirm", "private video",
-        "members-only", "cookies for the authentication", "logged-in", "account is private",
-        "requested content is not available", "not available in your country",
+        "members-only", "account is private", "requested content is not available",
     ))
 
 
