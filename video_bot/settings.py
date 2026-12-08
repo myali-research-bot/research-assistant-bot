@@ -57,10 +57,7 @@ def load_settings(require_token: bool = True) -> Settings:
         max_mb = ceiling
     max_mb = max(1, min(max_mb, ceiling))
 
-    cookies = (os.environ.get("COOKIES_FILE") or "").strip()
-    cookies_file = Path(cookies).expanduser() if cookies else None
-    if cookies_file and not cookies_file.is_absolute():
-        cookies_file = (BASE_DIR / cookies_file).resolve()
+    cookies_file = None      # مفيش ملف دخول في المسار ده: التنزيل بيشتغل بالطرق العامة بس
 
     raw_users = (os.environ.get("ALLOWED_USERS") or "").replace(" ", "")
     allowed = frozenset(int(x) for x in raw_users.split(",") if x.isdigit())

@@ -86,12 +86,12 @@ def work_dir():
     return d
 
 
-def _settings(cookie_path=None):
+def _settings():
     import settings as vs
     base = vs.load_settings(require_token=False)     # التنزيل مش محتاج توكن
     return replace(base, work_dir=Path(work_dir()), max_bytes=_limit_bytes(),
                    max_items=MAX_ITEMS, keep_files=True,
-                   cookies_file=Path(cookie_path) if cookie_path else None)
+                   cookies_file=None)
 
 
 def fetch(url, mode="auto"):
@@ -100,15 +100,8 @@ def fetch(url, mode="auto"):
         import media
     except Exception:
         raise ViddlError("خدمة التحميل مش متاحة على السيرفر دلوقتي (مكتبة التنزيل ناقصة).")
-    # كوكيز صاحب الحساب (لو رفعها): نسخة مؤقتة بتعيش قد التنزيل بس
-    cookie_path = None
     try:
-        import cookies as _ck
-        cookie_path = _ck.materialize()
-    except Exception:
-        cookie_path = None
-    try:
-        items = media.download(url, _settings(cookie_path), mode=mode)
+        items = media.download(url, _settings(), mode=mode)
     except media.TooLarge as error:
         raise TooBig(getattr(error, "size", 0), getattr(error, "limit", _limit_bytes()))
     except media.MediaError as error:
@@ -116,13 +109,6 @@ def fetch(url, mode="auto"):
                          getattr(error, "detail", "") or str(error))
     except Exception as error:
         raise ViddlError("مش عارف أنزّل اللينك ده، ارفع الفيديو من جهازك.", str(error))
-    finally:
-        if cookie_path:
-            try:
-                import cookies as _ck
-                _ck.drop(cookie_path)
-            except Exception:
-                pass
     if not items:
         raise ViddlError("اللينك مفيهوش حاجة أقدر أنزلها.")
     return items
