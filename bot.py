@@ -3158,6 +3158,9 @@ def step(cid):
         return ask(cid, "تحب الشغل يبقى بالطريقة اللي في دماغك؟ قوللي بالظبط: المراجع في آخر البحث ولا في كل صفحة، المقدمة قد إيه، والصفحات كام، وأي شرط تاني — اكتبه أو ابعت صوت وأنا أمشي عليه بالحرف.",
                    [[("المراجع في آخر البحث", "cs:refs_end"), ("مراجع في كل صفحة", "cs:refs_page")], [("⏭ تخطي", "cs:skip")]])
     if not job.get("pages"):
+        # السؤال نفسه بيثبت الحالة: النص الحر بعد كده يترفض بالمدقق بدل ما يروح للتصنيف ويتحاسب.
+        # في الطلب المتعدد (batch) بنسيب الحالة زي ما هي: مساره بيقرا الإلغاء بنفسه.
+        if not st.get("batch"): st["await"] = "pages"
         return _a("كام صفحة؟", [[(str(n), f"p:{n}") for n in (3, 5, 8, 10)], [(str(n), f"p:{n}") for n in (15, 20, 30, 50)], [("رقم تاني (اكتبه)", "x:pages")], [("🏠 القائمة", "m:menu")]])
     if not job.get("language"):
         return _a("لغة الكتابة؟", [[("🇪🇬 عربي", "l:ar"), ("🇬🇧 English", "l:en")], [("🏠 القائمة", "m:menu")]])
@@ -3484,7 +3487,7 @@ def _on_callback_run(cid, data, cq):
         if v == "all": return all_services(cid)
         if v == "thesis": return thesis_menu(cid)
         if v == "ocr": return ocr_help(cid)
-        if v == "noop": return None        # the label that separates the services block from the account block
+        if v == "noop": return CU.on_cb(cid, "home")   # the separator used to be a dead button: it opens the account screen
         if v == "help": return help_menu(cid)
         if v in HELP_TEXT:
             send(cid, HELP_TEXT[v]); return ask(cid, "تحب تشوف حاجة تانية؟", HELP_ROWS)
@@ -4840,6 +4843,12 @@ def handle(msg):
             if not text: return cv_ask(cid, st)
             r = s.answer(text)
             if not r["ok"]:
+                _k = (r.get("next") or {}).get("key")
+                if _k and (getattr(s, "fails", {}) or {}).get(_k, 0) >= 3:
+                    # تلات محاولات غلط في نفس الحقل: بنقفل الطلب برسالة وزرار، بدل "مرة أخيرة" تتكرر للأبد
+                    state.pop(cid, None)
+                    return ask(cid, "مش قادر أكمّل السيرة بالبيانات دي بعد تلات محاولات.\nتقدر تبدأ من الأول وقت ما تحب.",
+                               [[("🏠 القائمة", "m:menu")]])
                 send(cid, r["message"]); return cv_ask(cid, st)
             return cv_polish(cid, st) if r["stage"] == "confirm" else cv_ask(cid, st)
         if aw == "cv:confirm":
