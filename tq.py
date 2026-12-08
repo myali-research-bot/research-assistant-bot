@@ -266,6 +266,9 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
         try: res = llm.stt_transcribe((part["mime"], raw), timeout=timeout)
         except Exception: res = None
         if res: stt_answered, stt_model = True, str(res.get("model") or "")
+        if res and res.get("no_speech"):
+            # the speech engine answered and heard no words: say so, never ask a generative model to fill the silence
+            return "", {"empty": 1}, 99, "stt:" + stt_model
         if res and (res.get("text") or "").strip():
             txt, fl, sc = stt_text(res, dur)
             if txt:

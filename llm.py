@@ -396,8 +396,10 @@ def stt_ready():
 
 def stt_transcribe(media, timeout=180, language=None):
     """Verbatim transcription on a speech model, with the segments it reports (start/end/avg_logprob/no_speech_prob/
-    compression_ratio). Returns {"text","segments","provider","model"} or None. Never raises.
+    compression_ratio). Returns {"text","segments","provider","model"}, or {"text":"","no_speech":True} when every
+    speech model that answered heard nothing, or None when no speech model could answer at all. Never raises.
     language=None lets the model detect the language, so an English or mixed recording is not forced into Arabic."""
+    silent = None
     try:
         mime, raw = media[0], media[1]
         ext = STT_EXT.get(str(mime).split(";")[0], "mp3")
@@ -425,11 +427,22 @@ def stt_transcribe(media, timeout=180, language=None):
                 except Exception: j = None
                 if not isinstance(j, dict): PFAIL[("stt-" + p["name"], model)] = time.time() + 60; continue
                 txt = (j.get("text") or "").strip()
-                if not txt: continue          # a silent clip: no words is the honest answer, never a retry on a guessing model
+                if not txt:
+                    # one engine hearing nothing is not proof the clip is silent: a quiet recording, or one with
+                    # background noise, is exactly what a second engine may still write. Remember it, try the rest,
+                    # and answer "no speech" only when every model that answered said the same. A generative model is
+                    # still never asked to fill the silence.
+                    silent = {"text": "", "segments": j.get("segments") or [], "provider": p["name"],
+                              "model": model, "no_speech": True}
+                    continue
                 last_provider[0] = f"{p['name']}:{model}"
                 try: router.count("audio", "served")
                 except Exception: pass
                 return {"text": txt, "segments": j.get("segments") or [], "provider": p["name"], "model": model}
     except Exception:
-        return None
+        pass
+    if silent is not None:
+        try: router.count("audio", "served")
+        except Exception: pass
+        return silent
     return None
