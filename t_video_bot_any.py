@@ -630,6 +630,54 @@ chk("رسالة الحد بتقول الحجم الحقيقي (100 ميجا) م�
     and "100" in _big_err.user_message,
     (getattr(_big_err, "size", None), getattr(_big_err, "user_message", "")))
 
+# ---------------------------------------- 9) السقف بيتحسب أثناء التنزيل
+_BIG = b"z" * (2 * 1024 * 1024)
+_page_media = ('<meta property="og:video" content="https://cdn.test/a.mp4">'
+               '<meta property="og:audio" content="https://cdn.test/b.m4a">'
+               '<meta property="og:image" content="https://cdn.test/c.jpg">')
+_hits = []
+
+
+class _CapResp:
+    def __init__(self, data):
+        self.data = data
+        self.headers = {"Content-Length": str(len(data))}
+        self.pos = 0
+
+    def read(self, n=None):
+        if n is None:
+            chunk, self.pos = self.data[self.pos:], len(self.data)
+            return chunk
+        chunk = self.data[self.pos:self.pos + n]
+        self.pos += len(chunk)
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _cap_open(req, timeout=45):
+    url = getattr(req, "full_url", str(req))
+    _hits.append(url)
+    return _CapResp(_BIG)
+
+
+_cap_real = media._open
+media._open = _cap_open
+try:
+    _cap_set = replace(SET, max_bytes=10 * 1024 * 1024, max_total_bytes=2 * 1024 * 1024)
+    _cap_items = media._page_items(_page_media, "https://site.test/p", _cap_set, PLAT)
+finally:
+    media._open = _cap_real
+chk("السقف أثناء التنزيل: الملف التاني مااتنزّلش لما السقف خلص",
+    len(_cap_items) == 1 and len(_hits) == 1, (len(_cap_items), _hits))
+chk("وبيقول للمستخدم وقف عند كام", bool(_cap_items)
+    and "وقفت عند 1 من 3" in (_cap_items[0].note or ""),
+    _cap_items[0].note if _cap_items else None)
+
 
 print()
 print("checks: %d, failed: 0" % n)

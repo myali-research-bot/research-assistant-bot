@@ -827,6 +827,73 @@ vbot._TIMED, vbot.DOWNLOAD_TIMEOUT, vbot._TIMEOUT_SLACK = _old_timed, _old_timeo
 chk("طلب عدّى مهلته بيتلغي وهو لسه في الطابور (مش بينفّذ بعد الفشل)",
     len(_started) == 1 and len(_errs) == 2, (_started, _errs))
 
+# -------------------------------------- 26) زرار الصوت: رسالة حالة + مهلة + على _TIMED
+_au_bot = FakeBot()
+_au_seen = {}
+_au_real = vbot._to_audio
+
+
+def _slow_audio(item, st, keep_source=False):
+    _au_seen["thread"] = threading.current_thread().name
+    return fake_item("a26.mp3", kind="audio")
+
+
+vbot._to_audio = _slow_audio
+try:
+    vbot.download = lambda url, st, mode="auto": [fake_item("clip26.mp4")]
+    vbot.handle(_au_bot, settings, message())
+    _au_tok = json.loads(_au_bot.first("send_video")[3])["inline_keyboard"][0][1]["callback_data"]
+    vbot.handle_callback(_au_bot, settings, callback(_au_tok))
+finally:
+    vbot._to_audio = _au_real
+chk("زرار الصوت: رسالة حالة بتظهر وبتتقفل",
+    any("استخراج الصوت" in t for t in _au_bot.texts()), _au_bot.texts())
+chk("زرار الصوت: التحويل بيحصل على عمال _TIMED مش على عامل الاستقبال",
+    _au_seen.get("thread") != threading.current_thread().name, _au_seen)
+
+_real_run = media.subprocess.run
+_seen_kw = {}
+
+
+def _fake_run(cmd, **kw):
+    _seen_kw.update(kw)
+    raise media.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+
+media.subprocess.run = _fake_run
+_au_err = None
+try:
+    media._to_audio(fake_item("v26.mp4"), settings, keep_source=True)
+except media.MediaError as error:
+    _au_err = error
+finally:
+    media.subprocess.run = _real_run
+chk("استخراج الصوت: سقف 300 ثانية ورسالة مهلة مفهومة",
+    _seen_kw.get("timeout") == 300 and _au_err is not None and "وقت" in _au_err.user_message,
+    (_seen_kw.get("timeout"), getattr(_au_err, "user_message", None)))
+
+# -------------------------------------- 27) القرص قرب يتمتلي: مفيش تنزيل جديد
+_low_bot = FakeBot()
+_dl_calls = []
+vbot.download = lambda url, st, mode="auto": (_dl_calls.append(url), [fake_item("x27.mp4")])[1]
+_real_du = vbot.shutil.disk_usage
+
+
+class _DU:
+    free = 100 * 1024 * 1024
+    total = 1
+    used = 1
+
+
+vbot.shutil.disk_usage = lambda path: _DU
+try:
+    vbot.handle(_low_bot, settings, message())
+finally:
+    vbot.shutil.disk_usage = _real_du
+chk("القرص قرب يتمتلي: بيرفض التنزيل برسالة مفهومة",
+    not _dl_calls and any("المساحة" in t for t in _low_bot.texts()),
+    (_dl_calls, _low_bot.texts()))
+
 
 print()
 print("checks: %d, failed: 0" % n)

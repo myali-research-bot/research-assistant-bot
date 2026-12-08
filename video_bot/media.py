@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yt_dlp
@@ -227,6 +227,8 @@ def _set_socket_timeout(response, left: float | None) -> None:
 # أرضية صغيرة لما مفيش Content-Length: الحارس الحقيقي هو فحص الكونتينر (_looks_like_video)،
 # والرقم ده بس بيمنع "ملف" من كام بايت يتقال عليه فيديو.
 MIN_VIDEO_BYTES = 1_000
+# استخراج الصوت: ffmpeg كان بياخد لحد 900 ثانية ويمسك العامل. 300 زي سقف التنزيل.
+AUDIO_TIMEOUT = 300
 
 
 def _declared_length(response) -> int | None:
@@ -923,10 +925,20 @@ def _page_items(page: str, url: str, settings, platform: Platform,
     """بتطلّع الميديا من صفحة مقروءة (فيديو/صوت/صور) وتنزّلها بنفسها."""
     items: list[Item] = []
     too_large: TooLarge | None = None
-    for found in parse_page_media(page, allow_images=allow_images,
-                                  page_url=url)[: settings.max_items]:
+    cap = int(getattr(settings, "max_total_bytes", 0) or 0)
+    total = 0
+    found_items = parse_page_media(page, allow_images=allow_images,
+                                   page_url=url)[: settings.max_items]
+    for found in found_items:
+        # السقف بيتحسب أثناء التنزيل مش بعده: الملف اللي مش هيدخل السقف مايتنزّلش أصلًا،
+        # فالذروة على القرص تفضل حوالي السقف بدل عدد الملفات × سقف الملف.
+        left = cap - total if cap else None
+        if left is not None and left <= 0:
+            break
+        per = settings if left is None else replace(
+            settings, max_bytes=min(settings.max_bytes, left))
         try:
-            item = _download_direct(found.link, found.kind, settings, platform, referer=url)
+            item = _download_direct(found.link, found.kind, per, platform, referer=url)
         except TooLarge as error:
             too_large = too_large or error
             continue
@@ -936,6 +948,12 @@ def _page_items(page: str, url: str, settings, platform: Platform,
             # الصورة مش فيديو: العميل لازم يعرف إن ده اللي اللينك فيه.
             item.note = "دي صورة مش فيديو"
         items.append(item)
+        total += item.size or 0
+    if cap and items and len(items) < len(found_items):
+        note = (f"وقفت عند {len(items)} من {len(found_items)} ملف ({_mb(total)} ميجا) "
+                f"لأن الطلب كله بيعدي سقف {_mb(cap)} ميجا في المرة")
+        first = items[0]
+        first.note = (first.note + " — " + note) if first.note else note
     # مسار الصفحة بيوصل لنسخة واحدة بس اللي الموقع بيعرضها للسيرفرات: مفيش نسخة أعلى
     # أقدر أجيبها من غير تسجيل دخول، فبنعلّمها إنها الأعلى — عشان زرار "دقة أعلى"
     # يقول الحقيقة بدل ما يعيد تنزيل نفس الملف ويبعته تاني.
@@ -969,7 +987,9 @@ def _to_audio(item: Item, settings, keep_source: bool = False) -> Item:
     command = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(item.path),
                "-vn", "-acodec", "libmp3lame", "-q:a", "4", str(target)]
     try:
-        subprocess.run(command, check=True, timeout=900, capture_output=True)
+        subprocess.run(command, check=True, timeout=AUDIO_TIMEOUT, capture_output=True)
+    except subprocess.TimeoutExpired as error:
+        raise MediaError(MESSAGES["timeout"], f"ffmpeg timeout: {error}")
     except Exception as error:  # noqa: BLE001
         raise MediaError(MESSAGES["no_audio"], str(error))
     size = target.stat().st_size

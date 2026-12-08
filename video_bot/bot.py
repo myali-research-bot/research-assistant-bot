@@ -11,6 +11,7 @@ import inspect
 import json
 import logging
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -62,6 +63,18 @@ _TIMEOUT_SLACK = 30             # ثانية زيادة قبل ما نسيب ا�
 STATUS = "⏳ جاري التنزيل من {platform}…"
 _JOB_TTL = 12 * 3600            # الزراير شغالة طول ما البوت شغال (نوبة واحدة ~٦ ساعات)
 _KEEP_MAX_BYTES = 3 * 1024 ** 3  # سقف مكان الملفات المحفوظة (keep/): الأقدم بيتشال الأول
+MIN_FREE_BYTES = 1536 * 1024 ** 2   # 1.5 جيجا: أقل من كده مفيش تنزيل جديد
+NO_SPACE = ("⚠️ المساحة على السيرفر قربت تخلص، مش هقدر أنزّل دلوقتي. "
+            "جرّب تاني بعد شوية.")
+
+
+def _no_space(settings) -> bool:
+    """القرص قرب يتمتلي؟ الرنر بيمتلئ فيخرب كل الطلبات اللي بعده بـENOSPC."""
+    try:
+        free = shutil.disk_usage(str(settings.work_dir)).free
+    except OSError:
+        return False
+    return free < MIN_FREE_BYTES
 
 _USE: dict[int, list[float]] = {}
 _JOBS: dict[str, dict] = {}
@@ -295,6 +308,20 @@ def _download_with_timeout(url: str, settings, mode: str):
         future.cancel()
 
 
+AUDIO_TIMEOUT = 300             # ثانية: نفس سقف استخراج الصوت في media
+
+
+def _audio_with_timeout(source, settings):
+    """استخراج الصوت بمهلة، على عمال _TIMED — مش على عامل من عمال الاستقبال."""
+    future = _TIMED.submit(_to_audio, source, settings, True)
+    try:
+        return future.result(timeout=AUDIO_TIMEOUT + _TIMEOUT_SLACK)
+    except FutureTimeout:
+        raise MediaError(f"استخراج الصوت أخد أكتر من {AUDIO_TIMEOUT // 60} دقايق فوقفته.")
+    finally:
+        future.cancel()
+
+
 def _is_better(item, old: tuple[int, int]) -> bool:
     """النسخة الجديدة أعلى فعلاً من المحفوظة؟ (طول أعلى، أو حجم أكبر بوضوح)."""
     old_height, old_size = old
@@ -448,6 +475,10 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
         return
 
+    if _no_space(settings):
+        bot.send_message(chat_id, NO_SPACE)
+        return
+
     low = text.lower()
     if low.startswith("/start"):
         bot.send_message(chat_id, WELCOME)
@@ -512,6 +543,10 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         bot.send_message(chat_id, "الزرار دي بقت قديمة واللينك مش محفوظ عندي. ابعت اللينك تاني.")
         return
 
+    if _no_space(settings):
+        bot.send_message(chat_id, NO_SPACE)
+        return
+
     owner = job.get("user_id")
     if owner is not None and owner != user_id:
         bot.send_message(chat_id, "الزرار دي مش بتاعتك. ابعت اللينك بتاعك وأنا أنزّله لك.")
@@ -550,12 +585,16 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         source = Item(path=Path(stored), kind=job.get("kind") or "video",
                             title=job.get("title") or "", platform=job.get("platform") or "",
                             size=int(job.get("size") or 0), duration=job.get("duration"))
+        # المستخدم لازم يشوف إن فيه شغل بيحصل، والتحويل بيتحسب على عمال التنزيل
+        # (_TIMED) بسقف زمني، مش على عامل من الـ٨ يقعد محجوز ربع ساعة.
+        status_id = _open_status(bot, chat_id, "استخراج الصوت")
         bot.send_chat_action(chat_id, "upload_voice")
         try:
-            audio = _to_audio(source, settings, keep_source=True)
+            audio = _audio_with_timeout(source, settings)
         except MediaError as error:
-            bot.send_message(chat_id, f"⚠️ {error.user_message}")
+            _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
             return
+        _close_status(bot, chat_id, status_id)
         send_item(bot, chat_id, audio)
         if not settings.keep_files:
             audio.path.unlink(missing_ok=True)
@@ -638,6 +677,7 @@ def main() -> None:
             # الإقرار هنا (لوب الاستقبال) مش جوه العامل: عشان يتبعت قبل الطابور.
             pool.submit(handle, bot, settings, message, _ack_first(bot, settings, message))
         cleanup(settings)
+        prune_stored(settings)
 
 
 if __name__ == "__main__":
