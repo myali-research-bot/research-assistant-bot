@@ -797,7 +797,7 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
             # لينك = تنزيل عادي. من غير كده أول رسالة للمالك كانت هتتبعت
             # للمستخدم كأنها رد، والتنزيل مايحصلش.
             _OWNER_PENDING.pop(user_id, None)
-            bot.send_message(chat_id, "ده لينك، فنزّلته عادي. الرد اتلغى — اكتب /reply لو لسه عايز.")
+            bot.send_message(chat_id, "ده لينك، فنزّلته عادي. الرد اتلغى — اضغط ↩️ رد على بلاغ من الكيبورد لو لسه عايز.")
         else:
             _OWNER_PENDING.pop(user_id, None)
             if kind == "reply":
