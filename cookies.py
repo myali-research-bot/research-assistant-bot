@@ -64,7 +64,10 @@ def save(raw):
     ok, why, lines, domains = parse_netscape(raw)
     if not ok:
         return False, why
-    secret, _source = backup._keymaterial()
+    try:
+        secret, _source = backup._keymaterial(require_env=True)   # a key stored next to the file protects nothing
+    except RuntimeError:
+        return False, "مش هينفع أحفظ الكوكيز دلوقتي: مفتاح التشفير مش متظبط على السيرفر. كلّم الإدارة، ومفيش حاجة اتسجلت."
     blob = backup.seal(raw, secret)
     record = {"v": 1, "ts": time.time(), "lines": lines, "domains": domains,
               "blob": base64.b64encode(blob).decode("ascii")}
