@@ -40,6 +40,7 @@ class Settings:
     keep_files: bool
     max_total_bytes: int = 0     # سقف لكل الطلب (مش للملف الواحد)
     owner_id: int = 0            # صاحب البوت: البلاغات والبث بيروحوا له هو بس
+    open_to_all: bool = False    # مفتوح للعامة: أي حد يكتب للبوت يتقبل
 
 
 def load_settings(require_token: bool = True) -> Settings:
@@ -84,6 +85,7 @@ def load_settings(require_token: bool = True) -> Settings:
         owner_id = int((os.environ.get("OWNER_ID") or "").strip() or 0)
     except ValueError:
         owner_id = 0
+    open_to_all = (os.environ.get("OPEN_TO_ALL") or "").strip().lower() in {"1", "true", "yes"}
     if not owner_id and len(allowed) == 1:
         owner_id = next(iter(allowed))
 
@@ -99,4 +101,5 @@ def load_settings(require_token: bool = True) -> Settings:
         keep_files=(os.environ.get("KEEP_FILES") or "").strip().lower() in {"1", "true", "yes"},
         max_total_bytes=total_mb * 1048576,
         owner_id=owner_id,
+        open_to_all=open_to_all,
     )

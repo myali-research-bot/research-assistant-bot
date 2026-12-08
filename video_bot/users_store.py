@@ -105,9 +105,49 @@ def remember(settings, user_id, name: str = "", username: str = "") -> None:
             entry["name"] = name
         if username:
             entry["username"] = username
-        entry["seen"] = int(time.time())
+        now = int(time.time())
+        entry.setdefault("first", now)      # أول استخدام
+        entry["last"] = now                 # آخر استخدام
+        entry["seen"] = now
         snapshot = dict(_USERS)
     _write_cache(settings, snapshot)
+
+
+def note_download(settings, user_id) -> None:
+    """بيسجّل تنزيل: الوقت بس — مفيش محتوى ولا لينكات ولا أسماء ملفات."""
+    if not user_id:
+        return
+    now = time.time()
+    with _LOCK:
+        entry = _USERS.setdefault(int(user_id), {})
+        stamps = [t for t in (entry.get("recent") or []) if now - t < 86400]
+        stamps.append(now)
+        entry["recent"] = stamps[-60:]      # كفاية على حد اليوم، مش سجل دايم
+        entry["downloads"] = int(entry.get("downloads") or 0) + 1
+        entry["last"] = int(now)
+        snapshot = dict(_USERS)
+    _write_cache(settings, snapshot)
+
+
+def window(user_id) -> tuple[int, int, dict]:
+    """(عدد آخر ساعة، عدد آخر ٢٤ ساعة، ثواني لحد ما أقدم طلب يخرج من النافذة)."""
+    now = time.time()
+    with _LOCK:
+        raw = list((_USERS.get(int(user_id)) or {}).get("recent") or [])
+    stamps = [t for t in raw if now - t < 86400]
+    hour = [t for t in stamps if now - t < 3600]
+    back = {"hour": 0.0, "day": 0.0}
+    if hour:
+        back["hour"] = 3600 - (now - min(hour))
+    if stamps:
+        back["day"] = 86400 - (now - min(stamps))
+    return len(hour), len(stamps), back
+
+
+def stats(user_id) -> dict:
+    with _LOCK:
+        entry = dict(_USERS.get(int(user_id)) or {})
+    return {key: entry.get(key) for key in ("first", "last", "downloads")}
 
 
 def all_ids() -> list[int]:

@@ -16,6 +16,7 @@ import subprocess
 import threading
 import sys
 import time
+from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 import record_delivery
@@ -72,6 +73,10 @@ YOUTUBE_UNSUPPORTED = (
 # زر «بلّغ عن مشكلة»: بيتحط تحت رسالة /start. الضغط عليه بيفتح باب البلاغ،
 # والرسالة اللي بعدها بتتحوّل لصاحب البوت زي ما هي.
 REPORT_BUTTON = "🛠 بلّغ عن مشكلة"
+SHARE_BUTTON = "📤 شارك البوت"
+# اسم البوت الرسمي: بيتحدّث من getMe مع كل تشغيل، والثابت ده بديل لو النداء فشل.
+BOT_USERNAME = "nazzel_vid_bot"
+SHARE_TEXT = "بوت ينزّل أي فيديو أو صوت من لينك 👇"
 REPORT_ASK = ("اكتب مشكلتك في رسالة واحدة وأنا هوصلها لصاحب البوت.\n"
               "لو غيّرت رأيك اكتب /cancel.")
 REPORT_SENT = "وصل، هنبص عليه. شكرًا 🙏"
@@ -80,7 +85,6 @@ REPORT_NOT_READY = "البلاغات مش متظبطة دلوقتي (مفيش ص
 
 # حد الاستخدام: البوت للعامة، وواحد بيسيء الاستخدام بيوقف البوت للكل.
 # حد سخي في الدقيقة، ومن غير سقف يومي — الهدف يمنع الإغراق مش يمنع الاستخدام.
-PER_MINUTE = 20
 DOWNLOAD_TIMEOUT = 300          # ثانية: تنزيل واقف مش هيمنع البوت من الرد
 _TIMEOUT_SLACK = 30             # ثانية زيادة قبل ما نسيب الـfuture (شبكة أمان لو المهلة نفسها فشلت)
 STATUS = "⏳ جاري التنزيل من {platform}…"
@@ -106,7 +110,6 @@ def _no_space(settings) -> bool:
         return False
     return free < _min_free(settings)
 
-_USE: dict[int, list[float]] = {}
 _JOBS: dict[str, dict] = {}
 
 # مستخدم ضغط «بلّغ عن مشكلة» ومستني يكتب: user_id => وقت الضغط.
@@ -116,30 +119,69 @@ _TIMED = ThreadPoolExecutor(max_workers=MAX_PARALLEL_DOWNLOADS)
 # مش بنستنى دور: لو الأربعة مشغولين، الطلب بيترفض فورًا برسالة مفهومة.
 # قبل كده كان الـfuture بيستنى سلوت فاضي، والمهلة بتتحسب وهو مستني، فيطلع "مهلة" كاذبة.
 _BUSY = threading.Semaphore(MAX_PARALLEL_DOWNLOADS)
+# تنزيلات كل مستخدم شغالة دلوقتي: مستخدم واحد ماياخدش كل السلوتات.
+_ACTIVE: dict[int, int] = {}
+_ACTIVE_LOCK = threading.Lock()
+USER_BUSY = "⏳ عندك تنزيلين شغالين بالفعل. استنى واحد يخلص وجرّب تاني."
 BUSY = "⏳ البوت مشغول دلوقتي (فيه تنزيلات شغالة). جرّب تاني بعد شوية."
 
 
 # --------------------------------------------------------------------------- الحدود
+PER_HOUR = 10                # حد الساعة لكل مستخدم
+PER_DAY = 30                 # حد اليوم لكل مستخدم
+MAX_PER_USER_ACTIVE = 2      # مستخدم واحد مايشغلش الأربع سلوتات كلهم
+
+
+def _when(seconds: float) -> str:
+    """صياغة بسيطة للوقت الباقي: «٤٥ دقيقة» أو «٣ ساعات»."""
+    minutes = max(1, int(seconds // 60) + 1)
+    if minutes < 60:
+        return f"{minutes} دقيقة"
+    hours = int(minutes // 60) + 1
+    return f"{hours} ساعة" if hours < 24 else "بكرة"
+
+
 def rate_limit_hit(user_id) -> str | None:
-    """رسالة الحد لو المستخدم عدّى حده، وإلا None."""
+    """رسالة الحد لو المستخدم عدّى حده، وإلا None.
+
+    العدّاد في ستور المستخدمين مش في الذاكرة: الرن بيقوم كل ~٦ ساعات،
+    ولو الحد كان في الذاكرة أي حد ياخده من الأول مع كل رن.
+    """
     if not user_id:
         return None
-    now = time.time()
-    stamps = [t for t in _USE.get(user_id, []) if now - t < 3600]
-    _USE[user_id] = stamps
-    if sum(1 for t in stamps if now - t < 60) >= PER_MINUTE:
-        return f"استنى شوية 🙂 — وصلت لحد {PER_MINUTE} لينك في الدقيقة. جرّب تاني بعد نص دقيقة."
+    hour, day, back = users_store.window(user_id)
+    if hour >= PER_HOUR:
+        return (f"وصلت لحد {PER_HOUR} لينك في الساعة 🙂 — تقدر ترجع بعد {_when(back['hour'])}.")
+    if day >= PER_DAY:
+        return (f"وصلت لحد {PER_DAY} لينك في اليوم 🙂 — تقدر ترجع بعد {_when(back['day'])}.")
     return None
 
 
-def rate_note(user_id) -> None:
+def rate_note(settings, user_id) -> None:
     if not user_id:
         return
-    _USE.setdefault(user_id, []).append(time.time())
-    if len(_USE) > 500:                      # تنضيف: مش محتاجين نحتفظ بمستخدمين مش نشطين
-        cutoff = time.time() - 86400
-        for key in [k for k, v in _USE.items() if not v or v[-1] < cutoff]:
-            _USE.pop(key, None)
+    users_store.note_download(settings, user_id)
+
+
+def _user_slot(user_id) -> bool:
+    """بيحجز سلوت للمستخدم، ويرجع False لو عنده تنزيلين شغالين بالفعل."""
+    key = int(user_id or 0)
+    with _ACTIVE_LOCK:
+        running = _ACTIVE.get(key, 0)
+        if running >= MAX_PER_USER_ACTIVE:
+            return False
+        _ACTIVE[key] = running + 1
+        return True
+
+
+def _user_slot_free(user_id) -> None:
+    key = int(user_id or 0)
+    with _ACTIVE_LOCK:
+        running = _ACTIVE.get(key, 0) - 1
+        if running <= 0:
+            _ACTIVE.pop(key, None)
+        else:
+            _ACTIVE[key] = running
 
 
 # --------------------------------------------------------------------------- الزراير
@@ -489,12 +531,17 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
 
 # --------------------------------------------------------------------------- الأوامر
 def _allowed(settings, user_id) -> bool:
-    """قايمة فاضية = البوت مقفول.
+    """مين يقدر يستخدم البوت.
 
-    القايمة الفاضية كانت بتفتح البوت لأي حد على تليجرام: أي شخص يقدر يخلّي
-    البوت ينزّل ويرفع ملفات على حساب صاحبه. الأمان هنا إن الفاضي يقفل، مش يفتح.
+    OPEN_TO_ALL=1 معناه البوت مفتوح لأي حد (القرار الحالي: البوت للناس كلها).
+    من غيره القايمة الفاضية بتقفل البوت: القايمة الفاضية كانت زمان بتفتحه لأي حد،
+    وأي شخص يقدر يخلّي البوت ينزّل ويرفع ملفات على حساب صاحبه.
     """
-    if user_id and user_id == _owner(settings):
+    if not user_id:
+        return False
+    if getattr(settings, "open_to_all", False):
+        return True
+    if user_id == _owner(settings):
         return True      # صاحب البوت داخل دايمًا: البلاغات والبث بيعتمدوا عليه.
     return bool(settings.allowed_users) and user_id in settings.allowed_users
 
@@ -510,10 +557,18 @@ def _fp(settings, user_id) -> str:
     return hmac.new(key, str(user_id).encode("utf-8"), hashlib.sha256).hexdigest()[:12]
 
 
+def _share_link() -> str:
+    """رابط المشاركة الرسمي بتاع تليجرام: المستخدم بيبعته لأصحابه بنفسه."""
+    target = quote("https://t.me/" + BOT_USERNAME, safe="")
+    return "https://t.me/share/url?url=%s&text=%s" % (target, quote(SHARE_TEXT, safe=""))
+
+
 def _welcome_markup() -> str:
-    """زر البلاغ تحت رسالة /start (زرار جوّه الرسالة، مش كيبورد دايم)."""
-    return json.dumps({"inline_keyboard": [[{"text": REPORT_BUTTON, "callback_data": "report"}]]},
-                      ensure_ascii=False)
+    """أزرار /start: البلاغ، والمشاركة (جوّه الرسالة، مش كيبورد دايم)."""
+    return json.dumps({"inline_keyboard": [
+        [{"text": REPORT_BUTTON, "callback_data": "report"}],
+        [{"text": SHARE_BUTTON, "url": _share_link()}],
+    ]}, ensure_ascii=False)
 
 
 def _report_pending(user_id) -> bool:
@@ -677,8 +732,17 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         else:
             bot.send_message(chat_id, limited)
         return
-    rate_note(user_id)
-    deliver(bot, settings, chat_id, url, mode, status_id=status_id, user_id=user_id)
+    if not _user_slot(user_id):
+        if status_id:
+            _close_status(bot, chat_id, status_id, USER_BUSY)
+        else:
+            bot.send_message(chat_id, USER_BUSY)
+        return
+    rate_note(settings, user_id)
+    try:
+        deliver(bot, settings, chat_id, url, mode, status_id=status_id, user_id=user_id)
+    finally:
+        _user_slot_free(user_id)
 
 
 def handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
@@ -736,8 +800,14 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         if limited:
             bot.send_message(chat_id, limited)
             return
-        rate_note(user_id)
-        deliver(bot, settings, chat_id, job["url"], "auto", user_id=user_id)
+        if not _user_slot(user_id):
+            bot.send_message(chat_id, USER_BUSY)
+            return
+        rate_note(settings, user_id)
+        try:
+            deliver(bot, settings, chat_id, job["url"], "auto", user_id=user_id)
+        finally:
+            _user_slot_free(user_id)
         return
 
     stored = job.get("path")
@@ -752,7 +822,7 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         if limited:
             bot.send_message(chat_id, limited)
             return
-        rate_note(user_id)
+        rate_note(settings, user_id)
         source = Item(path=Path(stored), kind=job.get("kind") or "video",
                             title=job.get("title") or "", platform=job.get("platform") or "",
                             size=int(job.get("size") or 0), duration=job.get("duration"))
@@ -776,13 +846,19 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
     if limited:
         bot.send_message(chat_id, limited)
         return
-    rate_note(user_id)
     # user_id لازم يتبعت هنا كمان: من غيره التوكن بيتسجل بـNone، وفحص الصاحب
     # في _handle_callback بيتخطاه، فأي حساب تاني يقدر يضغط الزرار وياخد ملف الأول.
-    deliver(bot, settings, chat_id, job["url"], "hd" if action == "hd" else "audio",
-            user_id=user_id,
-            better_than=((int(job.get("height") or 0), int(job.get("size") or 0))
-                         if action == "hd" else None))
+    if not _user_slot(user_id):
+        bot.send_message(chat_id, USER_BUSY)
+        return
+    rate_note(settings, user_id)
+    try:
+        deliver(bot, settings, chat_id, job["url"], "hd" if action == "hd" else "audio",
+                user_id=user_id,
+                better_than=((int(job.get("height") or 0), int(job.get("size") or 0))
+                             if action == "hd" else None))
+    finally:
+        _user_slot_free(user_id)
 
 
 def _ack_first(bot: tg.Bot, settings, message: dict) -> int | None:
@@ -815,6 +891,8 @@ def main() -> None:
                   "حط رقم الحساب المسموح في ALLOWED_USERS.")
     bot = tg.Bot(settings.token, api_url=settings.api_url)
     me = bot.get_me()
+    global BOT_USERNAME
+    BOT_USERNAME = (me or {}).get("username") or BOT_USERNAME
     # السطر ده هو الدليل الوحيد على أي API البوت شغال عليه: لازم يقول الحقيقة دايمًا.
     where = "سيرفر محلي" if settings.is_local else "API عام"
     log.info("شغال باسم @%s عبر %s — %s، حد الإرسال %d ميجا", me.get("username"),

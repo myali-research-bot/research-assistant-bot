@@ -49,6 +49,8 @@ import bot as vbot            # noqa: E402  (video_bot/bot.py)
 # ملفات السويت وهمية (بايتات مش فيديو حقيقي)، فـffprobe الحقيقي هيرفضها. الفحص الحقيقي
 # لـffprobe ليه تيست لوحده تحت بيعمل patch صريح.
 vbot._playable = lambda path: True
+# السويت بتنزّل عشرات المرات بنفس المستخدم: نرفع الحد هنا، والحد الحقيقي ليه تست تحت.
+vbot.PER_HOUR, vbot.PER_DAY = 1000, 5000
 import media                  # noqa: E402
 import tg                     # noqa: E402
 from settings import load_settings  # noqa: E402
@@ -395,21 +397,25 @@ vbot.handle_callback(bot12, settings, callback("hd:deadbeef"))
 chk("زرار قديم: رسالة واضحة تطلب اللينك تاني",
     any("ابعت اللينك تاني" in t for t in bot12.texts()), bot12.texts())
 
-# --------------------------------------------------------------- 13) حد الاستخدام
+# --------------------------------------------------------------- 13) حد الاستخدام بالساعة
 bot13 = FakeBot()
 vbot.download = lambda url, st, mode="auto": [fake_item()]
-vbot._USE.clear()
-for _ in range(vbot.PER_MINUTE):
+_ph2, _pd2 = vbot.PER_HOUR, vbot.PER_DAY
+vbot.PER_HOUR, vbot.PER_DAY = 3, 30
+vbot.users_store._USERS.pop(USER, None)
+try:
+    for _ in range(vbot.PER_HOUR):
+        vbot.handle(bot13, settings, message())
+    calls_before = bot13.methods().count("send_video")
     vbot.handle(bot13, settings, message())
-calls_before = bot13.methods().count("send_video")
-vbot.handle(bot13, settings, message())
-chk("بعد الحد في الدقيقة: مفيش تنزيل زيادة", bot13.methods().count("send_video") == calls_before,
-    bot13.methods().count("send_video"))
-chk("ورسالة الحد لطيفة وفيها الرقم",
-    any(f"{vbot.PER_MINUTE}" in t and "الدقيقة" in t for t in bot13.texts()), bot13.texts()[-2:])
-chk("ومفيش سقف يومي (الحد سخي ومش بيمنع الاستخدام)",
-    not hasattr(vbot, "PER_DAY") and not hasattr(vbot, "PER_HOUR"), dir(vbot))
-vbot._USE.clear()
+    chk("بعد حد الساعة: مفيش تنزيل زيادة",
+        bot13.methods().count("send_video") == calls_before, bot13.methods().count("send_video"))
+    chk("ورسالة الحد فيها الرقم ووقت الرجوع",
+        any("3" in t and "الساعة" in t and "ترجع بعد" in t for t in bot13.texts()),
+        bot13.texts()[-2:])
+finally:
+    vbot.PER_HOUR, vbot.PER_DAY = _ph2, _pd2
+    vbot.users_store._USERS.pop(USER, None)
 
 # --------------------------------------------------------------- 14) البوت بيطلب تحديثات الزراير
 recorder = {}
@@ -1045,6 +1051,90 @@ chk("البث مابيروحش لحساب مش في ALLOWED_USERS",
 # -------------------------------------- 39) /help بتقول إن تيك توك بيروح لخدمة خارجية
 chk("رسالة /help بتقول إن لينكات تيك توك ممكن تتبعت لخدمة خارجية",
     "tikwm" in vbot.HELP and "خدمة خارجية" in vbot.HELP, vbot.HELP[:80])
+
+# -------------------------------------- 40) البوت مفتوح للعامة
+st_open = replace(settings, open_to_all=True)
+b_pub = FakeBot()
+_dl40 = []
+vbot.download = lambda url, st, mode="auto": (_dl40.append(url), [fake_item()])[1]
+vbot.handle(b_pub, st_open, {"message_id": 30, "chat": {"id": 700011},
+                             "from": {"id": 700011, "first_name": "حد جديد"},
+                             "text": "https://www.tiktok.com/@x/video/5"})
+chk("حساب جديد مش في ALLOWED_USERS يقدر ينزّل", len(_dl40) == 1 and bool(b_pub.texts()),
+    (_dl40, b_pub.texts()))
+b_closed = FakeBot()
+_dl40b = []
+vbot.download = lambda url, st, mode="auto": (_dl40b.append(url), [fake_item()])[1]
+vbot.handle(b_closed, settings, {"message_id": 31, "chat": {"id": 700011},
+                                 "from": {"id": 700011}, "text": "https://www.tiktok.com/@x/video/6"})
+chk("من غير OPEN_TO_ALL الحساب الغريب لسه مرفوض",
+    not _dl40b and any("مش متاح" in t for t in b_closed.texts()), b_closed.texts())
+
+# -------------------------------------- 41) حد الساعة وحد اليوم
+_ph, _pd = vbot.PER_HOUR, vbot.PER_DAY
+vbot.PER_HOUR, vbot.PER_DAY = 10, 30
+try:
+    for _ in range(vbot.PER_HOUR):
+        vbot.users_store.note_download(settings, 700012)
+    _limit = vbot.rate_limit_hit(700012)
+    chk("مستخدم عدّى حد الساعة بيترفض برسالة فيها وقت الرجوع",
+        bool(_limit) and "الساعة" in _limit and "ترجع بعد" in _limit, _limit)
+    _day = vbot.rate_limit_hit(700012)
+    chk("الحد محسوب من الستور مش من الذاكرة",
+        vbot.users_store.window(700012)[0] == vbot.PER_HOUR, vbot.users_store.window(700012))
+    b_lim = FakeBot()
+    _dl41 = []
+    vbot.download = lambda url, st, mode="auto": (_dl41.append(url), [fake_item()])[1]
+    vbot.handle(b_lim, st_open, {"message_id": 32, "chat": {"id": 700012},
+                                 "from": {"id": 700012},
+                                 "text": "https://www.tiktok.com/@x/video/7"})
+    chk("الطلب اللي بعد الحد مابينزّلش وبياخد الرسالة",
+        not _dl41 and any("ترجع بعد" in t for t in b_lim.texts()), (_dl41, b_lim.texts()))
+finally:
+    vbot.PER_HOUR, vbot.PER_DAY = _ph, _pd
+
+# -------------------------------------- 42) مستخدم عنده تنزيلين مايفتحش تالت
+vbot._ACTIVE.clear()
+held = [vbot._user_slot(700013) for _ in range(vbot.MAX_PER_USER_ACTIVE)]
+chk("سلوتين للمستخدم الواحد بس", all(held) and vbot._user_slot(700013) is False, vbot._ACTIVE)
+b_act = FakeBot()
+_dl42 = []
+vbot.download = lambda url, st, mode="auto": (_dl42.append(url), [fake_item()])[1]
+vbot.handle(b_act, st_open, {"message_id": 33, "chat": {"id": 700013},
+                             "from": {"id": 700013},
+                             "text": "https://www.tiktok.com/@x/video/8"})
+chk("التالت بيترفض فورًا برسالة «عندك تنزيلين»",
+    not _dl42 and any("تنزيلين شغالين" in t for t in b_act.texts()), b_act.texts())
+vbot._user_slot_free(700013)
+vbot._user_slot_free(700013)
+chk("بعد ما التنزيلين يخلصوا السلوت بيرجع", vbot._ACTIVE.get(700013) is None, vbot._ACTIVE)
+
+# -------------------------------------- 43) إحصاء المستخدم من غير أي محتوى
+_stats = vbot.users_store.stats(700012)
+chk("الستور فيه أول استخدام وآخر استخدام وعدد التنزيلات",
+    bool(_stats.get("first")) and bool(_stats.get("last")) and (_stats.get("downloads") or 0) >= 10,
+    _stats)
+_entry = vbot.users_store._USERS[700012]
+chk("الستور مفيهوش لينكات ولا محتوى",
+    all("http" not in str(v) and "tiktok" not in str(v) for v in _entry.values()), _entry)
+
+# -------------------------------------- 44) زر «شارك البوت» برابط تليجرام الرسمي
+_mk = json.loads(b_start.markups[0][1])
+_share = [b for row in _mk["inline_keyboard"] for b in row if b["text"] == vbot.SHARE_BUTTON]
+chk("زر «شارك البوت» في /start برابط تليجرام الرسمي",
+    bool(_share) and _share[0]["url"].startswith("https://t.me/share/url?url=")
+    and "t.me%2F" + vbot.BOT_USERNAME in _share[0]["url"]
+    and " " not in _share[0]["url"], _share)
+
+# -------------------------------------- 45) مفيش رسالة لحساب ما كلمش البوت
+b_bc2 = FakeBot()
+vbot.handle(b_bc2, st_open,          # البوت مفتوح: أي حساب مسموح، فالاختبار أقوى
+            {"message_id": 40, "chat": {"id": OWNER}, "from": {"id": OWNER},
+             "text": "/broadcast تمام"})
+_targets = {cid for cid, t in b_bc2.sent if t == "تمام"}
+chk("البث بيروح بس للي استخدم البوت فعلًا",
+    _targets and _targets <= set(vbot.users_store.all_ids()), (_targets, vbot.users_store.all_ids()))
+chk("حساب عمره ما كلم البوت مابيوصلهوش حاجة", 700099 not in _targets, _targets)
 
 
 print()
