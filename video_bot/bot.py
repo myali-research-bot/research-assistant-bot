@@ -16,6 +16,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
+import record_delivery
 import tg
 from pathlib import Path
 
@@ -212,9 +213,11 @@ def send_items(bot: tg.Bot, chat_id: int, items, token: str | None = None) -> No
             return
         except tg.TelegramError as error:
             log.warning("ألبوم الصور فشل، هنبعتهم واحدة واحدة: %s", error)
+    results = []
     for item in items:
         markup = keyboard(token) if (token and item.kind == "video") else None
-        send_item(bot, chat_id, item, markup)
+        results.append(send_item(bot, chat_id, item, markup))
+    return all(results) if results else False
 
 
 # --------------------------------------------------------------------------- رسالة الحالة
@@ -277,23 +280,42 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
         status_id = _open_status(bot, chat_id, platform.name_ar)
 
     started = time.time()
+    fp = _fp(settings, chat_id)
+
+    def note(result: str, reason: str = "", item=None) -> None:
+        """سطر واحد لكل تسليم في الستور: الدليل اللي بيتقرا والبوت شغال."""
+        try:
+            record_delivery.record({
+                "fp": fp, "result": result, "reason": reason[:300],
+                "kind": getattr(item, "kind", ""), "mode": mode,
+                "size_mb": round((getattr(item, "size", 0) or 0) / 1048576, 2),
+                "seconds": round(time.time() - started, 1),
+                "platform": getattr(platform, "key", ""),
+            })
+        except Exception:  # noqa: BLE001 - الدليل عمره ما يوقف تسليم
+            log.warning("تسجيل التسليم في الستور فشل", exc_info=True)
+
     try:
         items = _download_with_timeout(url, settings, mode)
     except TooLarge as error:
+        note("فشل", error.user_message)
         _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
         return
     except MediaError as error:
-        log.warning("فشل %s (fp=%s): %s", url, _fp(settings, chat_id), error.detail)
+        log.warning("فشل %s (fp=%s): %s", url, fp, error.detail)
+        note("فشل", error.user_message)
         _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
         return
     except FutureTimeout:
         log.warning("التنزيل عدّى المهلة (%ss): %s", DOWNLOAD_TIMEOUT, url)
+        note("فشل", "تجاوز مهلة التنزيل")
         _close_status(bot, chat_id, status_id,
                       f"⚠️ التنزيل أخد أكتر من {DOWNLOAD_TIMEOUT // 60} دقايق فوقفته. "
                       "جرّب لينك تاني أو ملف أصغر.")
         return
     except Exception:  # noqa: BLE001
         log.exception("خطأ غير متوقع على %s", url)
+        note("فشل", "خطأ غير متوقع")
         _close_status(bot, chat_id, status_id,
                       "⚠️ حصل خطأ غير متوقع وأنا بنزّل اللينك. جرّب تاني.")
         return
@@ -310,7 +332,9 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
                 item.path.unlink(missing_ok=True)
         return
     token = remember(url, bool(first and first.highest), first, settings)
-    send_items(bot, chat_id, items, token)
+    sent = send_items(bot, chat_id, items, token)
+    note("تم" if sent is not False else "فشل", "" if sent is not False else "تليجرام رفض الإرسال",
+         item=first)
     if first is not None and first.note and first.kind != "photo":
         # ليه الجودة أقل؟ السبب يتقال مرة واحدة بعد الملف، مش يتسيب المستخدم يخمّن.
         bot.send_message(chat_id, first.note)
