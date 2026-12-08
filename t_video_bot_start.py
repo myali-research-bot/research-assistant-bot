@@ -119,6 +119,8 @@ env.update({
     "TG_API_URL": "http://127.0.0.1:%d" % port,
     "WORK_DIR": work,
     "KEEP_FILES": "1",
+    # القايمة فاضية = البوت مقفول، فالسويت لازم تحدد الحساب المسموح زي الرن الحي.
+    "ALLOWED_USERS": str(CHAT),
 })
 env.pop("COOKIES_FILE", None)
 

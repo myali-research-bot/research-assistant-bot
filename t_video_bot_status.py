@@ -163,7 +163,7 @@ def final_state(bot, message_id):
 def make_settings():
     base = load_settings(require_token=False)
     return replace(base, work_dir=WORK, max_bytes=49 * 1048576, max_items=4, keep_files=True,
-                   allowed_users=frozenset())
+                   allowed_users=frozenset({USER}))
 
 
 def fake_item(name="video.mp4", kind="video", size=3 * 1048576, note="", highest=False,
@@ -637,6 +637,24 @@ token = json.loads(bot21.first("send_video")[3])["inline_keyboard"][0][0]["callb
 vbot.handle_callback(bot21, settings, callback(f"hd:{token}"))
 chk("زرار دقة أعلى بيكرر سبب الحد بدل ما يقول مفيش أعلى نسخة",
     any("286.5" in t for t in bot21.texts()), bot21.texts())
+
+# ---------------------------------------------------------- 22) قايمة فاضية = البوت مقفول
+bot22 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item()]
+vbot.handle(bot22, replace(settings, allowed_users=frozenset()), message())
+chk("قايمة فاضية: البوت بيرفض ومبينزّلش حاجة",
+    bot22.texts() and "مش متاح" in bot22.texts()[0] and "send_video" not in bot22.methods(),
+    bot22.calls[:3])
+bot23 = FakeBot()
+vbot.handle(bot23, settings, message() | {"from": {"id": USER + 1}})
+chk("حساب مش في القايمة: رفض برضه",
+    bot23.texts() and "مش متاح" in bot23.texts()[0] and "send_video" not in bot23.methods(),
+    bot23.calls[:3])
+bot24 = FakeBot()
+vbot.handle_callback(bot24, replace(settings, allowed_users=frozenset()), callback("hd:zzz"))
+chk("الزرار كمان بيتقفل مع القايمة الفاضية",
+    bot24.texts() and "مش متاح" in bot24.texts()[0], bot24.calls[:3])
+chk("والحساب المسموح بيعدّي عادي", bool(vbot._allowed(settings, USER)) and not vbot._allowed(settings, USER + 1))
 
 print()
 print("checks: %d, failed: 0" % n)

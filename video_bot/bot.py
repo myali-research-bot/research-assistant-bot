@@ -298,6 +298,15 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
 
 
 # --------------------------------------------------------------------------- الأوامر
+def _allowed(settings, user_id) -> bool:
+    """قايمة فاضية = البوت مقفول.
+
+    القايمة الفاضية كانت بتفتح البوت لأي حد على تليجرام: أي شخص يقدر يخلّي
+    البوت ينزّل ويرفع ملفات على حساب صاحبه. الأمان هنا إن الفاضي يقفل، مش يفتح.
+    """
+    return bool(settings.allowed_users) and user_id in settings.allowed_users
+
+
 def handle(bot: tg.Bot, settings, message: dict) -> None:
     """كل رسالة محمية: أي استثناء بيتقال للعميل، واللوب بيكمل."""
     try:
@@ -317,7 +326,7 @@ def _handle(bot: tg.Bot, settings, message: dict) -> None:
     user_id = (message.get("from") or {}).get("id")
     text = (message.get("text") or "").strip()
 
-    if settings.allowed_users and user_id not in settings.allowed_users:
+    if not _allowed(settings, user_id):
         bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
         return
 
@@ -371,7 +380,7 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         log.warning("answerCallbackQuery: %s", error)
     if chat_id is None:
         return
-    if settings.allowed_users and user_id not in settings.allowed_users:
+    if not _allowed(settings, user_id):
         bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
         return
 
@@ -425,6 +434,9 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
 
 def main() -> None:
     settings = load_settings()
+    if not settings.allowed_users:
+        log.error("ALLOWED_USERS فاضي: البوت مقفول ومش هيرد على أي حد. "
+                  "حط رقم الحساب المسموح في ALLOWED_USERS.")
     bot = tg.Bot(settings.token, api_url=settings.api_url)
     me = bot.get_me()
     log.info("شغال باسم @%s عبر %s", me.get("username"), settings.api_url)
