@@ -159,6 +159,18 @@ def is_filler(t):
     n = _norm_filler(t)
     if not n or len(n.split()) > 8: return False
     return n in _FILLER_NORM
+def strip_filler(t):
+    """Drop what an engine writes over music or noise and keep the rest: a line (or a sentence inside a line) that matches
+    the filler list is removed, everything else is left exactly as it came. Returns (kept_text, dropped_units)."""
+    kept, dropped = [], 0
+    for ln in (t or "").split("\n"):
+        s = ln.strip()
+        if not s: kept.append(ln); continue
+        segs = [x for x in re.split(r"(?<=[.!?\u061F\u2026])\s+", s) if x.strip()]
+        if segs and all(is_filler(x) for x in segs):
+            dropped += 1; continue
+        kept.append(ln)
+    return "\n".join(kept), dropped
 def check(txt, dur):
     """Honest quality flags for one transcribed part. score 0 = nothing suspicious."""
     t = txt or ""
@@ -246,6 +258,8 @@ def stt_text(res, dur=0.0):
         ns, cr, lp = s.get("no_speech_prob"), s.get("compression_ratio"), s.get("avg_logprob")
         if (isinstance(ns, (int, float)) and ns >= NO_SPEECH) or (isinstance(cr, (int, float)) and cr >= BAD_COMPRESSION):
             dropped += 1; continue
+        if is_filler(t):
+            dropped += 1; continue     # a caption line the engine wrote over music, not something the speaker said
         if isinstance(lp, (int, float)) and lp <= LOW_LOGPROB:
             unsure += 1
             if UNCLEAR not in t: t = (t + " " + UNCLEAR).strip()
@@ -303,6 +317,12 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
         if ftxt:
             ftxt = _strip_repeat(ftxt, ctx); fl, sc = check(ftxt, dur); best = (cleanup(ftxt), fl, sc, "fallback")
     txt, fl, sc, m = best
+    if txt:
+        _kept, _dropped = strip_filler(txt)
+        if _dropped:
+            if not _kept.strip(): return "", {"filler": 1}, 99, m     # nothing but engine filler: no speech to hand over
+            txt = _kept
+            fl, sc = check(txt, dur)
     if not txt and stt_answered:
         # the speech engine answered and had nothing to write: that is a recording with no speech, not a broken service
         return "", {"empty": 1}, 99, "stt:" + stt_model

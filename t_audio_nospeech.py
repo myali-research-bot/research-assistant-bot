@@ -39,7 +39,7 @@ ok(len(CALLED) >= 2 and bool(r) and bool((r.get("text") or "").strip()) and not 
    "a second engine still writes what the first one heard as silence", (CALLED, r))
 CALLED.clear(); EMPTY.clear()
 
-RET = {"text": "", "raise": False}
+RET = {"text": "", "raise": False, "segs": None}
 llm = types.ModuleType("llm")
 class LLMError(Exception): pass
 class CapacityError(Exception): pass
@@ -50,7 +50,11 @@ llm.on_wait = [None]
 llm.stt_ready = lambda: True
 def _stt(media, timeout=0):
     if RET["raise"]: raise RuntimeError("engine down")
-    segs = [{"text": RET["text"], "no_speech_prob": 0.0, "avg_logprob": -0.2}] if RET["text"] else [{"text": "", "no_speech_prob": 0.98}]
+    if RET.get("segs"):
+        segs = [{"text": x, "no_speech_prob": 0.0, "avg_logprob": -0.2} for x in RET["segs"]]
+        RET["text"] = " ".join(RET["segs"])
+    else:
+        segs = [{"text": RET["text"], "no_speech_prob": 0.0, "avg_logprob": -0.2}] if RET["text"] else [{"text": "", "no_speech_prob": 0.98}]
     return {"text": RET["text"], "model": "whisper-large", "segments": segs}
 llm.stt_transcribe = _stt
 llm.audio_try = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no generative engine in this test"))
@@ -117,15 +121,36 @@ ok(not CALLS, "a no-speech answer from the engine never reaches a generative mod
 ok(any(NOSPEECH in m for m in msgs), "and it is answered as no speech", msgs)
 ok(n == 0, "nothing is delivered for a no-speech answer", n)
 
-# the engine's other favourite lines: what a music or noise clip gets captioned with, and it is not a transcript
-HALL = ["ترجمة نانسي قنقر", "الترجمة نانسي قنقر", "ترجمة نانسي", "نانسي قنقر", "لا تنسوا الاشتراك",
-        "لا تنسى الاشتراك في القناة", "أهلاً بكم في قناتي", "مرحباً بكم في قناتي", "الموسيقى الهادئة",
-        "subscribe to my channel", "like and subscribe", "لايك واشتراك"]
-for _h in HALL:
+# every line in the engine-filler list must actually be recognised: no entry may be in the list and unchecked
+for _h in sorted(tq._FILLER_TXT):
     fl, sc = tq.check(_h, 30.0)
     ok(bool(fl.get("filler")), "a known engine hallucination is never a transcript: %s" % _h[:26], fl)
+# and no entry may be longer than the 8-word ceiling `is_filler` enforces, or it would be ignored in silence
+_too_long = [x for x in tq._FILLER_TXT if len(tq._words(x)) > 8]
+ok(not _too_long, "no filler line is longer than the 8-word ceiling is_filler enforces", _too_long)
 fl, sc = tq.check("السلام عليكم، عايز أعرف سعر البحث", 30.0)
 ok(not fl.get("filler"), "real speech is still not called filler", fl)
+
+# the matching is line by line: the filler goes, the real words stay, and only a part with nothing left is silent
+_sf = getattr(tq, "strip_filler", lambda t: (t, 0))   # the old tree has no strip: the checks below must fail there, not crash
+_kept, _dropped = _sf("الموسيقى الهادئة\nعايز أعرف سعر البحث بكرة")
+ok(_dropped == 1 and _kept.strip() == "عايز أعرف سعر البحث بكرة", "a filler line is dropped and the real line stays", (_kept, _dropped))
+_kept, _dropped = _sf("الموسيقى الهادئة\nلا تنسوا الاشتراك\nsubscribe to my channel")
+ok(_dropped == 3 and not _kept.strip(), "a part of nothing but filler lines has nothing left", (_kept, _dropped))
+_kept, _dropped = _sf("الموسيقى الهادئة. الموسيقى الهادئة")
+ok(_dropped == 1 and not _kept.strip(), "the same filler repeated in one line is dropped too", (_kept, _dropped))
+
+# and the same through the live path: a caption segment over music never reaches the customer
+RET["segs"] = ["الموسيقى الهادئة", "عايز أعرف سعر البحث بكرة الصبح"]
+n, msgs = run("")
+RET["segs"] = None
+ok(not any("الموسيقى الهادئة" in m for m in msgs), "a caption segment is never delivered as the customer's words", msgs)
+ok(any("عايز أعرف سعر البحث بكرة الصبح" in m for m in msgs), "the real segment in the same part is still delivered", msgs)
+RET["segs"] = ["الموسيقى الهادئة", "لا تنسوا الاشتراك", "subscribe to my channel"]
+n, msgs = run("")
+RET["segs"] = None
+ok(n == 0, "a part of nothing but caption segments delivers nothing", (n, msgs))
+ok(any(NOSPEECH in m for m in msgs), "and it is answered as no speech, not as a failure", msgs)
 
 print()
 print("ALL AUDIO NO-SPEECH CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
