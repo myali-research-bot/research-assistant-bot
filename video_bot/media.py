@@ -643,7 +643,7 @@ def _direct_file(url: str, settings, platform: Platform) -> list[Item]:
         return []
 
 
-def _to_audio(item: Item, settings) -> Item:
+def _to_audio(item: Item, settings, keep_source: bool = False) -> Item:
     """فيديو اتنزّل والعميل عايز الصوت: نفصل الصوت بـffmpeg بدل ما نقول مش قادر."""
     if item.kind == "audio":
         return item
@@ -658,7 +658,8 @@ def _to_audio(item: Item, settings) -> Item:
     if size > settings.max_bytes:
         target.unlink(missing_ok=True)
         raise TooLarge(size, settings.max_bytes, is_local=settings.is_local)
-    item.path.unlink(missing_ok=True)
+    if not keep_source:
+        item.path.unlink(missing_ok=True)
     return Item(path=target, kind="audio", title=item.title, platform=item.platform,
                 size=size, duration=item.duration, note=item.note, highest=item.highest)
 

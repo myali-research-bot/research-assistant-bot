@@ -293,17 +293,42 @@ chk("زرار دقة أعلى بينزّل بأعلى نسخة (وضع hd)", "hd
 chk("وبيبعت الفيديو تاني بعد التنزيل", bot10.methods().count("send_video") == 2, bot10.methods())
 chk("وبيرد على الزرار عشان السبينر يقف", "answer_callback_query" in bot10.methods(), bot10.methods())
 
-# --------------------------------------------------------------- 11) زرار الصوت
+# --------------------------------------------------------------- 11) زرار الصوت: من الملف المحفوظ
 bot11 = FakeBot()
-modes = []
-vbot.download = lambda url, st, mode="auto": (modes.append(mode),
-                                              [fake_item("a.mp3", "audio") if mode == "audio"
-                                               else fake_item()])[1]
+vbot.download = lambda url, st, mode="auto": [fake_item("clip11.mp4")]
 vbot.handle(bot11, settings, message())
 token = json.loads(bot11.first("send_video")[3])["inline_keyboard"][0][1]["callback_data"].split(":")[1]
+
+def blocked(url, st, mode="auto"):
+    raise media.MediaError(media.MESSAGES["blocked"], "network blocked in test")
+
+vbot.download = blocked
+made = []
+
+def fake_to_audio(item, st, keep_source=False):
+    target = item.path.with_suffix(".mp3")
+    target.write_bytes(b"ID3" + b"x" * 2000)
+    made.append((str(item.path), keep_source))
+    return media.Item(path=target, kind="audio", title="صوت", platform="تيك توك", size=2000)
+
+vbot._to_audio = fake_to_audio
 vbot.handle_callback(bot11, settings, callback(f"au:{token}"))
-chk("زرار الصوت بينزّل بوضع audio", "audio" in modes, modes)
-chk("وبيبعت الصوت كـaudio", bot11.first("send_audio") is not None, bot11.calls)
+chk("زرار الصوت بيستخرج الصوت من الملف المحفوظ، من غير أي نداء للمنصة",
+    bot11.first("send_audio") is not None and bool(made), (bot11.calls, made))
+chk("والصوت طالع من ملف محفوظ عندنا (مش لينك المنصة)",
+    bool(made) and "keep" in made[0][0] and made[0][1] is True, made)
+
+# --------------------------------------------------------------- 11ب) الملف المحفوظ راح
+bot11b = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item("clip11b.mp4")]
+vbot.handle(bot11b, settings, message())
+token = json.loads(bot11b.first("send_video")[3])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+Path(vbot._JOBS[token]["path"]).unlink()
+vbot.download = blocked
+vbot.handle_callback(bot11b, settings, callback(f"au:{token}"))
+chk("لو الملف المحفوظ راح: رسالة صريحة من غير ما نرجع للمنصة",
+    any("اتمسح عندي" in t for t in bot11b.texts()), bot11b.texts())
+chk("ومفيش محاولة تنزيل جديدة خالص", bot11b.methods().count("send_video") == 1, bot11b.methods())
 
 # --------------------------------------------------------------- 12) زرار قديم/لينك مش محفوظ
 bot12 = FakeBot()

@@ -13,7 +13,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 import tg
-from media import MediaError, TooLarge, cleanup, download
+from pathlib import Path
+
+from media import Item, MediaError, TooLarge, _to_audio, cleanup, download
 from platforms import detect, extract_url
 from settings import load_settings
 
@@ -83,13 +85,47 @@ def rate_note(user_id) -> None:
 
 
 # --------------------------------------------------------------------------- الزراير
-def remember(url: str, highest: bool) -> str:
+def store_file(item, settings) -> str | None:
+    """بينقل الملف لمجلد محفوظ: الزراير بتشتغل من الملف ده، مش من المنصة تاني."""
+    try:
+        keep = settings.work_dir / "keep"
+        keep.mkdir(parents=True, exist_ok=True)
+        target = keep / f"{int(time.time())}-{item.path.name}"
+        item.path.replace(target)
+        return str(target)
+    except OSError as error:
+        log.warning("حفظ الملف للزراير فشل: %s", error)
+        return None
+
+
+def prune_stored(settings, older_than: float = _JOB_TTL) -> None:
+    """بيمسح الملفات المحفوظة القديمة (نفس عمر الزراير)."""
+    keep = settings.work_dir / "keep"
+    if not keep.is_dir():
+        return
+    now = time.time()
+    for path in keep.glob("*"):
+        try:
+            if path.is_file() and now - path.stat().st_mtime > older_than:
+                path.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def remember(url: str, highest: bool, item=None, settings=None) -> str:
     """بيدّي اللينك رمز قصير، والزرار بيشيل الرمز مش اللينك (تليجرام بيحدد بيانات الزرار بـ64 بايت)."""
     now = time.time()
     for key in [k for k, v in _JOBS.items() if now - v["ts"] > _JOB_TTL]:
         _JOBS.pop(key, None)
     token = secrets.token_hex(4)
-    _JOBS[token] = {"url": url, "highest": highest, "ts": now}
+    job = {"url": url, "highest": highest, "ts": now, "path": None, "kind": None,
+           "title": "", "platform": "", "size": 0, "duration": None}
+    if item is not None and settings is not None:
+        stored = store_file(item, settings)
+        if stored:
+            job.update(path=stored, kind=item.kind, title=item.title, platform=item.platform,
+                       size=item.size, duration=item.duration)
+    _JOBS[token] = job
     return token
 
 
@@ -209,12 +245,17 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto") -
     # التنزيل نجح: رسالة الحالة تتشال قبل ما الملف يتبعت، ومفيش أي أثر ليها في الشات.
     _close_status(bot, chat_id, status_id)
 
-    token = remember(url, bool(items and items[0].highest))
+    first = items[0] if items else None
+    token = remember(url, bool(first and first.highest), first, settings)
     send_items(bot, chat_id, items, token)
 
-    for item in items:
+    # الفيديو/الصوت اللي اتبعت بيتحفظ (مش بيتمسح): الزراير بتشتغل منه من غير ما نرجع للمنصة.
+    for item in items[1:]:
         if not settings.keep_files:
             item.path.unlink(missing_ok=True)
+    if first is not None and not settings.keep_files and not _JOBS.get(token, {}).get("path"):
+        first.path.unlink(missing_ok=True)
+    prune_stored(settings)
     log.info("خلصت %s من %s في %.1f ثانية (%d ملف، وضع %s)", url, platform.key,
              time.time() - started, len(items), mode)
 
@@ -305,6 +346,33 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
 
     if action == "hd" and job.get("highest"):
         bot.send_message(chat_id, "دي أعلى دقة متاحة للفيديو ده.")
+        return
+
+    stored = job.get("path")
+    if not stored or not Path(stored).is_file():
+        # الملف المحفوظ راح (إعادة تشغيل أو انتهاء صلاحية): بنقولها صريحة بدل ما نرجع لمنصة بتحجبنا.
+        bot.send_message(chat_id, "الملف اللي نزّلته قبل كده اتمسح عندي. ابعت اللينك تاني وأنا أنزّله من جديد.")
+        return
+
+    if action == "au":
+        # الصوت من الملف اللي عندنا: مفيش أي نداء للمنصة.
+        limited = rate_limit_hit(user_id)
+        if limited:
+            bot.send_message(chat_id, limited)
+            return
+        rate_note(user_id)
+        source = Item(path=Path(stored), kind=job.get("kind") or "video",
+                            title=job.get("title") or "", platform=job.get("platform") or "",
+                            size=int(job.get("size") or 0), duration=job.get("duration"))
+        bot.send_chat_action(chat_id, "upload_voice")
+        try:
+            audio = _to_audio(source, settings, keep_source=True)
+        except MediaError as error:
+            bot.send_message(chat_id, f"⚠️ {error.user_message}")
+            return
+        send_item(bot, chat_id, audio)
+        if not settings.keep_files:
+            audio.path.unlink(missing_ok=True)
         return
 
     limited = rate_limit_hit(user_id)
