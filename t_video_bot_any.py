@@ -595,6 +595,40 @@ except media.MediaError as error:
 chk("فيديو من غير أي مسار صوت: لسه بيقول مفيهوش صوت",
     _silent_err is not None and _silent_err.user_message == media.MESSAGES["no_audio_track"],
     _silent_err)
+# ------------------------------- 7) رسالة الحد بتقول الحجم الحقيقي مش رقم الحد
+class _Big(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(100 * 1024 * 1024))
+        self.end_headers()
+        try:
+            for _ in range(24):
+                self.wfile.write(b"z" * 65536)
+                self.wfile.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def log_message(self, *a):
+        pass
+
+
+_big = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Big)
+threading.Thread(target=_big.serve_forever, daemon=True).start()
+_small = replace(SET, max_bytes=1048576)
+_big_err = None
+media._open = lambda req, timeout=45: urllib.request.urlopen(req, timeout=timeout)
+try:
+    media._download_direct("http://127.0.0.1:%d/big.mp4" % _big.server_address[1],
+                           "video", _small, PLAT)
+except media.MediaError as error:
+    _big_err = error
+finally:
+    media._open = _real_open
+    _big.shutdown()
+chk("رسالة الحد بتقول الحجم الحقيقي (100 ميجا) مش الحد (1 ميجا)",
+    isinstance(_big_err, media.TooLarge) and _big_err.size == 100 * 1024 * 1024
+    and "100" in _big_err.user_message,
+    (getattr(_big_err, "size", None), getattr(_big_err, "user_message", "")))
 
 
 print()

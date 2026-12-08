@@ -267,7 +267,7 @@ def _params(settings, **extra):
         "no_warnings": True,
         "noprogress": True,
         "nocheckcertificate": True,
-        "socket_timeout": 30,
+        "socket_timeout": max(5, min(30, int(_deadline_left() or 30))),
         "retries": 3,
         "extractor_retries": 2,
         "outtmpl": str(settings.work_dir / "%(id).50s.%(ext)s"),
@@ -1026,8 +1026,10 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
                 if handle.tell() > settings.max_bytes:
                     handle.close()
                     target.unlink(missing_ok=True)
-                    raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
-                                   is_local=settings.is_local)
+                    # الحجم اللي في الرسالة هو اللي السيرفر قال عليه، مش رقم الحد:
+                    # "الملف 100 ميجا والحد 49" مش "الملف 49 ميجا والحد 49".
+                    raise TooLarge(_declared_length(response) or settings.max_bytes + 1,
+                                   settings.max_bytes, link, is_local=settings.is_local)
     except BaseException:
         # مهلة أو شبكة أو أي حاجة: مفيش نص ملف يفضل على القرص
         target.unlink(missing_ok=True)
@@ -1204,17 +1206,24 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
 
 
 # --------------------------------------------------------------------------- تنظيف
-def cleanup(settings, older_than_seconds: int = 3600) -> None:
-    """بيمسح الملفات القديمة ومجلدات job-* كلها.
+def cleanup(settings, older_than_seconds: int = 3600, all_jobs: bool = False) -> None:
+    """بيمسح الملفات القديمة، ومجلدات job-* اللي بقالها أكتر من المهلة.
 
-    البوت بيعيد تشغيل نفسه على مؤقت، وأي نص تنزيل في مجلد job-* من رن قديم
-    (قتل، OOM، نشر) بيقعد على القرص للأبد. في بداية التشغيل مفيش حاجة شغالة،
-    فمسح job-* بلا شرط عمر.
+    كان بيمسح job-* بلا شرط عمر، واللوب بينده cleanup بعد كل دفعة تحديثات — يعني
+    كان بيمسح مجلد التنزيل الشغال من تحته (وأي رسالة جديدة من أي مستخدم بتمسح
+    تنزيلات الكل فورًا). دلوقتي العمر شرط، و`all_jobs=True` في بداية التشغيل بس:
+    ساعتها مفيش تنزيل شغال أصلًا، وأي job-* قديم من رن اتقتل بيتشال.
     """
     work = settings.work_dir
     now = time.time()
     for entry in list(work.glob("job-*")):
         try:
+            if not all_jobs:
+                try:
+                    if now - entry.stat().st_mtime <= older_than_seconds:
+                        continue   # التنزيل ده شغال دلوقتي — إيدك بعيد
+                except OSError:
+                    continue
             if entry.is_dir():
                 shutil.rmtree(entry, ignore_errors=True)
             else:

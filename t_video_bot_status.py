@@ -333,6 +333,19 @@ chk("لما التنزيل العالي يرجّع نفس الملف: بيقول
     bot10c.methods().count("send_video") == 1 and any("أعلى دقة" in t for t in bot10c.texts()),
     (bot10c.methods(), bot10c.texts()))
 
+# ------------------------------------------- 10ج) نفس الملف رجع بسبب الحد => يقول السبب
+bot10d = FakeBot()
+vbot.download = lambda url, st, mode="auto": [
+    fake_item("same10b.mp4", highest=False,
+              note="أعلى نسخة كانت 120.0 ميجا وأكبر من حد الإرسال (49.0 ميجا)")]
+vbot.handle(bot10d, settings, message())
+token = json.loads(bot10d.first("send_video")[3])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+vbot.handle_callback(bot10d, settings, callback(f"hd:{token}"))
+chk("لما نفس الملف يرجع بسبب الحد: بيقول الحد مش \"مفيش نسخة أعلى\"",
+    any("حد الإرسال" in t for t in bot10d.texts())
+    and not any("مفيش نسخة أعلى" in t for t in bot10d.texts()),
+    bot10d.texts())
+
 # --------------------------------------------------------------- 11) زرار الصوت: من الملف المحفوظ
 bot11 = FakeBot()
 vbot.download = lambda url, st, mode="auto": [fake_item("clip11.mp4")]
@@ -738,6 +751,82 @@ vbot.handle(bot28, settings, message())
 chk("تسليم فاشل: نتيجته فشل ومعاه السبب",
     len(_seen) == 1 and _seen[0].get("result") == "فشل" and _seen[0].get("reason"), _seen)
 vbot.record_delivery.record = _orig_record
+# ----------------------------------------------------- 22) سقف مكان الملفات المحفوظة
+_keep_work = Path(tempfile.mkdtemp())
+_keep = _keep_work / "keep"
+_keep.mkdir(parents=True, exist_ok=True)
+_old = _keep / "old-keep.mp4"
+_old.write_bytes(b"o" * 40)
+_new = _keep / "new-keep.mp4"
+_new.write_bytes(b"n" * 40)
+os.utime(_old, (time.time() - 7200, time.time() - 7200))
+_cap_before = vbot._KEEP_MAX_BYTES
+vbot._KEEP_MAX_BYTES = 50
+try:
+    vbot.prune_stored(replace(settings, work_dir=_keep_work))
+finally:
+    vbot._KEEP_MAX_BYTES = _cap_before
+chk("سقف keep/: الأقدم بيتشال والجديد بيفضل",
+    not _old.exists() and _new.exists(), sorted(p.name for p in _keep.glob("*")))
+
+# -------------------------------------- 23) زرار جرّب تاني بيعيد المحاولة فعلاً
+_rt_bot = FakeBot()
+_rt_calls = []
+vbot.download = lambda url, st, mode="auto": (_rt_calls.append(mode), [fake_item("retry23.mp4")])[1]
+_rt_tok = vbot.remember("https://site.test/v23.mp4", False, None, settings, USER)
+vbot._handle_callback(_rt_bot, settings, callback("rt:" + _rt_tok))
+chk("زرار جرّب تاني بيعيد المحاولة (مش الملف اتمسح لملف عمره ما اتنزّل)",
+    len(_rt_calls) == 1 and not any("اتمسح" in t for t in _rt_bot.texts()),
+    (_rt_calls, _rt_bot.texts()))
+
+# -------------------------------------- 24) توكن مستخدم مايشتغلش لحساب تاني
+_other_id = USER + 777
+_other_settings = replace(settings, allowed_users=set(settings.allowed_users) | {_other_id})
+_own_bot = FakeBot()
+_own_calls = []
+vbot.download = lambda url, st, mode="auto": (_own_calls.append(mode), [fake_item("own24.mp4")])[1]
+_own_tok = vbot.remember("https://site.test/v24.mp4", False, None, settings, USER)
+_own_allowed = vbot._allowed(_other_settings, _other_id)
+vbot._handle_callback(_own_bot, _other_settings, callback("hd:" + _own_tok, user=_other_id))
+chk("توكن مستخدم تاني: مفيش إعادة تنزيل ولا ملف بيتبعت لغيره",
+    _own_allowed and not _own_calls and any("مش بتاعتك" in t for t in _own_bot.texts()),
+    (_own_allowed, _own_calls, _own_bot.texts()))
+
+# -------------------------------------- 25) الطلب اللي عدّى مهلته بيتلغي وهو في الطابور
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+_old_timed, _old_timeout, _old_slack = vbot._TIMED, vbot.DOWNLOAD_TIMEOUT, vbot._TIMEOUT_SLACK
+_started = []
+
+
+def _stuck(url, st, mode="auto"):
+    _started.append(url)
+    time.sleep(1.0)
+    return []
+
+
+vbot.download = _stuck
+vbot._TIMED = ThreadPoolExecutor(max_workers=1)
+vbot.DOWNLOAD_TIMEOUT = 0.2
+vbot._TIMEOUT_SLACK = 0.2
+_errs = []
+
+
+def _call(u):
+    try:
+        vbot._download_with_timeout(u, settings, "auto")
+    except Exception as error:  # noqa: BLE001
+        _errs.append(type(error).__name__)
+
+
+_ts = [threading.Thread(target=_call, args=(u,)) for u in ("a", "b")]
+for _t in _ts:
+    _t.start()
+for _t in _ts:
+    _t.join(8)
+vbot._TIMED, vbot.DOWNLOAD_TIMEOUT, vbot._TIMEOUT_SLACK = _old_timed, _old_timeout, _old_slack
+chk("طلب عدّى مهلته بيتلغي وهو لسه في الطابور (مش بينفّذ بعد الفشل)",
+    len(_started) == 1 and len(_errs) == 2, (_started, _errs))
+
 
 print()
 print("checks: %d, failed: 0" % n)
