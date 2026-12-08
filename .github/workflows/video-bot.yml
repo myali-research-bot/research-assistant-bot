@@ -56,22 +56,25 @@ jobs:
       - name: سيرفر Bot API محلي
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TELEGRAM_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
           if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
+            # البوت ميقفش أبدًا: بنرجع للـAPI العام بحد 50 ميجا، بس بصوت عالي.
             echo "::error::مفيش api_id/api_hash — السيرفر المحلي مش هينزل، والبوت هيشتغل على api.telegram.org بحد 50 ميجا"
-            exit 1
+            exit 0
           fi
           mkdir -p data/bot-api
-          # السيرفر الرسمي بياخد الـapi id/hash كـarguments، مش متغيرات بيئة:
-          # تمريرهم كـenv كان بيسيب الكونتينر يموت في صمت، والبوت يرجع للـAPI العام.
+          # نفس الاستدعاء اللي بوت الأكاديمي بيستخدمه وبيشتغل: الصورة بتقرا api id/hash
+          # و TELEGRAM_LOCAL من متغيرات البيئة. الاسم القديم للسيكرت كان غلط
+          # (secrets.TELEGRAM_API_HASH مش موجود)، فالقيم كانت بتوصل فاضية والكونتينر مايقومش.
           docker run -d --name video-bot-api -p 8081:8081 \
             -v "$PWD/data/bot-api:/var/lib/telegram-bot-api" \
-            aiogram/telegram-bot-api:latest \
-            --api-id "$TELEGRAM_API_ID" --api-hash "$TELEGRAM_API_HASH" \
-            --local --http-port 8081 --dir /var/lib/telegram-bot-api
-          sleep 3
+            -e TELEGRAM_API_ID -e TELEGRAM_API_HASH -e TELEGRAM_LOCAL=1 \
+            -e TELEGRAM_VERBOSITY=2 \
+            aiogram/telegram-bot-api:latest
+          sleep 5
           docker ps -a --filter name=video-bot-api --format '{{.Status}}' || true
+          docker logs video-bot-api 2>&1 | tail -20 || true
 
       - name: التأكد إن السيرفر المحلي شغال
         id: api
@@ -89,9 +92,9 @@ jobs:
           echo "url=" >> "$GITHUB_OUTPUT"
           # الفشل لازم يبان فاشل: الخطوة دي كانت بتخرج بنجاح وهي راجعة للـAPI العام،
           # فأي حد يقرا "success" يفتكر السيرفر شغال والحد 2000 ميجا وهو 50.
-          echo "::error::السيرفر المحلي مش شغال — البوت هينزل بحد 50 ميجا بدل 2000"
+          echo "::error::السيرفر المحلي مش شغال — البوت هينزل بحد 50 ميجا بدل 2000 (الرن مكمل، مش فاشل)"
           docker logs video-bot-api 2>&1 | tail -40 || true
-          exit 1
+          exit 0
 
       - name: تشغيل البوت
         id: bot

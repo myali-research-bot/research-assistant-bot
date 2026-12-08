@@ -513,7 +513,10 @@ def main() -> None:
                   "حط رقم الحساب المسموح في ALLOWED_USERS.")
     bot = tg.Bot(settings.token, api_url=settings.api_url)
     me = bot.get_me()
-    log.info("شغال باسم @%s عبر %s", me.get("username"), settings.api_url)
+    # السطر ده هو الدليل الوحيد على أي API البوت شغال عليه: لازم يقول الحقيقة دايمًا.
+    where = "سيرفر محلي" if settings.is_local else "API عام"
+    log.info("شغال باسم @%s عبر %s — %s، حد الإرسال %d ميجا", me.get("username"),
+             settings.api_url, where, settings.max_bytes // 1048576)
     # القايمة بتتظبط مع كل تشغيل: أي أمر قديم مش موجود بيتشال، و/start بيفضل الأول.
     try:
         bot.set_my_commands(COMMANDS)
