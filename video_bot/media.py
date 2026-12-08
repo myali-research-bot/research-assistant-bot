@@ -6,8 +6,12 @@
 from __future__ import annotations
 
 import html as html_lib
+import http.client
 import re
+import socket
+import ssl
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -33,6 +37,20 @@ class MediaError(Exception):
         super().__init__(detail or user_message)
         self.user_message = user_message
         self.detail = detail
+
+
+# رسايل مسار التحميل: مكان واحد، ومن غير أي ذكر لكوكيز أو تسجيل دخول.
+# اللي بيحصل إن المنصة بترفض السيرفر أو اللينك مش مدعوم، والحل إنه يرفع الملف بنفسه.
+MESSAGES = {
+    "blocked": "المنصة رافضة السيرفر بتاعنا دلوقتي. ارفع الفيديو من جهازك وأنا أشتغل عليه.",
+    "unknown": "مش عارف أنزّل اللينك ده، ارفع الفيديو من جهازك.",
+    "no_media": "اللينك مفيهوش فيديو أو صور أقدر أنزلها.",
+    "nothing": "مش قادر أنزّل أي حاجة من اللينك ده.",
+    "no_version": "مفيش نسخة قابلة للتنزيل من اللينك ده.",
+    "no_file": "مش قادر أنزّل الملف من اللينك ده.",
+    "empty": "الملف اللي طلع من الصفحة فاضي.",
+    "not_video": "اللينك رجّع صفحة مش فيديو.",
+}
 
 
 class TooLarge(MediaError):
@@ -157,18 +175,21 @@ def download(url: str, settings, mode: str = "auto") -> list[Item]:
 
     if info is None and platform.html_fallback:
         # بنقبل صورة من الصفحة بس لو المكتبة مش عارفة المنصة خالص.
-        # لو المنصة معروفة وفشلت (تسجيل دخول/محتوى متشال) فالصورة هتكون نتيجة مضللة.
+        # لو المنصة معروفة وفشلت (حجب/محتوى متشال) فالصورة هتكون نتيجة مضللة.
         allow_images = isinstance(failure, yt_dlp.utils.UnsupportedError)
         items = _html_fallback(url, settings, platform, allow_images=allow_images)
         if items:
             return items
 
     if info is None:
+        items = _api_fallback(url, settings, platform, mode)
+        if items:
+            return items
         raise _explain(failure, platform, url, settings)
 
     entries = _flatten(info, settings.max_items)
     if not entries:
-        raise MediaError("اللينك مفيهوش فيديو أو صور أقدر أنزلها.")
+        raise MediaError(MESSAGES["no_media"])
 
     items: list[Item] = []
     for entry in entries:
@@ -180,7 +201,7 @@ def download(url: str, settings, mode: str = "auto") -> list[Item]:
             if len(entries) == 1:
                 raise
     if not items:
-        raise MediaError("مش قادر أنزّل أي حاجة من اللينك ده.")
+        raise MediaError(MESSAGES["nothing"])
     return items
 
 
@@ -296,7 +317,7 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
 
     candidates = _candidates(entry, audio_only)
     if not candidates:
-        raise MediaError("مفيش نسخة قابلة للتنزيل من اللينك ده.")
+        raise MediaError(MESSAGES["no_version"])
 
     for cand in candidates[:6]:
         try:
@@ -313,7 +334,7 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
         path.unlink(missing_ok=True)
         raise TooLarge(size, settings.max_bytes, url, is_local=settings.is_local)
 
-    raise MediaError("مش قادر أنزّل الملف من اللينك ده.")
+    raise MediaError(MESSAGES["no_file"])
 
 
 def _is_image(entry: dict) -> bool:
@@ -427,13 +448,28 @@ def _html_fallback(url: str, settings, platform: Platform,
     return items
 
 
-def _download_direct(link: str, kind: str, settings, platform: Platform) -> Item:
+def _looks_like_video(path: Path) -> bool:
+    """أول بايتات الملف: MP4 فيها ftyp، وMKV/WebM بتبدأ بـEBML. صفحة HTML مش فيديو."""
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(16)
+    except OSError:
+        return False
+    return b"ftyp" in head or head[:4] == b"\x1aE\xdf\xa3"
+
+
+def _download_direct(link: str, kind: str, settings, platform: Platform, title: str = "",
+                     referer: str = "", require_video: bool = False,
+                     duration: float | None = None) -> Item:
     ext = "mp4" if kind == "video" else "jpg"
     guess = Path(urllib.parse.urlsplit(link).path).suffix.lower().lstrip(".")
     if guess and len(guess) <= 4:
         ext = guess
     target = settings.work_dir / f"og-{int(time.time() * 1000)}.{ext}"
-    request = urllib.request.Request(link, headers={"User-Agent": UA})
+    headers = {"User-Agent": UA}
+    if referer:
+        headers["Referer"] = referer
+    request = urllib.request.Request(link, headers=headers)
     with urllib.request.urlopen(request, timeout=90) as response, target.open("wb") as handle:
         while chunk := response.read(1024 * 256):
             handle.write(chunk)
@@ -445,55 +481,87 @@ def _download_direct(link: str, kind: str, settings, platform: Platform) -> Item
     size = target.stat().st_size
     if size < 10_000:
         target.unlink(missing_ok=True)
-        raise MediaError("الملف اللي طلع من الصفحة فاضي.")
+        raise MediaError(MESSAGES["empty"])
+    if require_video and not _looks_like_video(target):
+        target.unlink(missing_ok=True)
+        raise MediaError(MESSAGES["not_video"])
     item_kind = "video" if kind == "video" and ext in VIDEO_EXTS else "photo"
-    return Item(path=target, kind=item_kind, title=platform.name_ar,
-                platform=platform.name_ar, size=size)
+    return Item(path=target, kind=item_kind, title=title or platform.name_ar,
+                platform=platform.name_ar, size=size, duration=duration)
+
+
+# --------------------------------------------------------------------------- خطة المصدر العام
+def _api_fallback(url: str, settings, platform: Platform, mode: str) -> list[Item]:
+    """لما yt-dlp يفشل: مصدر استخراج عام بيرجع لينك مباشر، والبوت بينزّله بنفسه.
+
+    تيك توك بترفض طلب الصفحة من سيرفرات كتير، وده مش محتاج كوكيز ولا تسجيل دخول.
+    أي فشل هنا بيرجع [] عشان الرسالة العادية تتقال، ومش بيوقف التنزيل.
+    """
+    if mode == "audio" or settings.max_items < 1:
+        return []
+    try:
+        import direct_api
+
+        found = direct_api.lookup(url, platform)
+    except Exception:  # noqa: BLE001 - خطة اختيارية
+        return []
+    if not found or not found.get("link"):
+        return []
+    try:
+        item = _download_direct(
+            found["link"], "video", settings, platform,
+            title=found.get("title") or "",
+            referer="https://www.tiktok.com/" if platform.key == "tiktok" else "",
+            require_video=True,
+            duration=found.get("duration"),
+        )
+    except Exception:  # noqa: BLE001
+        return []
+    if found.get("watermark"):
+        item.note = "نسخة بواترمارك"
+    return [item]
 
 
 # --------------------------------------------------------------------------- شرح الأخطاء
-_AUTH = ("sign in", "log in", "login", "authentication", "cookies", "not a bot",
-         "confirm you", "private", "members-only", "members only", "subscriber",
-         "registered users", "age-restricted", "requires authentication")
-_GONE = ("unavailable", "removed", "deleted", "does not exist", "not found", "404",
-         "no video")
-_GEO = ("not available in your country", "geo", "blocked in your")
-_RATE = ("429", "too many requests", "rate limit")
+# بنصنّف بنوع الاستثناء نفسه، مش بكلمة في نصه: المطابقة بالكلمات كانت بتقرا boilerplate من
+# yt-dlp ("Confirm you are on the latest version") على إنه تسجيل دخول، فتقول للعميل حاجة غلط.
+_NET_TYPES: tuple[type, ...] = (
+    ConnectionError, TimeoutError, socket.timeout, socket.gaierror,
+    ssl.SSLError, urllib.error.URLError, http.client.HTTPException,
+)
+try:  # yt-dlp بيلف أخطاء الشبكة في TransportError
+    from yt_dlp.networking.exceptions import TransportError as _TransportError
+
+    _NET_TYPES += (_TransportError,)
+except Exception:  # noqa: BLE001 - النسخة دي مش موجودة؟ مفيش مشكلة
+    pass
+
+
+def _is_network(error: Exception | None) -> bool:
+    """الخطأ (أو السبب اللي جواه) من نوع شبكة: اتصال، تايم آوت، DNS، TLS، HTTP."""
+    seen: set[int] = set()
+    node = error
+    while node is not None and id(node) not in seen:
+        seen.add(id(node))
+        if isinstance(node, _NET_TYPES):
+            return True
+        cause = getattr(node, "exc_info", None)
+        if isinstance(cause, tuple) and len(cause) > 1 and cause[1] is not None:
+            node = cause[1]
+            continue
+        node = node.__cause__ or node.__context__
+    return False
 
 
 def _explain(error: Exception | None, platform: Platform | None, url: str, settings) -> MediaError:
-    text = str(error or "")
-    low = text.lower()
-    name = platform.name_ar if platform else "الموقع"
+    """رسالة العميل: حجب/شبكة => المنصة رافضة السيرفر، وغير كده => مش عارف أنزّل اللينك.
 
-    if any(marker in low for marker in _RATE):
-        return MediaError("المنصة عاملة حد لعدد الطلبات. استنى دقيقتين وجرّب تاني.", text)
-    if any(marker in low for marker in _AUTH):
-        message = f"{name} طلب تسجيل دخول للمحتوى ده."
-        hint = platform.cookie_hint if platform else ""
-        if settings.cookies_file:
-            message += "\nملف الكوكيز اللي عندي مش كافي أو صلاحيته انتهت، جرّب تصدّره تاني."
-        elif hint:
-            message += "\n" + hint
-        else:
-            message += "\nالحل: ملف كوكيز من متصفحك (الطريقة في README، سطر COOKIES_FILE)."
-        return MediaError(message, text)
-    if any(marker in low for marker in _GEO):
-        return MediaError(f"{name} حاجب المحتوى في المنطقة دي.", text)
-    if "unsupported url" in low:
-        return MediaError(
-            "مش لاقي فيديو في اللينك ده. اتأكد إنه لينك المنشور نفسه (مش الصفحة الرئيسية أو البروفايل).",
-            text,
-        )
-    if any(marker in low for marker in _GONE):
-        return MediaError("المحتوى مش متاح: ممكن يكون اتشال، أو اللينك غلط، أو محتاج تسجيل دخول.", text)
-    if "timed out" in low or "timeout" in low or "connection" in low:
-        return MediaError("المنصة ماردتش في الوقت المناسب. جرّب تاني بعد شوية.", text)
-    hint = platform.cookie_hint if platform else ""
-    message = f"مش عارف أنزّل من {name} دلوقتي."
-    if hint:
-        message += "\n" + hint
-    return MediaError(message, text)
+    الاتنين بيقولوا له يرفع الملف بنفسه. النص الحقيقي من المنصة بيتسجل في اللوج مش بيتقال للعميل.
+    """
+    text = str(error or "")
+    if _is_network(error):
+        return MediaError(MESSAGES["blocked"], text)
+    return MediaError(MESSAGES["unknown"], text)
 
 
 # --------------------------------------------------------------------------- تنظيف

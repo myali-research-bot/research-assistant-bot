@@ -25,11 +25,15 @@ MAX_ITEMS = 4      # كاروسيل طويل مايزحمش الشات
 
 
 class ViddlError(Exception):
-    """خطأ بنشرحه للمستخدم بالعربي، مش traceback."""
+    """خطأ بنشرحه للمستخدم بالعربي، مش traceback.
 
-    def __init__(self, user_message):
+    detail: النص الحقيقي اللي جاي من المنصة/المكتبة، بيتسجل في اللوج عشان السبب يتقرا مش يتخمّن.
+    """
+
+    def __init__(self, user_message, detail=""):
         super().__init__(user_message)
         self.user_message = user_message
+        self.detail = detail or ""
 
 
 class TooBig(ViddlError):
@@ -92,9 +96,10 @@ def fetch(url, mode="auto"):
     except media.TooLarge as error:
         raise TooBig(getattr(error, "size", 0), getattr(error, "limit", LIMIT_MB * 1024 * 1024))
     except media.MediaError as error:
-        raise ViddlError(error.user_message or str(error))
+        raise ViddlError(error.user_message or str(error),
+                         getattr(error, "detail", "") or str(error))
     except Exception as error:
-        raise ViddlError("مقدرتش أنزّل اللينك ده (%s)." % type(error).__name__)
+        raise ViddlError("مش عارف أنزّل اللينك ده، ارفع الفيديو من جهازك.", str(error))
     finally:
         if cookie_path:
             try:
