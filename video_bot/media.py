@@ -39,10 +39,10 @@ class MediaError(Exception):
         self.detail = detail
 
 
-# رسايل مسار التحميل: مكان واحد، ومن غير أي ذكر لكوكيز أو تسجيل دخول.
+# رسايل مسار التحميل: مكان واحد، ومن غير أي ذكر لملفات دخول.
 # اللي بيحصل إن المنصة بترفض السيرفر أو اللينك مش مدعوم، والحل إنه يرفع الملف بنفسه.
 MESSAGES = {
-    "blocked": "المنصة رافضة السيرفر بتاعنا دلوقتي. ارفع الفيديو من جهازك وأنا أشتغل عليه.",
+    "blocked": "المنصة دي رافضة السيرفر بتاعنا، يعني مش قادرين ننزّلها من هنا. لو الملف عندك على جهازك ابعته وأنا أشتغل عليه.",
     "unknown": "مش عارف أنزّل اللينك ده، ارفع الفيديو من جهازك.",
     "no_media": "اللينك مفيهوش فيديو أو صور أقدر أنزلها.",
     "nothing": "مش قادر أنزّل أي حاجة من اللينك ده.",
@@ -500,7 +500,7 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
 def _api_fallback(url: str, settings, platform: Platform, mode: str) -> list[Item]:
     """لما yt-dlp يفشل: مصدر استخراج عام بيرجع لينك مباشر، والبوت بينزّله بنفسه.
 
-    تيك توك بترفض طلب الصفحة من سيرفرات كتير، وده مش محتاج كوكيز ولا تسجيل دخول.
+    تيك توك بترفض طلب الصفحة من سيرفرات كتير، وده مش محتاج أي ملف دخول.
     أي فشل هنا بيرجع [] عشان الرسالة العادية تتقال، ومش بيوقف التنزيل.
     """
     if mode == "audio" or settings.max_items < 1:
@@ -530,7 +530,7 @@ def _api_fallback(url: str, settings, platform: Platform, mode: str) -> list[Ite
 
 # --------------------------------------------------------------------------- شرح الأخطاء
 # بنصنّف بنوع الاستثناء نفسه، مش بكلمة في نصه: المطابقة بالكلمات كانت بتقرا boilerplate من
-# yt-dlp ("Confirm you are on the latest version") على إنه تسجيل دخول، فتقول للعميل حاجة غلط.
+# yt-dlp ("Confirm you are on the latest version") على إنه طلب دخول، فتقول للعميل حاجة غلط.
 _NET_TYPES: tuple[type, ...] = (
     ConnectionError, TimeoutError, socket.timeout, socket.gaierror,
     ssl.SSLError, urllib.error.URLError, http.client.HTTPException,
