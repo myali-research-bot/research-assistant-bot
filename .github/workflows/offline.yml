@@ -70,6 +70,18 @@ jobs:
             python -u "$t.py"
             echo "::endgroup::"
           done
+      # bot.py (deliver، _handle_callback، remember، cleanup) مالوش أي تست في السويتات
+      # فوق، وvideo_bot/tests مفيش CI بيشغّله خالص.
+      - name: Video bot unit tests (video_bot/tests)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/video_bot
+        run: |
+          set -e
+          if python -c "import pytest" 2>/dev/null; then
+            python -m pytest -q video_bot/tests
+          else
+            python -m unittest discover -s video_bot/tests -p "test_*.py"
+          fi
       # التنزيل ده كان بيعلّق الـrun كله (13+ دقيقة على apt) فكان بيقفل كل PR.
       # مهلة + كاش + مش بيمنع الـmerge لوحده: لو فشل أو علّق، سويت الـCV بتتخطى
       # والـjob بيفضل أخضر مع warning واضح.
