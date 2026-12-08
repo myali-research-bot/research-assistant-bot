@@ -20,7 +20,7 @@ _VB = os.path.join(ROOT, "video_bot")
 if _VB not in sys.path:                 # video_bot modules import each other by bare name
     sys.path.insert(0, _VB)
 
-LIMIT_MB = 49      # تيليجرام الرسمي بيسمح للبوت بـ٥٠ ميجا؛ بنسيب هامش صغير
+LIMIT_MB = 49      # حد تيليجرام العام (٥٠ ميجا، ونسيب هامش). السيرفر المحلي ليه حد أكبر، وبيتقري من الإعدادات
 MAX_ITEMS = 4      # كاروسيل طويل مايزحمش الشات
 
 
@@ -42,10 +42,26 @@ class TooBig(ViddlError):
     def __init__(self, size_bytes, limit_bytes):
         self.size = int(size_bytes or 0)
         self.limit = int(limit_bytes or 0)
+        # السبب الحقيقي: السيرفر المحلي ولا تيليجرام العام. والرقم هو الحد اللي اتبعت بيه فعلًا.
+        why = ("حد السيرفر المحلي" if self.limit >= 1000 * 1048576 else "حد تيليجرام الرسمي")
         super().__init__(
-            "الملف حجمه %s ميجا، وده أكبر من حد تيليجرام الرسمي (%s ميجا).\n"
-            "مش بقص ولا بضغط: جرّب لينك أقصر أو جودة أقل." % (mb(self.size), mb(self.limit))
+            "الملف حجمه %s ميجا، وده أكبر من %s (%s ميجا).\n"
+            "مش بقص ولا بضغط." % (mb(self.size), why, mb(self.limit))
         )
+
+
+def _limit_bytes():
+    """حد الإرسال الحقيقي: 2000 ميجا مع سيرفر Bot API المحلي، و49 مع تيليجرام العام.
+
+    نفس اللي `bot.py` بيبعت بيه، ونفس اللي `video_bot/settings.py` بيحسبه: الخدمة دي مش ليها حد لوحدها.
+    """
+    try:
+        import settings as vs
+        s = vs.load_settings(require_token=False)
+        # نفس هامش bot.py في sendfile: 1900 محلي و49 عام، وأقل لو الإعدادات حدّت أكثر
+        return int(min(s.max_bytes, (1900 if s.is_local else LIMIT_MB) * 1024 * 1024))
+    except Exception:
+        return LIMIT_MB * 1024 * 1024
 
 
 def mb(num):
@@ -73,7 +89,7 @@ def work_dir():
 def _settings(cookie_path=None):
     import settings as vs
     base = vs.load_settings(require_token=False)     # التنزيل مش محتاج توكن
-    return replace(base, work_dir=Path(work_dir()), max_bytes=LIMIT_MB * 1024 * 1024,
+    return replace(base, work_dir=Path(work_dir()), max_bytes=_limit_bytes(),
                    max_items=MAX_ITEMS, keep_files=True,
                    cookies_file=Path(cookie_path) if cookie_path else None)
 
@@ -94,7 +110,7 @@ def fetch(url, mode="auto"):
     try:
         items = media.download(url, _settings(cookie_path), mode=mode)
     except media.TooLarge as error:
-        raise TooBig(getattr(error, "size", 0), getattr(error, "limit", LIMIT_MB * 1024 * 1024))
+        raise TooBig(getattr(error, "size", 0), getattr(error, "limit", _limit_bytes()))
     except media.MediaError as error:
         raise ViddlError(error.user_message or str(error),
                          getattr(error, "detail", "") or str(error))
