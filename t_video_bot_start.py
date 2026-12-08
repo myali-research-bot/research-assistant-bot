@@ -153,6 +153,15 @@ chk("البوت سأل تليجرام عن التحديثات (اللوب شغا
 chk("/start اترد عليه برسالة الترحيب", welcome is not None, out)
 chk("والرد راح لنفس الشات", (welcome or {}).get("chat_id") in (str(CHAT), CHAT), welcome)
 chk("البوت فضل شغال بعد الرد (مش خرج)", alive_after, out)
+commands = [params for method, params in SENT if method == "setMyCommands"]
+chk("البوت بيظبط قايمة الأوامر مع كل تشغيل (مش مرة بالإيد)", commands, [m for m, _ in SENT][:8])
+listed = json.loads(commands[0]["commands"]) if commands else []
+chk("/start أول أمر في القايمة", bool(listed) and listed[0]["command"] == "start", listed)
+chk("وكل أمر في القايمة للبوت فعلاً بيعرفه",
+    {item["command"] for item in listed} <= {"start", "help", "audio", "id"}, listed)
+chk("والقايمة فيها وصف لكل أمر",
+    all(item.get("description") for item in listed), listed)
+
 chk("مفيش أي ذكر لكوكيز في الرد", "كوكيز" not in json.dumps(welcome or {}, ensure_ascii=False), welcome)
 
 # نفس الرد من غير أي توكن لازم يفشل بسرعة وبوضوح (مش يفضل ساكت)

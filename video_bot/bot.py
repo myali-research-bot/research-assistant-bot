@@ -39,6 +39,14 @@ HELP = """الأوامر:
 
 لو الموقع رفض السيرفر أو اللينك مفيهوش ميديا، هقولك السبب بالظبط."""
 
+# قايمة الأوامر في زرار ☰ — /start الأول دايمًا، والباقي اللي البوت بيعرفه فعلًا.
+COMMANDS = [
+    {"command": "start", "description": "ابدأ من الأول: البوت بيعمل إيه"},
+    {"command": "help", "description": "الأوامر وطريقة الاستخدام"},
+    {"command": "audio", "description": "الصوت بس من لينك"},
+    {"command": "id", "description": "رقم المحادثة بتاعتك"},
+]
+
 # حد الاستخدام: البوت للعامة، وواحد بيسيء الاستخدام بيوقف البوت للكل.
 # حد سخي في الدقيقة، ومن غير سقف يومي — الهدف يمنع الإغراق مش يمنع الاستخدام.
 PER_MINUTE = 20
@@ -312,6 +320,12 @@ def main() -> None:
     bot = tg.Bot(settings.token, api_url=settings.api_url)
     me = bot.get_me()
     log.info("شغال باسم @%s عبر %s", me.get("username"), settings.api_url)
+    # القايمة بتتظبط مع كل تشغيل: أي أمر قديم مش موجود بيتشال، و/start بيفضل الأول.
+    try:
+        bot.set_my_commands(COMMANDS)
+        log.info("قايمة الأوامر اتظبطت: %s", ", ".join("/" + item["command"] for item in COMMANDS))
+    except tg.TelegramError as error:
+        log.warning("setMyCommands فشل: %s", error)
     cleanup(settings)
 
     pool = ThreadPoolExecutor(max_workers=2)
