@@ -160,16 +160,26 @@ class Bot:
         return self.call(
             "getUpdates",
             {"offset": offset, "timeout": timeout,
-             "allowed_updates": json.dumps(["message", "edited_message"])},
+             "allowed_updates": json.dumps(["message", "edited_message", "callback_query"])},
             timeout=timeout + 15,
             retries=1,
         )
 
-    def send_message(self, chat_id: int, text: str, reply_to: int | None = None):
+    def send_message(self, chat_id: int, text: str, reply_to: int | None = None,
+                     reply_markup: str | None = None):
         return self.call(
             "sendMessage",
             {"chat_id": chat_id, "text": text, "reply_to_message_id": reply_to,
-             "disable_web_page_preview": "true"},
+             "disable_web_page_preview": "true", "reply_markup": reply_markup},
+        )
+
+    def answer_callback_query(self, callback_query_id: str, text: str = "",
+                              show_alert: bool = False):
+        return self.call(
+            "answerCallbackQuery",
+            {"callback_query_id": callback_query_id, "text": text or None,
+             "show_alert": "true" if show_alert else None},
+            retries=1,
         )
 
     def edit_message_text(self, chat_id: int, message_id: int, text: str):
@@ -188,15 +198,36 @@ class Bot:
         except TelegramError:
             pass
 
-    def send_photo(self, chat_id: int, path: Path, caption: str = ""):
+    def send_photo(self, chat_id: int, path: Path, caption: str = "",
+                   reply_markup: str | None = None):
         path = Path(path)
-        return self.call("sendPhoto", {"chat_id": chat_id, "caption": caption[:1000]},
+        return self.call("sendPhoto",
+                         {"chat_id": chat_id, "caption": (caption or "")[:1000] or None,
+                          "reply_markup": reply_markup},
                          files={"photo": path}, timeout=self._upload_timeout(path.stat().st_size))
 
+    def send_media_group(self, chat_id: int, paths: list[Path], caption: str = ""):
+        """ألبوم صور: تليجرام بياخد من ٢ لـ١٠ صور في رسالة واحدة."""
+        paths = [Path(p) for p in paths]
+        media = []
+        files: dict[str, Path] = {}
+        for index, path in enumerate(paths):
+            name = f"photo{index}"
+            item = {"type": "photo", "media": f"attach://{name}"}
+            if index == 0 and caption:
+                item["caption"] = caption[:1000]
+            media.append(item)
+            files[name] = path
+        total = sum(p.stat().st_size for p in paths)
+        return self.call("sendMediaGroup",
+                         {"chat_id": chat_id, "media": json.dumps(media)},
+                         files=files, timeout=self._upload_timeout(total))
+
     def send_video(self, chat_id: int, path: Path, caption: str = "", width=None, height=None,
-                   duration=None, thumb: Path | None = None):
+                   duration=None, thumb: Path | None = None, reply_markup: str | None = None):
         path = Path(path)
-        params = {"chat_id": chat_id, "caption": caption[:1000], "supports_streaming": "true",
+        params = {"chat_id": chat_id, "caption": (caption or "")[:1000] or None,
+                  "supports_streaming": "true", "reply_markup": reply_markup,
                   "width": width, "height": height, "duration": duration}
         files: dict[str, Path] = {"video": path}
         if thumb and Path(thumb).is_file():
@@ -205,17 +236,22 @@ class Bot:
         return self.call("sendVideo", params, files=files,
                          timeout=self._upload_timeout(path.stat().st_size))
 
-    def send_audio(self, chat_id: int, path: Path, caption: str = "", duration=None, title: str = ""):
+    def send_audio(self, chat_id: int, path: Path, caption: str = "", duration=None,
+                   title: str = "", reply_markup: str | None = None):
         path = Path(path)
         return self.call(
             "sendAudio",
-            {"chat_id": chat_id, "caption": caption[:1000], "duration": duration,
+            {"chat_id": chat_id, "caption": (caption or "")[:1000] or None, "duration": duration,
+             "reply_markup": reply_markup,
              "title": title[:64] if title else None},
             files={"audio": path}, timeout=self._upload_timeout(path.stat().st_size),
         )
 
-    def send_document(self, chat_id: int, path: Path, caption: str = ""):
+    def send_document(self, chat_id: int, path: Path, caption: str = "",
+                      reply_markup: str | None = None):
         path = Path(path)
-        return self.call("sendDocument", {"chat_id": chat_id, "caption": caption[:1000]},
+        return self.call("sendDocument",
+                         {"chat_id": chat_id, "caption": (caption or "")[:1000] or None,
+                          "reply_markup": reply_markup},
                          files={"document": path},
                          timeout=self._upload_timeout(path.stat().st_size))

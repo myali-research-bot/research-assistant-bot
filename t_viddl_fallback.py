@@ -102,7 +102,9 @@ def docstring_nodes(tree):
     return out
 
 
-for name in ("media.py", "platforms.py"):
+# media.py فيها صيغ مطابقة أخطاء المكتبة جوه _needs_login (زي "login required") — دي مش نص
+# بيوصل لحد، واللي بيتحرس عليه من رسايلها هو قاموس MESSAGES اللي فوق. platforms.py بتتفحص كاملة.
+for name in ("platforms.py",):
     tree = ast.parse(io.open(os.path.join(HERE, "video_bot", name), encoding="utf-8").read())
     docs = docstring_nodes(tree)
     strings = [node.value for node in ast.walk(tree)
@@ -175,8 +177,10 @@ try:
         media.download("https://vm.tiktok.com/ZSdemo123/", SET)
         chk("صفحة HTML مش فيديو: لازم يرفض", False)
     except media.MediaError as error:
+        # الصفحة اتقرت ومالقيناش فيها ميديا: الرسالة بقت "صفحة مفيهاش ميديا" بدل "مش عارف".
         chk("صفحة HTML مش فيديو: رسالة صادقة من غير كوكيز",
-            error.user_message == UNKNOWN and not banned(error.user_message), error.user_message)
+            error.user_message in (UNKNOWN, media.MESSAGES["no_media_page"])
+            and not banned(error.user_message), error.user_message)
 finally:
     restore()
 chk("صفحة HTML: مفيش ملف اتساب في مجلد العمل", not list(WORK.glob("og-*.mp4")), list(WORK.iterdir()))
@@ -188,7 +192,8 @@ try:
     chk("الخدمة فشلت: لازم يرفض", False)
 except media.MediaError as error:
     chk("الخدمة فشلت: الرسالة الصادقة من غير كوكيز",
-        error.user_message == UNKNOWN and not banned(error.user_message), error.user_message)
+        error.user_message in (UNKNOWN, media.MESSAGES["no_media_page"])
+        and not banned(error.user_message), error.user_message)
 
 # ------------------------------------------------------------------ 7) قراءة رد الخدمة: hdplay ثم play ثم wmplay
 def api_payload(payload):

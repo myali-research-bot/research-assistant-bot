@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import html as html_lib
 import http.client
+import json
+import os
 import re
 import socket
 import ssl
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -19,7 +22,7 @@ from pathlib import Path
 
 import yt_dlp
 
-from platforms import Platform, detect
+from platforms import GENERIC, Platform, detect
 
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
 VIDEO_EXTS = {"mp4", "mov", "m4v"}
@@ -50,6 +53,9 @@ MESSAGES = {
     "no_file": "مش قادر أنزّل الملف من اللينك ده.",
     "empty": "الملف اللي طلع من الصفحة فاضي.",
     "not_video": "اللينك رجّع صفحة مش فيديو.",
+    "login": "المحتوى ده مش متاح للسيرفر: الموقع بيطلبه حساب مستخدم، ومش بستخدم حساب حد. جرّب لينك عام.",
+    "no_audio": "نزّلت الملف بس مش قدرت أطلع منه الصوت.",
+    "no_media_page": "اللينك ده صفحة مفيهاش فيديو ولا صورة ولا ملف أقدر أنزّله.",
 }
 
 
@@ -89,6 +95,7 @@ class Item:
     height: int | None = None
     duration: float | None = None
     note: str = ""
+    highest: bool = False   # دي أعلى نسخة متاحة من اللينك؟ (زرار "بدقة أعلى" بيعتمد عليها)
 
     def caption(self, limit: int = 1000) -> str:
         parts = [self.title.strip()] if self.title.strip() else []
@@ -159,7 +166,7 @@ def _extract(url: str, settings) -> dict:
 def download(url: str, settings, mode: str = "auto") -> list[Item]:
     """بينزّل الميديا ويرجع ملفات جاهزة للإرسال.
 
-    mode: auto (الفيديو/الصور زي ما هي) | audio (الصوت بس)
+    mode: auto (الفيديو/الصور زي ما هي) | hd (أعلى نسخة بس) | audio (الصوت بس)
     """
     audio_only = mode == "audio"
     platform = detect(url)
@@ -171,19 +178,30 @@ def download(url: str, settings, mode: str = "auto") -> list[Item]:
     except Exception as error:  # noqa: BLE001 - بنحوّل كل حاجة لرسالة مفهومة
         failure = error
 
-    if info is None and platform.html_fallback:
-        # بنقبل صورة من الصفحة بس لو المكتبة مش عارفة المنصة خالص.
-        # لو المنصة معروفة وفشلت (حجب/محتوى متشال) فالصورة هتكون نتيجة مضللة.
-        allow_images = isinstance(failure, yt_dlp.utils.UnsupportedError)
-        items = _html_fallback(url, settings, platform, allow_images=allow_images)
-        if items:
-            return items
-
     if info is None:
-        items = _api_fallback(url, settings, platform, mode)
+        # ١) اللينك نفسه ملف (mp4 / jpg / pdf / zip...): ننزّله زي ما هو، من غير أي مكتبة.
+        items = _direct_file(url, settings, platform)
         if items:
-            return items
-        raise _explain(failure, platform, url, settings)
+            return _finish(items, mode, settings)
+
+        # ٢) مصدر استخراج خاص بالمنصة (تيك توك): أدق من قراءة الصفحة، وبيتنداه الأول.
+        items = _api_fallback(url, settings, platform)
+        if items:
+            return _finish(items, mode, settings)
+
+        # ٣) الصفحة نفسها: أي ميديا فيها (og:video / og:image / JSON-LD / <video src> / og:audio).
+        #    الصور بنقبلها لو المكتبة قالت إن الصفحة مفيهاش فيديو خالص (بنترست مثلًا)، أو لو الموقع
+        #    مش معروف. لو منصة معروفة فشلت بحجب/شبكة، الغلاف هيكون نتيجة مضللة — الغلاف مش الفيديو.
+        allow_images = (platform is GENERIC
+                        or isinstance(failure, yt_dlp.utils.UnsupportedError)
+                        or _no_video_formats(failure))
+        page = _read_page(url)
+        if page is not None:
+            items = _page_items(page, url, settings, platform, allow_images=allow_images)
+            if items:
+                return _finish(items, mode, settings)
+
+        raise _explain(failure, platform, url, settings, page_read=page is not None)
 
     entries = _flatten(info, settings.max_items)
     if not entries:
@@ -314,6 +332,8 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
         return [_download_image(entry, settings, platform, title)]
 
     candidates = _candidates(entry, audio_only)
+    if mode == "hd":
+        candidates = candidates[:1]     # أعلى نسخة بس، من غير ما نجرّب الأصغر
     if not candidates:
         raise MediaError(MESSAGES["no_version"])
 
@@ -321,7 +341,7 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
     # usually has a smaller one that does. Only when every one of them is over the limit is the size reported, and
     # then it is the smallest version that actually exists, never a made-up number.
     smallest: int | None = None
-    for cand in candidates[:6]:
+    for index, cand in enumerate(candidates[:6]):
         try:
             path = _run_download(entry, cand, settings)
         except MediaError:
@@ -332,7 +352,9 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
             continue
         size = path.stat().st_size
         if size <= settings.max_bytes:
-            return [_make_item(path, entry, platform, title, cand)]
+            item = _make_item(path, entry, platform, title, cand)
+            item.highest = index == 0
+            return [item]
         path.unlink(missing_ok=True)
         smallest = size if smallest is None else min(smallest, size)
 
@@ -370,6 +392,17 @@ def _make_item(path: Path, entry: dict, platform: Platform, title: str,
 
 
 # --------------------------------------------------------------------------- صور
+_PINIMG_SIZE = re.compile(r"//(i\.pinimg\.com)/\d+x\d*/")
+
+
+def _pinimg_original(link: str) -> str | None:
+    """بنترست بتدي الغلاف بمقاس 736 بكسل. نسخة originals هي نفس الصورة بأعلى دقة."""
+    if "pinimg.com/" not in link:
+        return None
+    upgraded = _PINIMG_SIZE.sub(r"//\1/originals/", link)
+    return upgraded if upgraded != link else None
+
+
 def _download_image(entry: dict, settings, platform: Platform, title: str) -> Item:
     link = entry["url"]
     ext = (entry.get("ext") or "jpg").lower()
@@ -390,9 +423,63 @@ def _download_image(entry: dict, settings, platform: Platform, title: str) -> It
                 height=entry.get("height"))
 
 
-# --------------------------------------------------------------------------- خطة HTML
+# --------------------------------------------------------------------------- قراءة الصفحة
 _META_RE = re.compile(r"<meta\b[^>]*>", re.I)
 _ATTR_RE = re.compile(r"([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s\"'>]+)")
+_TAG_SRC_RE = re.compile(r"<(?:video|source|audio)\b[^>]*\bsrc\s*=\s*(\"[^\"]+\"|'[^']+')", re.I)
+_JSONLD_RE = re.compile(r"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", re.I | re.S)
+AUDIO_EXTS = {"mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"}
+# أي ملف مباشر: اللينك نفسه بيقول نوعه، فمش محتاج مكتبة تنزيل
+FILE_EXTS = {"pdf", "zip", "rar", "7z", "tar", "gz", "doc", "docx", "xls", "xlsx", "ppt",
+             "pptx", "txt", "csv", "apk", "epub", "srt", "vtt"}
+
+
+@dataclass(frozen=True)
+class Found:
+    link: str
+    kind: str          # video | photo | audio
+
+
+def _ext_of(link: str) -> str:
+    return Path(urllib.parse.urlsplit(link).path).suffix.lower().lstrip(".")
+
+
+def _kind_of_link(link: str, default: str = "") -> str:
+    """نوع الميديا من امتداد اللينك نفسه."""
+    ext = _ext_of(link)
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in IMAGE_EXTS:
+        return "photo"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    if ext in FILE_EXTS:
+        return "document"
+    return default
+
+
+def _walk_json(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk_json(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk_json(value)
+
+
+def _jsonld_kind(node: dict) -> str | None:
+    types = node.get("@type") or ""
+    if isinstance(types, list):
+        types = " ".join(str(t) for t in types)
+    types = str(types).lower()
+    if "videoobject" in types:
+        return "video"
+    if "imageobject" in types:
+        return "photo"
+    if "audioobject" in types:
+        return "audio"
+    return None
 
 
 def parse_og_media(page: str, allow_images: bool = True) -> list[tuple[str, str]]:
@@ -422,6 +509,60 @@ def parse_og_media(page: str, allow_images: bool = True) -> list[tuple[str, str]
     return ordered
 
 
+def parse_page_media(page: str, allow_images: bool = True) -> list[Found]:
+    """كل الميديا اللي في الصفحة: وسوم المشاركة، <video src>، JSON-LD، وبعدين الصور.
+
+    الفيديو الأول دايمًا: لو الصفحة فيها فيديو، الغلاف مش هو اللي بيتبعت.
+    """
+    metas: dict[str, str] = {}
+    for tag in _META_RE.findall(page or ""):
+        attrs = {k.lower(): v.strip("\"'") for k, v in _ATTR_RE.findall(tag)}
+        key = (attrs.get("property") or attrs.get("name") or "").lower()
+        content = attrs.get("content")
+        if key and content and key not in metas:
+            metas[key] = html_lib.unescape(content)
+
+    found: list[Found] = []
+    for key in ("og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream"):
+        value = metas.get(key)
+        if value and value.startswith("http"):
+            found.append(Found(value, "video"))
+    for key in ("og:audio:secure_url", "og:audio"):
+        value = metas.get(key)
+        if value and value.startswith("http"):
+            found.append(Found(value, "audio"))
+    for raw in _TAG_SRC_RE.findall(page or ""):
+        value = html_lib.unescape(raw.strip("\"'"))
+        if value.startswith("http"):
+            found.append(Found(value, _kind_of_link(value, "video")))
+    for block in _JSONLD_RE.findall(page or ""):
+        try:
+            data = json.loads(block.strip())
+        except ValueError:
+            continue
+        for node in _walk_json(data):
+            kind = _jsonld_kind(node)
+            if not kind:
+                continue
+            value = node.get("contentUrl") or node.get("url")
+            if isinstance(value, str) and value.startswith("http"):
+                found.append(Found(value, kind))
+    if allow_images:
+        for key in ("og:image:secure_url", "og:image", "twitter:image", "twitter:image:src"):
+            value = metas.get(key)
+            if value and value.startswith("http"):
+                found.append(Found(value, "photo"))
+
+    seen: set[str] = set()
+    unique: list[Found] = []
+    for item in found:
+        if item.link in seen:
+            continue
+        seen.add(item.link)
+        unique.append(item)
+    return unique
+
+
 def _fetch_page(url: str, limit: int = 4 * 1024 * 1024) -> str:
     request = urllib.request.Request(
         url,
@@ -437,19 +578,67 @@ def _fetch_page(url: str, limit: int = 4 * 1024 * 1024) -> str:
     return raw.decode(charset, "replace")
 
 
-def _html_fallback(url: str, settings, platform: Platform,
-                   allow_images: bool = True) -> list[Item]:
+def _read_page(url: str) -> str | None:
+    """بتقرا الصفحة، وبترجع None لو مش قادرة تفتحها خالص (حجب/شبكة)."""
     try:
-        page = _fetch_page(url)
-    except Exception:  # noqa: BLE001 - الخطة البديلة اختيارية
-        return []
+        return _fetch_page(url)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _page_items(page: str, url: str, settings, platform: Platform,
+                allow_images: bool = True) -> list[Item]:
+    """بتطلّع الميديا من صفحة مقروءة (فيديو/صوت/صور) وتنزّلها بنفسها."""
     items: list[Item] = []
-    for link, kind in parse_og_media(page, allow_images=allow_images)[: settings.max_items]:
+    too_large: TooLarge | None = None
+    for found in parse_page_media(page, allow_images=allow_images)[: settings.max_items]:
         try:
-            items.append(_download_direct(link, kind, settings, platform))
+            item = _download_direct(found.link, found.kind, settings, platform, referer=url)
+        except TooLarge as error:
+            too_large = too_large or error
+            continue
         except Exception:  # noqa: BLE001
             continue
+        if item.kind == "photo":
+            # الصورة مش فيديو: العميل لازم يعرف إن ده اللي اللينك فيه.
+            item.note = "دي صورة مش فيديو"
+        items.append(item)
+    if not items and too_large is not None:
+        raise too_large
     return items
+
+
+def _direct_file(url: str, settings, platform: Platform) -> list[Item]:
+    """اللينك نفسه ملف (mp4/jpg/pdf/zip...): ننزّله زي ما هو، من غير yt-dlp."""
+    kind = _kind_of_link(url)
+    if not kind:
+        return []
+    try:
+        return [_download_direct(url, kind, settings, platform)]
+    except TooLarge:
+        raise
+    except Exception:  # noqa: BLE001 - لو مش ملف فعلي، الصفحة هتتكلم بعدين
+        return []
+
+
+def _to_audio(item: Item, settings) -> Item:
+    """فيديو اتنزّل والعميل عايز الصوت: نفصل الصوت بـffmpeg بدل ما نقول مش قادر."""
+    if item.kind == "audio":
+        return item
+    target = item.path.with_suffix(".mp3")
+    command = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(item.path),
+               "-vn", "-acodec", "libmp3lame", "-q:a", "4", str(target)]
+    try:
+        subprocess.run(command, check=True, timeout=900, capture_output=True)
+    except Exception as error:  # noqa: BLE001
+        raise MediaError(MESSAGES["no_audio"], str(error))
+    size = target.stat().st_size
+    if size > settings.max_bytes:
+        target.unlink(missing_ok=True)
+        raise TooLarge(size, settings.max_bytes, is_local=settings.is_local)
+    item.path.unlink(missing_ok=True)
+    return Item(path=target, kind="audio", title=item.title, platform=item.platform,
+                size=size, duration=item.duration, note=item.note, highest=item.highest)
 
 
 def _looks_like_video(path: Path) -> bool:
@@ -465,11 +654,18 @@ def _looks_like_video(path: Path) -> bool:
 def _download_direct(link: str, kind: str, settings, platform: Platform, title: str = "",
                      referer: str = "", require_video: bool = False,
                      duration: float | None = None) -> Item:
-    ext = "mp4" if kind == "video" else "jpg"
-    guess = Path(urllib.parse.urlsplit(link).path).suffix.lower().lstrip(".")
-    if guess and len(guess) <= 4:
-        ext = guess
-    target = settings.work_dir / f"og-{int(time.time() * 1000)}.{ext}"
+    if kind == "photo":
+        better = _pinimg_original(link)
+        if better:
+            try:
+                return _download_direct(better, kind, settings, platform, title=title,
+                                        referer=referer, duration=duration)
+            except Exception:  # noqa: BLE001 - أعلى دقة مش متاحة؟ نكمل بالمقاس اللي في الصفحة
+                pass
+    ext = _ext_of(link)
+    if not ext or len(ext) > 5:
+        ext = {"video": "mp4", "photo": "jpg", "audio": "m4a", "document": "bin"}.get(kind, "bin")
+    target = settings.work_dir / f"og-{int(time.time() * 1000)}-{os.urandom(3).hex()}.{ext}"
     headers = {"User-Agent": UA}
     if referer:
         headers["Referer"] = referer
@@ -483,25 +679,32 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
                 raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
                                is_local=settings.is_local)
     size = target.stat().st_size
-    if size < 10_000:
+    if size < 1000:
         target.unlink(missing_ok=True)
         raise MediaError(MESSAGES["empty"])
     if require_video and not _looks_like_video(target):
         target.unlink(missing_ok=True)
         raise MediaError(MESSAGES["not_video"])
-    item_kind = "video" if kind == "video" and ext in VIDEO_EXTS else "photo"
+    if kind == "video" and ext in VIDEO_EXTS:
+        item_kind = "video"
+    elif kind == "audio" or ext in AUDIO_EXTS:
+        item_kind = "audio"
+    elif kind == "photo" or ext in IMAGE_EXTS:
+        item_kind = "photo"
+    else:
+        item_kind = "document"
     return Item(path=target, kind=item_kind, title=title or platform.name_ar,
                 platform=platform.name_ar, size=size, duration=duration)
 
 
 # --------------------------------------------------------------------------- خطة المصدر العام
-def _api_fallback(url: str, settings, platform: Platform, mode: str) -> list[Item]:
+def _api_fallback(url: str, settings, platform: Platform) -> list[Item]:
     """لما yt-dlp يفشل: مصدر استخراج عام بيرجع لينك مباشر، والبوت بينزّله بنفسه.
 
     تيك توك بترفض طلب الصفحة من سيرفرات كتير، وده مش محتاج أي ملف دخول.
     أي فشل هنا بيرجع [] عشان الرسالة العادية تتقال، ومش بيوقف التنزيل.
     """
-    if mode == "audio" or settings.max_items < 1:
+    if settings.max_items < 1:
         return []
     try:
         import direct_api
@@ -523,6 +726,7 @@ def _api_fallback(url: str, settings, platform: Platform, mode: str) -> list[Ite
         return []
     if found.get("watermark"):
         item.note = "نسخة بواترمارك"
+    item.highest = bool(found.get("hd"))
     return [item]
 
 
@@ -557,14 +761,48 @@ def _is_network(error: Exception | None) -> bool:
     return False
 
 
-def _explain(error: Exception | None, platform: Platform | None, url: str, settings) -> MediaError:
-    """رسالة العميل: حجب/شبكة => المنصة رافضة السيرفر، وغير كده => مش عارف أنزّل اللينك.
+def _no_video_formats(error: Exception | None) -> bool:
+    """yt-dlp قرا الصفحة وقال إن مفيهاش فيديو (بين صورة). ده مش حجب ولا خطأ شبكة.
 
-    الاتنين بيقولوا له يرفع الملف بنفسه. النص الحقيقي من المنصة بيتسجل في اللوج مش بيتقال للعميل.
+    مطابقة نص ضيقة ومقصودة: الرسالة دي معناها إن الاستخراج نجح والنتيجة صورة، عشان كده بنقبل
+    الصورة. مش بنصنّف أخطاء عشان كلمة عامة زي "latest version" اللي كانت بتتقري غلط زمان.
+    """
+    return "no video formats" in str(error or "").lower()
+
+
+def _needs_login(error: Exception | None) -> bool:
+    """الموقع طلب تسجيل دخول صريح. بنطابق صيغ محددة، مش أي كلمة عامة في نص الخطأ."""
+    low = str(error or "").lower()
+    return any(mark in low for mark in (
+        "login required", "requires authentication", "sign in to confirm", "private video",
+        "members-only", "cookies for the authentication", "logged-in", "account is private",
+        "requested content is not available", "not available in your country",
+    ))
+
+
+def _finish(items: list[Item], mode: str, settings) -> list[Item]:
+    """آخر خطوة مشتركة: وضع الصوت بيحوّل أي فيديو اتنزّل لصوت."""
+    if mode != "audio":
+        return items
+    return [_to_audio(item, settings) for item in items]
+
+
+def _explain(error: Exception | None, platform: Platform | None, url: str, settings,
+             page_read: bool = False) -> MediaError:
+    """رسالة العميل: سبب حقيقي واحد من تلاتة، مش "مش عارف".
+
+    • خطأ شبكة/حجب => الموقع بيمنع السيرفر.
+    • الموقع طلب تسجيل دخول => المحتوى مش متاح من غير حساب.
+    • غير كده => الصفحة مفيهاش ميديا أصلًا.
+    النص الحقيقي من المنصة بيتسجل في اللوج، مش بيتقال للعميل.
     """
     text = str(error or "")
     if _is_network(error):
         return MediaError(MESSAGES["blocked"], text)
+    if _needs_login(error):
+        return MediaError(MESSAGES["login"], text)
+    if page_read or _no_video_formats(error):
+        return MediaError(MESSAGES["no_media_page"], text)
     return MediaError(MESSAGES["unknown"], text)
 
 
