@@ -149,6 +149,30 @@ def window(user_id) -> tuple[int, int, dict]:
     return len(hour), len(stamps), back
 
 
+def note_report(settings, user_id) -> None:
+    """بيسجّل بلاغ: الوقت بس، عشان سقف البلاغات اليومي."""
+    if not user_id:
+        return
+    now = time.time()
+    with _LOCK:
+        entry = _USERS.setdefault(int(user_id), {})
+        stamps = [t for t in (entry.get("reports") or []) if now - t < 86400]
+        stamps.append(now)
+        entry["reports"] = stamps[-50:]
+        snapshot = dict(_USERS)
+    _write_cache(settings, snapshot)
+
+
+def reports_window(user_id) -> tuple[int, float]:
+    """(عدد بلاغات آخر ٢٤ ساعة، ثواني لحد ما أقدم واحد يخرج من النافذة)."""
+    now = time.time()
+    with _LOCK:
+        raw = list((_USERS.get(int(user_id)) or {}).get("reports") or [])
+    stamps = [t for t in raw if now - t < 86400]
+    back = 86400 - (now - min(stamps)) if stamps else 0.0
+    return len(stamps), back
+
+
 def stats(user_id) -> dict:
     with _LOCK:
         entry = dict(_USERS.get(int(user_id)) or {})

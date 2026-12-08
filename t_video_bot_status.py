@@ -1198,6 +1198,81 @@ chk("الإحصائيات فيها عدد المستخدمين وعدد تنزي
 chk("الإحصائيات مفيهاش لينكات ولا أرقام حسابات",
     "http" not in _stats_msg and str(USER) not in _stats_msg, _stats_msg[:80])
 
+# -------------------------------------- 49) بلاغ من جروب: الرد لخاص صاحبه
+GROUP = -1001234567890
+vbot._REPORT_PENDING.clear()
+b_g = FakeBot()
+vbot.handle(b_g, st_open2,
+            {"message_id": 70, "chat": {"id": GROUP},
+             "from": {"id": 700031, "first_name": "من جروب"}, "text": vbot.BTN_REPORT})
+vbot.handle(b_g, st_open2,
+            {"message_id": 71, "chat": {"id": GROUP}, "from": {"id": 700031},
+             "text": "مشكلة من جروب"})
+_tog = [(cid, t, mk[1]) for (cid, t), mk in zip(b_g.sent, b_g.markups)
+        if cid == OWNER and "مشكلة من جروب" in t]
+_tok_g = json.loads(_tog[-1][2])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+b_g2 = FakeBot()
+vbot.handle_callback(b_g2, settings, {"id": "cbg", "data": "rep:" + _tok_g,
+                                      "from": {"id": OWNER},
+                                      "message": {"message_id": 80, "chat": {"id": OWNER}}})
+vbot.handle(b_g2, settings, {"message_id": 81, "chat": {"id": OWNER}, "from": {"id": OWNER},
+                             "text": "بنحلها"})
+chk("الرد على بلاغ من جروب بيروح لخاص صاحبه",
+    any(cid == 700031 and "بنحلها" in t for cid, t in b_g2.sent), b_g2.sent)
+chk("الرد مابيروحش للجروب",
+    not any(cid == GROUP for cid, t in b_g2.sent), b_g2.sent)
+
+# -------------------------------------- 50) وضع المالك: /cancel واللينك
+vbot._OWNER_PENDING[OWNER] = ("reply", _tok_g)
+b_c = FakeBot()
+vbot.handle(b_c, settings, {"message_id": 82, "chat": {"id": OWNER}, "from": {"id": OWNER},
+                            "text": "/cancel"})
+chk("/cancel بينضّف وضع الرد عند المالك", OWNER not in vbot._OWNER_PENDING, vbot._OWNER_PENDING)
+vbot._OWNER_PENDING[OWNER] = ("reply", _tok_g)
+_dl50 = []
+vbot.download = lambda url, st, mode="auto": (_dl50.append(url), [fake_item()])[1]
+b_c2 = FakeBot()
+vbot.handle(b_c2, settings, {"message_id": 83, "chat": {"id": OWNER}, "from": {"id": OWNER},
+                             "text": "https://www.tiktok.com/@x/video/77"})
+chk("لينك من المالك في وضع الرد بيتنزّل عادي",
+    len(_dl50) == 1 and not any(cid == 700031 and "tiktok" in t for cid, t in b_c2.sent),
+    (_dl50, b_c2.sent))
+
+# -------------------------------------- 51) تحويل الصوت بياخد سلوت المستخدم
+vbot._ACTIVE.clear()
+clip = WORK / "au51.mp4"
+clip.write_bytes(b"x" * 10)
+tok51 = vbot.remember("https://site.test/v.mp4", False, None, settings, USER)
+vbot._JOBS[tok51]["path"] = str(clip)
+vbot._user_slot(USER)
+vbot._user_slot(USER)
+b_au = FakeBot()
+vbot.handle_callback(b_au, settings, {"id": "cbau", "data": "au:" + tok51,
+                                      "from": {"id": USER},
+                                      "message": {"message_id": 5, "chat": {"id": CHAT}}})
+chk("تحويل الصوت بياخد سلوت المستخدم (مش التنزيل بس)",
+    any("تنزيلين شغالين" in t for t in b_au.texts()), b_au.texts())
+vbot._user_slot_free(USER)
+vbot._user_slot_free(USER)
+
+# -------------------------------------- 52) حد البلاغات لكل مستخدم
+R4 = 700041
+vbot._REPORT_PENDING.clear()
+vbot._REPORT_WARNED.clear()
+b_4 = FakeBot()
+for _i in range(4):
+    vbot.handle(b_4, st_open2, {"message_id": 90 + _i, "chat": {"id": R4},
+                                "from": {"id": R4}, "text": vbot.BTN_REPORT})
+    vbot.handle(b_4, st_open2, {"message_id": 95 + _i, "chat": {"id": R4}, "from": {"id": R4},
+                                "text": f"بلاغ رقم {_i}"})
+_forwarded = [t for (cid, t) in b_4.sent if cid == OWNER and "بلاغ جديد" in t]
+chk("٣ بلاغات بس من نفس المستخدم بتوصل للمالك", len(_forwarded) == 3, len(_forwarded))
+chk("البلاغ الرابع مابيوصلش", not any("بلاغ رقم 3" in t for t in _forwarded), _forwarded)
+_warns = [t for (cid, t) in b_4.sent if cid == OWNER and "عدّى حد البلاغات" in t]
+chk("إشعار واحد بس للمالك إن المستخدم عدّى الحد", len(_warns) == 1, _warns)
+chk("المستخدم اتبلغ إنه وصل حد البلاغات",
+    any("بلاغات في اليوم" in t for t in b_4.texts()), b_4.texts()[-3:])
+
 
 print()
 print("checks: %d, failed: 0" % n)

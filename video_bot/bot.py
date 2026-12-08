@@ -123,6 +123,10 @@ _JOBS: dict[str, dict] = {}
 _REPORT_PENDING: dict[int, float] = {}
 # بلاغات اتبعتت للمالك: توكن => {user_id, chat_id, ts}. كل بلاغ ليه زرّ رد بتوكنه.
 _REPORTS: dict[str, dict] = {}
+REPORTS_PER_DAY = 3             # سقف بلاغات المستخدم في اليوم
+REPORTS_PER_HOUR_GLOBAL = 20    # سقف كل البلاغات في الساعة (البوت مفتوح للعامة)
+_REPORT_HOUR: list[float] = []
+_REPORT_WARNED: dict[int, float] = {}
 # المالك مستني يكتب: owner_id => ("send" | "reply", token)
 _OWNER_PENDING: dict[int, tuple[str, str]] = {}
 MAX_PARALLEL_DOWNLOADS = 4      # نفس عدد عمال _TIMED
@@ -614,12 +618,25 @@ def _owner(settings) -> int:
     return int(getattr(settings, "owner_id", 0) or 0)
 
 
+def _warn_owner_once(bot: tg.Bot, settings, owner: int, user_id) -> None:
+    """إشعار واحد بس للمالك إن المستخدم عدّى حد البلاغات — مش إشعار مع كل محاولة."""
+    last = _REPORT_WARNED.get(int(user_id))
+    if last and time.time() - last < 86400:
+        return
+    _REPORT_WARNED[int(user_id)] = time.time()
+    try:
+        bot.send_message(owner, "⚠️ المستخدم %s عدّى حد البلاغات (%d في اليوم)."
+                         % (_fp(settings, user_id), REPORTS_PER_DAY))
+    except tg.TelegramError as error:
+        log.warning("إشعار حد البلاغات فشل: %s", error)
+
+
 def _new_report_token(user_id, chat_id) -> str:
     """توكن قصير لكل بلاغ: بيه المالك يرد على البلاغ ده بالذات."""
     token = secrets.token_hex(4)
     _REPORTS[token] = {"user_id": user_id, "chat_id": chat_id, "ts": time.time()}
-    if len(_REPORTS) > 50:                      # الأحدث بس، مش سجل دايم
-        for old in sorted(_REPORTS, key=lambda k: _REPORTS[k]["ts"])[:-50]:
+    if len(_REPORTS) > 200:                     # الأحدث بس، مش سجل دايم
+        for old in sorted(_REPORTS, key=lambda k: _REPORTS[k]["ts"])[:-200]:
             _REPORTS.pop(old, None)
     return token
 
@@ -630,8 +647,11 @@ def _send_owner_reply(bot: tg.Bot, chat_id: int, token: str, text: str) -> None:
     if not report:
         bot.send_message(chat_id, "البلاغ ده قديم ومش محفوظ عندي. اطلب من المستخدم يبعت تاني.")
         return
+    # الخاص مش الشات اللي جه منه البلاغ: بلاغ من جروب لو اتبعت على chat_id
+    # هيقراه الجروب كله، وصاحب البلاغ نفسه ممكن مايشوفوش.
+    target = report.get("user_id") or report.get("chat_id")
     try:
-        bot.send_message(report["chat_id"], "✉️ رد من صاحب البوت:\n\n" + text)
+        bot.send_message(target, "✉️ رد من صاحب البوت:\n\n" + text)
     except tg.TelegramError as error:
         log.warning("الرد على بلاغ فشل: %s", error)
         bot.send_message(chat_id, "مش قادر أوصل الرد للمستخدم ده.")
@@ -654,6 +674,19 @@ def _send_report(bot: tg.Bot, settings, chat_id: int, user_id, message: dict,
     name = " ".join(str(x) for x in (who.get("first_name"), who.get("last_name")) if x) or "بدون اسم"
     username = ("@" + who["username"]) if who.get("username") else "بدون يوزر"
     stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+    count, back = users_store.reports_window(user_id)
+    if count >= REPORTS_PER_DAY:
+        _warn_owner_once(bot, settings, owner, user_id)
+        _reply_status(bot, chat_id, status_id,
+                      f"وصلت لحد {REPORTS_PER_DAY} بلاغات في اليوم. جرّب بعد {_when(back)}.")
+        return
+    now = time.time()
+    _REPORT_HOUR[:] = [t for t in _REPORT_HOUR if now - t < 3600]
+    if len(_REPORT_HOUR) >= REPORTS_PER_HOUR_GLOBAL:
+        _reply_status(bot, chat_id, status_id, "البلاغات كتير دلوقتي، جرّب بعد شوية.")
+        return
+    _REPORT_HOUR.append(now)
+    users_store.note_report(settings, user_id)
     head = "🛠 بلاغ جديد\nمن: %s (%s)\nid: %s\nالوقت: %s\n\n" % (name, username, user_id, stamp)
     token = _new_report_token(user_id, chat_id)
     reply_markup = json.dumps({"inline_keyboard": [[{"text": BTN_REPLY,
@@ -746,8 +779,10 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         bot.send_message(chat_id, f"chat_id: {chat_id}\nuser_id: {user_id}")
         return
     if low.startswith("/cancel"):
-        if _REPORT_PENDING.pop(user_id, None):
-            bot.send_message(chat_id, "تمام، لغيت البلاغ.")
+        had_report = bool(_REPORT_PENDING.pop(user_id, None))
+        had_owner = bool(_OWNER_PENDING.pop(user_id, None))
+        if had_report or had_owner:
+            bot.send_message(chat_id, "تمام، لغيت اللي كان معلّق.")
         else:
             bot.send_message(chat_id, "مفيش حاجة معلّقة تلغيها.")
         return
@@ -757,13 +792,20 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
     # المالك مستني يكتب: رسالة بث، أو رد على بلاغ
     owner_waiting = _OWNER_PENDING.get(user_id)
     if owner_waiting and _owner(settings) and user_id == _owner(settings):
-        kind, token = _OWNER_PENDING.pop(user_id, ("", ""))
-        if kind == "reply":
-            _send_owner_reply(bot, chat_id, token, text)
-            return
-        if kind == "send":
-            _broadcast(bot, settings, chat_id, user_id, "/broadcast " + text)
-            return
+        kind, token = owner_waiting
+        if extract_url(text):
+            # لينك = تنزيل عادي. من غير كده أول رسالة للمالك كانت هتتبعت
+            # للمستخدم كأنها رد، والتنزيل مايحصلش.
+            _OWNER_PENDING.pop(user_id, None)
+            bot.send_message(chat_id, "ده لينك، فنزّلته عادي. الرد اتلغى — اكتب /reply لو لسه عايز.")
+        else:
+            _OWNER_PENDING.pop(user_id, None)
+            if kind == "reply":
+                _send_owner_reply(bot, chat_id, token, text)
+                return
+            if kind == "send":
+                _broadcast(bot, settings, chat_id, user_id, "/broadcast " + text)
+                return
     if _report_pending(user_id):
         # اللي بعد زر البلاغ هو البلاغ نفسه — حتى لو فيه لينك جواه.
         _send_report(bot, settings, chat_id, user_id, message, status_id)
@@ -792,7 +834,8 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
             return
         if text == BTN_SEND:
             _OWNER_PENDING[user_id] = ("send", "")
-            bot.send_message(chat_id, "اكتب الرسالة اللي عايز تبعتها لكل اللي استخدموا البوت.")
+            bot.send_message(chat_id, "اكتب الرسالة اللي عايز تبعتها لكل اللي استخدموا البوت. "
+                                      "/cancel للإلغاء.")
             return
         # BTN_REPLY: آخر البلاغات كأزرار
         recent = sorted(_REPORTS.items(), key=lambda kv: -kv[1]["ts"])[:5]
@@ -883,7 +926,7 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
             bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
             return
         _OWNER_PENDING[user_id] = ("reply", data[4:])
-        bot.send_message(chat_id, "اكتب الرد وأنا هبعته لصاحب البلاغ ده لوحده.")
+        bot.send_message(chat_id, "اكتب الرد وأنا هبعته لصاحب البلاغ ده لوحده. /cancel للإلغاء.")
         return
     if data == "report":
         _REPORT_PENDING[user_id] = time.time()
@@ -940,6 +983,9 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         if limited:
             bot.send_message(chat_id, limited)
             return
+        if not _user_slot(user_id):
+            bot.send_message(chat_id, USER_BUSY)
+            return
         rate_note(settings, user_id)
         source = Item(path=Path(stored), kind=job.get("kind") or "video",
                             title=job.get("title") or "", platform=job.get("platform") or "",
@@ -950,15 +996,18 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
                                  template=STATUS_AUDIO)
         bot.send_chat_action(chat_id, "upload_voice")
         try:
-            audio = _audio_with_timeout(source, settings)
-        except MediaError as error:
-            _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
+            try:
+                audio = _audio_with_timeout(source, settings)
+            except MediaError as error:
+                _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
+                return
+            _close_status(bot, chat_id, status_id)
+            send_item(bot, chat_id, audio)
+            if not settings.keep_files:
+                audio.path.unlink(missing_ok=True)
             return
-        _close_status(bot, chat_id, status_id)
-        send_item(bot, chat_id, audio)
-        if not settings.keep_files:
-            audio.path.unlink(missing_ok=True)
-        return
+        finally:
+            _user_slot_free(user_id)
 
     limited = rate_limit_hit(user_id)
     if limited:
