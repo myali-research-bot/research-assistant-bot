@@ -204,8 +204,12 @@ def flood(i):
 t("one chat guessing many names/PINs gets throttled ('slow')", flood)
 def pinfmt(i):
     no,pin=C.create_account(NM(i,"Fmt"),tg_id=None); now=time.time()
-    return all(C.login(NAME[no],p,50000+i*20+j,now=now+j*100000)[0]!="ok" for j,p in enumerate(("",None,"1234","123456789",pin+" ",pin[:7],"abcdefgh")))
-t("empty, None, short, long, padded, truncated, letters never log in", pinfmt)
+    # a PIN account deliberately accepts one pasted trailing space (commerce.login: "a stray space from a paste still
+    # logs in, on THIS branch only"), so the padded case is the one that must work; every other shape must not.
+    bad = [C.login(NAME[no],p,50000+i*20+j,now=now+j*100000)[0] for j,p in enumerate(("",None,"1234","123456789",pin[:7],"abcdefgh"))]
+    pad = C.login(NAME[no],pin+" ",50000+i*20+9,now=now+9*100000)[0]
+    return all(x!="ok" for x in bad) and pad=="ok"
+t("empty, None, short, long, truncated and letters never log in, while one pasted trailing space still does", pinfmt)
 def names(i):
     nm=NM(i,"Uniq"); a,_=C.create_account(nm,tg_id=None)
     bad=[]
