@@ -3,7 +3,7 @@
 account signup's phone step belongs to that step, and the customer file must not touch it.
 
 Both signup paths are driven end to end through bot.handle (never by calling commerce_ui.on_phone directly):
-the student signup (name -> Telegram contact -> PIN twice -> account) and the merchant account request
+the student signup (username -> Telegram contact -> password twice -> account) and the merchant account request
 (pack -> name -> Telegram contact -> PIN twice -> payment step). A share that arrives outside any signup step
 must still be read by the customer file exactly as before.
 
@@ -98,18 +98,18 @@ clear(); tap(S, "cm:home")
 ok("cm:role:s" in btns(S), "the account entry offers the student signup", btns(S))
 tap(S, "cm:role:s"); tap(S, "cm:sreg")
 ok(state(S) == "cm:sname", "the student signup opens on the name step", state(S))
-say(S, "سلمى محمود")
+say(S, "salma.mahmoud")
 ok(state(S).startswith("cm:phone:"), "a good name moves the signup to the phone step", state(S))
 ok(any("request_contact" in (r or "") for c, _t, r in OUT if str(c) == str(S)), "the step uses Telegram's own share-contact button")
 ok(isinstance(crm.get(S), dict), "the customer file already holds a record for this chat (the condition that broke the step)")
 
 # =============================== 2. the share goes to the signup, not the customer file
 clear(); contact(S, "+201012345678")
-ok(state(S).startswith("cm:pin1:"), "the contact share moves the signup on to the PIN step", state(S))
+ok(state(S).startswith("cm:pw1:"), "the contact share moves the signup on to the password step", state(S))
 ok(not any("موثّق من تيليجرام" in t for t in texts(S)), "the customer file did not answer the share", texts(S))
 ok((crm.get(S) or {}).get("phone") in ("", None), "the customer file did not take the number", (crm.get(S) or {}).get("phone"))
 P = state(S).split(":", 2)[2]
-clear(); say(S, "Ab12Cd34"); say(S, "Ab12Cd34")
+clear(); say(S, "pw-salma-2026"); say(S, "pw-salma-2026")
 acc = C.account_of_tg(S)
 ok(isinstance(acc, dict), "the student account is created", acc)
 ok((acc or {}).get("phone") == "01012345678", "the signup kept the number it read", (acc or {}).get("phone"))

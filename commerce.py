@@ -298,6 +298,36 @@ def pin_error(pin):
     if len(set(p.lower())) < 3 or p.lower() in _WEAK_PINS: return "weak"
     return ""
 def valid_pin(pin): return pin_error(pin) == ""
+
+# ---- new accounts: a username and a password. The old name + 8-character PIN stays valid forever for the accounts
+# that already have one: pin_error is untouched, and login picks the rule from the account record, never from the input.
+_USERNAME_OK = "abcdefghijklmnopqrstuvwxyz0123456789."
+def username_error(u):
+    """Why a username is refused: "" when it is fine. Lowercase latin letters, digits and dots only, it starts with a
+    letter, and it is 3 to 20 characters. Each problem gets its own code so the bot can name the exact cause."""
+    u = u if isinstance(u, str) else ""
+    if not u: return "empty"
+    if any(ch.isspace() for ch in u): return "space"
+    if _AR_LETTERS.search(u): return "ar_letters"
+    if _AR_DIGITS.search(u): return "ar_digits"
+    if any("A" <= ch <= "Z" for ch in u): return "upper"
+    if any(ch not in _USERNAME_OK for ch in u): return "symbol"
+    if not ("a" <= u[0] <= "z"): return "start"
+    if not (3 <= len(u) <= 20): return "length"
+    return ""
+def valid_username(u): return username_error(u) == ""
+def password_error(pw):
+    """Why a password is refused: "" when it is fine. Eight characters or more, and no upper limit at all."""
+    pw = pw if isinstance(pw, str) else ""
+    return "" if len(pw) >= 8 else "short"
+def valid_password(pw): return password_error(pw) == ""
+def password_record(pw1, pw2):
+    """The stored form of a password typed twice: {salt, h, auth}. Raises Refused with a code; the password itself is never kept."""
+    e = password_error(pw1)
+    if e: raise Refused("pw_" + e)
+    if (pw1 or "") != (pw2 or ""): raise Refused("pw_mismatch")
+    salt = secrets.token_hex(16)
+    return {"salt": salt, "h": _hash(pw1, salt), "auth": "password"}
 def pin_record(pin1, pin2):
     """The stored form of a PIN the merchant typed twice: {salt, h}. Raises Refused with a code. The plain PIN is never kept."""
     e = pin_error(pin1)
@@ -459,6 +489,7 @@ def create_account(name, tg_id=None, phone=None, pin_rec=None, role="m", auto=Fa
             pin = gen_pin(); salt = secrets.token_hex(16); h = _hash(pin, salt)
         rec = {"no": no, "name": name.strip(), "key": k, "salt": salt, "h": h, "tg": tg_id, "status": "active", "fails": 0, "lock_until": 0, "created": time.time(), "role": role}
         if auto: rec["auto"] = True
+        if pin_rec and pin_rec.get("auth"): rec["auth"] = pin_rec["auth"]   # a password account, not an 8-character PIN
         if phone: rec["phone"] = norm_phone(phone)
         if S.create(f"accounts/{no}.json", rec) is not True:
             try: S.delete(f"names/{_name_key(k)}.json")   # give the name back
@@ -487,7 +518,9 @@ def attach_identity(no, name, phone=None, pin_rec=None):
             if r == "exists": raise Refused("name_taken")
             if r is not True: raise StoreError("name reserve failed")
         a.update({"name": name.strip(), "key": k, "auto": False})
-        if pin_rec: a.update({"salt": pin_rec["salt"], "h": pin_rec["h"], "fails": 0, "lock_until": 0})
+        if pin_rec:
+            a.update({"salt": pin_rec["salt"], "h": pin_rec["h"], "fails": 0, "lock_until": 0})
+            if pin_rec.get("auth"): a["auth"] = pin_rec["auth"]
         if phone: a["phone"] = norm_phone(phone)
         _save_account(a)
         if old and old != k:
@@ -524,7 +557,11 @@ def login(no, pin, tg_id, now=None):
         if a["status"] == "frozen" or a["status"] == "revoked": return ("frozen",)
         if a.get("lock_until", 0) > now: return ("locked", int(a["lock_until"] - now))
         # any stored PIN stays usable: a rule added later must never lock out an account that already has one
-        ok = (pin_error(pin) in ("", "weak")) and hmac.compare_digest(_hash(pin, a["salt"]), a["h"])
+        if a.get("auth") == "password":
+            # a password account: the length rule is the one it was created with, and the hash is the real check
+            ok = hmac.compare_digest(_hash(pin or "", a["salt"]), a["h"])
+        else:
+            ok = (pin_error(pin) in ("", "weak")) and hmac.compare_digest(_hash(pin, a["salt"]), a["h"])
         if not ok:
             # Only the account's own chat can escalate its lock. A stranger who knows a merchant's number must never be able
             # to freeze his account or lock him out: that is a denial of service on someone's livelihood, not a brute-force
