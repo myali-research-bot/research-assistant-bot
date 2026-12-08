@@ -150,6 +150,8 @@ def _params(settings, **extra):
         "trim_file_name": 60,
         "noplaylist": False,
         "ignoreerrors": False,
+        # اختيار الجودة صريح: أعلى فيديو + أعلى صوت، مدموجين. مفيش أي default منخفض يتحسب.
+        "format": "bv*+ba/b",
     }
     if settings.cookies_file:
         params["cookiefile"] = str(settings.cookies_file)
@@ -625,6 +627,13 @@ def _page_items(page: str, url: str, settings, platform: Platform,
             # الصورة مش فيديو: العميل لازم يعرف إن ده اللي اللينك فيه.
             item.note = "دي صورة مش فيديو"
         items.append(item)
+    # مسار الصفحة بيوصل لنسخة واحدة بس اللي الموقع بيعرضها للسيرفرات: مفيش نسخة أعلى
+    # أقدر أجيبها من غير تسجيل دخول، فبنعلّمها إنها الأعلى — عشان زرار "دقة أعلى"
+    # يقول الحقيقة بدل ما يعيد تنزيل نفس الملف ويبعته تاني.
+    for item in items:
+        if item.kind != "photo":
+            item.highest = True
+            break
     if not items and too_large is not None:
         raise too_large
     return items
@@ -676,7 +685,7 @@ def _looks_like_video(path: Path) -> bool:
 
 def _download_direct(link: str, kind: str, settings, platform: Platform, title: str = "",
                      referer: str = "", require_video: bool = False,
-                     duration: float | None = None) -> Item:
+                     duration: float | None = None, highest: bool = False) -> Item:
     if kind == "photo":
         better = _pinimg_original(link)
         if better:
@@ -717,7 +726,7 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
     else:
         item_kind = "document"
     return Item(path=target, kind=item_kind, title=title or platform.name_ar,
-                platform=platform.name_ar, size=size, duration=duration)
+                platform=platform.name_ar, size=size, duration=duration, highest=highest)
 
 
 # --------------------------------------------------------------------------- خطة المصدر العام

@@ -119,12 +119,12 @@ def remember(url: str, highest: bool, item=None, settings=None) -> str:
         _JOBS.pop(key, None)
     token = secrets.token_hex(4)
     job = {"url": url, "highest": highest, "ts": now, "path": None, "kind": None,
-           "title": "", "platform": "", "size": 0, "duration": None}
+           "title": "", "platform": "", "size": 0, "duration": None, "height": None}
     if item is not None and settings is not None:
         stored = store_file(item, settings)
         if stored:
             job.update(path=stored, kind=item.kind, title=item.title, platform=item.platform,
-                       size=item.size, duration=item.duration)
+                       size=item.size, duration=item.duration, height=item.height)
     _JOBS[token] = job
     return token
 
@@ -215,7 +215,19 @@ def _download_with_timeout(url: str, settings, mode: str):
     return future.result(timeout=DOWNLOAD_TIMEOUT)
 
 
-def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto") -> None:
+def _is_better(item, old: tuple[int, int]) -> bool:
+    """النسخة الجديدة أعلى فعلاً من المحفوظة؟ (طول أعلى، أو حجم أكبر بوضوح)."""
+    old_height, old_size = old
+    new_height = item.height or 0
+    if new_height and old_height and new_height > old_height:
+        return True
+    if item.size and old_size and item.size > old_size + max(131072, old_size // 20):
+        return True
+    return False
+
+
+def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
+            better_than: tuple[int, int] | None = None) -> None:
     platform = detect(url)
     bot.send_chat_action(chat_id, "upload_voice" if mode == "audio" else "upload_video")
     status_id = _open_status(bot, chat_id, platform.name_ar)
@@ -246,6 +258,13 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto") -
     _close_status(bot, chat_id, status_id)
 
     first = items[0] if items else None
+    # طلب "دقة أعلى" اللي رجّع نفس الملف: بنقول الحقيقة بدل ما نبعت نفس الفيديو تاني.
+    if better_than is not None and first is not None and not _is_better(first, better_than):
+        bot.send_message(chat_id, "دي أعلى دقة متاحة للفيديو ده — مفيش نسخة أعلى أقدر أوصلها.")
+        for item in items:
+            if not settings.keep_files:
+                item.path.unlink(missing_ok=True)
+        return
     token = remember(url, bool(first and first.highest), first, settings)
     send_items(bot, chat_id, items, token)
 
@@ -380,7 +399,9 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         bot.send_message(chat_id, limited)
         return
     rate_note(user_id)
-    deliver(bot, settings, chat_id, job["url"], "hd" if action == "hd" else "audio")
+    deliver(bot, settings, chat_id, job["url"], "hd" if action == "hd" else "audio",
+            better_than=((int(job.get("height") or 0), int(job.get("size") or 0))
+                         if action == "hd" else None))
 
 
 def main() -> None:

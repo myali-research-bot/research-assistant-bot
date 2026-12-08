@@ -152,11 +152,12 @@ def make_settings():
                    allowed_users=frozenset())
 
 
-def fake_item(name="video.mp4", kind="video", size=3 * 1048576, note="", highest=False):
+def fake_item(name="video.mp4", kind="video", size=3 * 1048576, note="", highest=False,
+              height=1920):
     path = WORK / name
     path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 1024)
     return media.Item(path=path, kind=kind, title="فيديو تجربة", platform="تيك توك",
-                      size=size, width=1080, height=1920, duration=12.0, note=note,
+                      size=size, width=1080, height=height, duration=12.0, note=note,
                       highest=highest)
 
 
@@ -285,13 +286,33 @@ chk("زرار دقة أعلى لما تكون دي أعلى دقة: بيقوله
 # --------------------------------------------------------------- 10) زرار دقة أعلى: بينزّل بـhd
 bot10 = FakeBot()
 modes = []
-vbot.download = lambda url, st, mode="auto": (modes.append(mode), [fake_item(highest=False)])[1]
+
+
+def _better(url, st, mode="auto"):
+    modes.append(mode)
+    if mode == "hd":
+        return [fake_item("video10b.mp4", size=9 * 1048576, height=2160, highest=True)]
+    return [fake_item("video10a.mp4", highest=False)]
+
+
+vbot.download = _better
 vbot.handle(bot10, settings, message())
 token = json.loads(bot10.first("send_video")[3])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
 vbot.handle_callback(bot10, settings, callback(f"hd:{token}"))
 chk("زرار دقة أعلى بينزّل بأعلى نسخة (وضع hd)", "hd" in modes, modes)
-chk("وبيبعت الفيديو تاني بعد التنزيل", bot10.methods().count("send_video") == 2, bot10.methods())
+chk("وبيبعت النسخة الأعلى لما تكون أعلى فعلاً", bot10.methods().count("send_video") == 2,
+    bot10.methods())
 chk("وبيرد على الزرار عشان السبينر يقف", "answer_callback_query" in bot10.methods(), bot10.methods())
+
+# --------------------------------------------------------------- 10ب) نفس الملف رجع => يقول الحقيقة
+bot10c = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item("same10.mp4", highest=False)]
+vbot.handle(bot10c, settings, message())
+token = json.loads(bot10c.first("send_video")[3])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+vbot.handle_callback(bot10c, settings, callback(f"hd:{token}"))
+chk("لما التنزيل العالي يرجّع نفس الملف: بيقول أعلى دقة ومش بيبعت نسخة مكررة",
+    bot10c.methods().count("send_video") == 1 and any("أعلى دقة" in t for t in bot10c.texts()),
+    (bot10c.methods(), bot10c.texts()))
 
 # --------------------------------------------------------------- 11) زرار الصوت: من الملف المحفوظ
 bot11 = FakeBot()
@@ -369,6 +390,49 @@ probe.get_updates(offset=0, timeout=1)
 chk("البوت بيطلب تحديثات الزراير من تليجرام",
     "callback_query" in json.loads(recorder["params"].get("allowed_updates", "[]")),
     recorder["params"])
+
+# --------------------------------------------------------------- 14ب) اختيار أعلى جودة
+chk("اختيار الفورمات صريح: أفضل فيديو + أفضل صوت مدموجين",
+    media._params(settings).get("format") == "bv*+ba/b", media._params(settings).get("format"))
+
+import direct_api  # noqa: E402
+import platforms    # noqa: E402
+
+_orig_get = direct_api._get_json
+try:
+    direct_api._get_json = lambda url: {"code": 0, "data": {
+        "hdplay": "https://cdn.example/hd.mp4", "play": "https://cdn.example/sd.mp4",
+        "title": "t", "duration": 12}}
+    tk_hd = direct_api.tiktok(TIKTOK)
+    direct_api._get_json = lambda url: {"code": 0, "data": {
+        "play": "https://cdn.example/sd.mp4", "title": "t", "duration": 12}}
+    tk_sd = direct_api.tiktok(TIKTOK)
+finally:
+    direct_api._get_json = _orig_get
+chk("مصدر تيك توك بيعتبر hdplay أعلى جودة",
+    tk_hd and tk_hd.get("hd") is True and tk_hd["link"].endswith("hd.mp4"), tk_hd)
+chk("وبيعتبر play مش أعلى جودة (عشان الزرار يعيد المحاولة فعلاً)",
+    tk_sd and tk_sd.get("hd") is False, tk_sd)
+
+_orig_direct = media._download_direct
+_orig_lookup = direct_api.lookup
+try:
+    media._download_direct = lambda *a, **k: fake_item("api14.mp4")
+    direct_api.lookup = lambda url, p: {"link": "https://cdn.example/hd.mp4",
+                                        "title": "t", "hd": True}
+    api_items = media._api_fallback(TIKTOK, settings, platforms.detect(TIKTOK))
+    chk("لينك تيك توك الـhd بيتعلّم إنه أعلى نسخة",
+        bool(api_items) and api_items[0].highest is True, api_items)
+
+    media._download_direct = lambda *a, **k: fake_item("page14.mp4")
+    page_items = media._page_items('<meta property="og:video" content="https://ex.example/v.mp4">',
+                                   "https://ex.example/p", settings,
+                                   platforms.detect("https://ex.example/p"))
+    chk("مسار الصفحة بيعلّم النسخة إنها الأعلى (مفيش نسخة أعلى أقدر أوصلها)",
+        bool(page_items) and page_items[0].highest is True, page_items)
+finally:
+    media._download_direct = _orig_direct
+    direct_api.lookup = _orig_lookup
 
 # --------------------------------------------------------------- 15) دوال تيليجرام المطلوبة
 chk("tg.Bot فيه edit/delete/answer/sendMediaGroup",

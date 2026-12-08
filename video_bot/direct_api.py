@@ -41,12 +41,15 @@ def tiktok(url: str) -> dict | None:
     for key, watermark in (("hdplay", False), ("play", False), ("wmplay", True)):
         link = _text(info.get(key))
         if link.startswith("http"):
+            hd = key == "hdplay"
             return {
                 "link": link,
                 "title": _text(info.get("title")),
                 "duration": info.get("duration"),
-                "size": info.get("hd_size") or info.get("size"),
+                "size": (info.get("hd_size") if hd else None) or info.get("size"),
                 "watermark": watermark,
+                # مفتاح hd ناقص كان بيخلّي كل نسخة "مش أعلى جودة"، فالزرار يعيد نفس الملف.
+                "hd": hd,
             }
     return None
 
