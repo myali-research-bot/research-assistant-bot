@@ -59,14 +59,19 @@ jobs:
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: |
           if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
-            echo "مفيش api_id/api_hash: هنشتغل على api.telegram.org بحد 50 ميجا"
-            exit 0
+            echo "::error::مفيش api_id/api_hash — السيرفر المحلي مش هينزل، والبوت هيشتغل على api.telegram.org بحد 50 ميجا"
+            exit 1
           fi
           mkdir -p data/bot-api
+          # السيرفر الرسمي بياخد الـapi id/hash كـarguments، مش متغيرات بيئة:
+          # تمريرهم كـenv كان بيسيب الكونتينر يموت في صمت، والبوت يرجع للـAPI العام.
           docker run -d --name video-bot-api -p 8081:8081 \
             -v "$PWD/data/bot-api:/var/lib/telegram-bot-api" \
-            -e TELEGRAM_API_ID -e TELEGRAM_API_HASH -e TELEGRAM_LOCAL=1 \
-            aiogram/telegram-bot-api:latest
+            aiogram/telegram-bot-api:latest \
+            --api-id "$TELEGRAM_API_ID" --api-hash "$TELEGRAM_API_HASH" \
+            --local --http-port 8081 --dir /var/lib/telegram-bot-api
+          sleep 3
+          docker ps -a --filter name=video-bot-api --format '{{.Status}}' || true
 
       - name: التأكد إن السيرفر المحلي شغال
         id: api
@@ -82,8 +87,11 @@ jobs:
             sleep 2
           done
           echo "url=" >> "$GITHUB_OUTPUT"
-          echo "السيرفر المحلي مش شغال: هرجع لـapi.telegram.org بحد 50 ميجا"
-          docker logs video-bot-api 2>&1 | tail -20 || true
+          # الفشل لازم يبان فاشل: الخطوة دي كانت بتخرج بنجاح وهي راجعة للـAPI العام،
+          # فأي حد يقرا "success" يفتكر السيرفر شغال والحد 2000 ميجا وهو 50.
+          echo "::error::السيرفر المحلي مش شغال — البوت هينزل بحد 50 ميجا بدل 2000"
+          docker logs video-bot-api 2>&1 | tail -40 || true
+          exit 1
 
       - name: تشغيل البوت
         id: bot
