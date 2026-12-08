@@ -17,6 +17,7 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+os.environ.pop("STORE_TOKEN", None)   # التستات بلا شبكة: مفيش كتابة في الستور
 HERE = os.path.dirname(os.path.abspath(__file__))
 VB = os.path.join(HERE, "video_bot")
 WORK = Path(tempfile.mkdtemp())
@@ -86,6 +87,8 @@ class FakeBot:
 
     def __init__(self, fail_video=False, fail_delete=False):
         self.calls = []
+        self.sent = []          # (chat_id, text) — مين استلم إيه
+        self.markups = []       # (text, reply_markup)
         self._id = 100
         self.fail_video = fail_video
         self.fail_delete = fail_delete
@@ -97,6 +100,8 @@ class FakeBot:
     def send_message(self, chat_id, text, reply_to=None, reply_markup=None):
         mid = self._next()
         self.calls.append(("send_message", text, mid))
+        self.sent.append((chat_id, text))
+        self.markups.append((text, reply_markup))
         return {"message_id": mid}
 
     def send_chat_action(self, chat_id, action="upload_video"):
@@ -167,7 +172,7 @@ def final_state(bot, message_id):
 def make_settings():
     base = load_settings(require_token=False)
     return replace(base, work_dir=WORK, max_bytes=49 * 1048576, max_items=4, keep_files=True,
-                   allowed_users=frozenset({USER}))
+                   allowed_users=frozenset({USER}), owner_id=OWNER)
 
 
 def fake_item(name="video.mp4", kind="video", size=3 * 1048576, note="", highest=False,
@@ -188,6 +193,7 @@ def callback(data, user=USER):
             "message": {"message_id": 5, "chat": {"id": CHAT}}}
 
 
+OWNER = 900001          # صاحب البوت في التستات (مش نفس المستخدم العادي)
 settings = make_settings()
 
 # --------------------------------------------------------------- 1) نجاح: حالة => مسح => فيديو
@@ -257,9 +263,9 @@ chk("لو مسح رسالة الحالة فشل، الفيديو لسه بيوص
 
 # --------------------------------------------------------------- 5) اسم المنصة في الحالة بيتبع اللينك
 bot5 = FakeBot()
-vbot.handle(bot5, settings, message("https://youtu.be/abc123"))
-chk("اسم المنصة في الحالة بيتبع اللينك (يوتيوب)",
-    bot5.texts() and "⏳ جاري التنزيل من يوتيوب" in bot5.texts()[0], bot5.texts())
+vbot.handle(bot5, settings, message("https://www.tiktok.com/@x/video/123"))
+chk("اسم المنصة في الحالة بيتبع اللينك (تيك توك)",
+    bot5.texts() and "⏳ جاري التنزيل من تيك توك" in bot5.texts()[0], bot5.texts())
 
 # --------------------------------------------------------------- 6) حجم أكبر من الحد
 bot6 = FakeBot()
@@ -893,6 +899,102 @@ finally:
 chk("القرص قرب يتمتلي: بيرفض التنزيل برسالة مفهومة",
     not _dl_calls and any("المساحة" in t for t in _low_bot.texts()),
     (_dl_calls, _low_bot.texts()))
+
+# -------------------------------------- 28) قايمة الأوامر: /start بس
+chk("قايمة الأوامر: /start بس",
+    [c["command"] for c in vbot.COMMANDS] == ["start"], vbot.COMMANDS)
+_help_bot = FakeBot()
+vbot.handle(_help_bot, settings, {"chat": {"id": USER}, "from": {"id": USER}, "text": "/help"})
+chk("/help لسه بيرد لو المستخدم كتبه", bool(_help_bot.texts()), _help_bot.texts())
+_id_bot = FakeBot()
+vbot.handle(_id_bot, settings, {"chat": {"id": USER}, "from": {"id": USER}, "text": "/id"})
+chk("/id لسه شغال", any(str(USER) in t for t in _id_bot.texts()), _id_bot.texts())
+
+# -------------------------------------- 29) يوتيوب: مش مدعوم من غير أي محاولة تنزيل
+for _u in ("https://youtu.be/abc123",
+           "https://www.youtube.com/watch?v=abc",
+           "https://music.youtube.com/watch?v=abc",
+           "https://www.youtube.com/shorts/abc"):
+    _yt_bot = FakeBot()
+    _yt_calls = []
+    vbot.download = lambda url, st, mode="auto": (_yt_calls.append(url), [fake_item("yt.mp4")])[1]
+    vbot.handle(_yt_bot, settings, {"chat": {"id": USER}, "from": {"id": USER}, "text": _u})
+    chk("يوتيوب مش مدعوم من غير تنزيل: " + _u.split("/")[2],
+        not _yt_calls and any("يوتيوب مش مدعوم" in t for t in _yt_bot.texts()),
+        (_yt_calls, _yt_bot.texts()))
+
+# -------------------------------------- 30) /start فيها زر «بلّغ عن مشكلة»
+b_start = FakeBot()
+vbot.handle(b_start, settings, message("/start"))
+_markup = b_start.markups[0][1] if b_start.markups else ""
+chk("زر البلاغ موجود تحت /start",
+    bool(_markup) and "report" in _markup and "بلّغ عن مشكلة" in _markup, _markup)
+
+# -------------------------------------- 31) البلاغ بيوصل لصاحب البوت هو بس
+vbot._REPORT_PENDING.clear()
+b_rep = FakeBot()
+vbot.handle_callback(b_rep, settings, callback("report"))
+chk("ضغط زر البلاغ بيسأل عن المشكلة", vbot.REPORT_ASK in b_rep.texts(), b_rep.texts())
+
+_dl = []
+vbot.download = lambda url, st, mode="auto": (_dl.append(url), [fake_item()])[1]
+b_rep2 = FakeBot()
+vbot.handle(b_rep2, settings,
+            {"message_id": 9, "chat": {"id": USER},
+             "from": {"id": USER, "first_name": "محمد", "username": "mm"},
+             "text": "الفيديو بينزل ناقص من تيك توك"})
+_to_owner = [t for (cid, t) in b_rep2.sent if cid == OWNER]
+chk("البلاغ راح لصاحب البوت وفي نصه",
+    len(_to_owner) == 1 and "الفيديو بينزل ناقص" in _to_owner[0], b_rep2.sent)
+chk("البلاغ فيه رقم مين بلّغ واسمه", bool(_to_owner) and str(USER) in _to_owner[0]
+    and "محمد" in _to_owner[0], _to_owner)
+chk("المستخدم اطمن إن البلاغ وصل", vbot.REPORT_SENT in b_rep2.texts(), b_rep2.texts())
+chk("البلاغ مش بينزّل حاجة", not _dl, _dl)
+chk("البلاغ مش بيتبعت لحد تاني", all(cid == OWNER for (cid, t) in b_rep2.sent
+                                    if "بلاغ جديد" in t), b_rep2.sent)
+
+# -------------------------------------- 32) /cancel بيسقط البلاغ
+vbot._REPORT_PENDING.clear()
+b_can = FakeBot()
+vbot.handle_callback(b_can, settings, callback("report"))
+vbot.handle(b_can, settings, message("/cancel"))
+b_can2 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item()]
+vbot.handle(b_can2, settings, message("https://www.tiktok.com/@x/video/9"))
+chk("بعد /cancel الرسالة مش بلاغ", not any("بلاغ جديد" in t for (cid, t) in b_can2.sent), b_can2.sent)
+
+# -------------------------------------- 33) /broadcast: مستخدم عادي مرفوض
+vbot.users_store.remember(settings, USER, "محمد")
+vbot.users_store.remember(settings, 700002, "حد تاني")
+b_bc0 = FakeBot()
+vbot.handle(b_bc0, settings, message("/broadcast رسالة"))
+chk("البث مرفوض لمستخدم عادي",
+    "لصاحب البوت بس" in " ".join(b_bc0.texts()) and len(b_bc0.sent) == 1, b_bc0.sent)
+
+# -------------------------------------- 34) /broadcast من صاحب البوت
+b_bc = FakeBot()
+vbot.handle(b_bc, settings,
+            {"message_id": 11, "chat": {"id": OWNER}, "from": {"id": OWNER, "first_name": "صاحب"},
+             "text": "/broadcast البوت اتظبط"})
+_got = [(cid, t) for (cid, t) in b_bc.sent if "البوت اتظبط" in t]
+_summary = [t for (cid, t) in b_bc.sent if "البث خلص" in t]
+chk("البث وصل للمستخدمين", len(_got) >= 2 and all(cid != OWNER for cid, t in _got), b_bc.sent)
+chk("البث بيرد على صاحب البوت بعدّاد", bool(_summary) and "فشل" in _summary[0], _summary)
+chk("رد البث مفيهوش رقم أي مستخدم",
+    bool(_summary) and str(USER) not in _summary[0] and "700002" not in _summary[0], _summary)
+
+# -------------------------------------- 35) لستة المستخدمين: البوت بيسجّل اللي بيتكلم
+_s2 = replace(settings, allowed_users=frozenset({USER, 700003}))
+vbot.handle(FakeBot(), _s2,
+            {"message_id": 12, "chat": {"id": 700003},
+             "from": {"id": 700003, "first_name": "تالت"}, "text": "/start"})
+chk("البوت بيسجّل أي مستخدم مسموح اتكلم", 700003 in vbot.users_store.all_ids(),
+    vbot.users_store.all_ids())
+chk("لستة المستخدمين فيها الكل", {USER, 700002, 700003} <= set(vbot.users_store.all_ids()),
+    vbot.users_store.all_ids())
+_cache = Path(settings.work_dir) / "users.json"
+chk("لستة المستخدمين متخزنة على القرص", _cache.is_file() and str(USER) in _cache.read_text(encoding="utf-8"),
+    str(_cache))
 
 
 print()

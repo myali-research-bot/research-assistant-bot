@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 import record_delivery
 import tg
+import users_store
 from pathlib import Path
 
 from media import Item, MediaError, TooLarge, _to_audio, cleanup, download
@@ -37,6 +38,8 @@ WELCOME = """أهلًا 👋
 بيشتغل مع يوتيوب، تيك توك، انستجرام، فيسبوك، إكس، ريديت، ثريدز، سناب، بنترست، وأي موقع فيه ميديا.
 تحت كل فيديو زرارين: تحميل بدقة أعلى، وتحميل كصوت.
 
+لو حاجة مش شغالة، اضغط 🛠 بلّغ عن مشكلة واكتب اللي حصل — البلاغ بيوصل لصاحب البوت.
+
 /help للأوامر."""
 
 HELP = """الأوامر:
@@ -47,13 +50,28 @@ HELP = """الأوامر:
 
 لو الموقع رفض السيرفر أو اللينك مفيهوش ميديا، هقولك السبب بالظبط."""
 
-# قايمة الأوامر في زرار ☰ — /start الأول دايمًا، والباقي اللي البوت بيعرفه فعلًا.
+# قايمة الأوامر في زرار ☰: **/start بس** (محمد طلبها كده). /help و/audio و/id شغالة
+# لو حد كتبها، بس مش بتظهر في اللستة.
 COMMANDS = [
     {"command": "start", "description": "ابدأ من الأول: البوت بيعمل إيه"},
-    {"command": "help", "description": "الأوامر وطريقة الاستخدام"},
-    {"command": "audio", "description": "الصوت بس من لينك"},
-    {"command": "id", "description": "رقم المحادثة بتاعتك"},
 ]
+
+# يوتيوب متوقف مؤقتًا بقرار محمد: أي لينك يوتيوب يترد عليه بالرسالة دي فورًا.
+YOUTUBE_UNSUPPORTED = (
+    "▶️ يوتيوب مش مدعوم حاليًا.\n"
+    "يوتيوب بيطلب تحقق بشري (bot-check) من سيرفرات الاستضافة، فالتنزيل بيفشل أو بيرجع "
+    "رسالة مضللة — فوقفته مؤقتًا بدل ما أوعدك بحاجة مش هتحصل.\n"
+    "لينكات تيك توك وإنستجرام وفيسبوك وإكس وريديت شغالة عادي."
+)
+
+# زر «بلّغ عن مشكلة»: بيتحط تحت رسالة /start. الضغط عليه بيفتح باب البلاغ،
+# والرسالة اللي بعدها بتتحوّل لصاحب البوت زي ما هي.
+REPORT_BUTTON = "🛠 بلّغ عن مشكلة"
+REPORT_ASK = ("اكتب مشكلتك في رسالة واحدة وأنا هوصلها لصاحب البوت.\n"
+              "لو غيّرت رأيك اكتب /cancel.")
+REPORT_SENT = "وصل، هنبص عليه. شكرًا 🙏"
+REPORT_WAIT = 600          # ثانية: البلاغ المعلّق بيسقط لو المستخدم ساب الشات
+REPORT_NOT_READY = "البلاغات مش متظبطة دلوقتي (مفيش صاحب بوت متحدد). هبلغك أول ما تتظبط."
 
 # حد الاستخدام: البوت للعامة، وواحد بيسيء الاستخدام بيوقف البوت للكل.
 # حد سخي في الدقيقة، ومن غير سقف يومي — الهدف يمنع الإغراق مش يمنع الاستخدام.
@@ -78,6 +96,9 @@ def _no_space(settings) -> bool:
 
 _USE: dict[int, list[float]] = {}
 _JOBS: dict[str, dict] = {}
+
+# مستخدم ضغط «بلّغ عن مشكلة» ومستني يكتب: user_id => وقت الضغط.
+_REPORT_PENDING: dict[int, float] = {}
 _TIMED = ThreadPoolExecutor(max_workers=4)
 
 
@@ -431,6 +452,8 @@ def _allowed(settings, user_id) -> bool:
     القايمة الفاضية كانت بتفتح البوت لأي حد على تليجرام: أي شخص يقدر يخلّي
     البوت ينزّل ويرفع ملفات على حساب صاحبه. الأمان هنا إن الفاضي يقفل، مش يفتح.
     """
+    if user_id and user_id == _owner(settings):
+        return True      # صاحب البوت داخل دايمًا: البلاغات والبث بيعتمدوا عليه.
     return bool(settings.allowed_users) and user_id in settings.allowed_users
 
 
@@ -443,6 +466,73 @@ def _fp(settings, user_id) -> str:
     """
     key = ("video-bot-fp:" + str(getattr(settings, "token", ""))).encode("utf-8")
     return hmac.new(key, str(user_id).encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+
+
+def _welcome_markup() -> str:
+    """زر البلاغ تحت رسالة /start (زرار جوّه الرسالة، مش كيبورد دايم)."""
+    return json.dumps({"inline_keyboard": [[{"text": REPORT_BUTTON, "callback_data": "report"}]]},
+                      ensure_ascii=False)
+
+
+def _report_pending(user_id) -> bool:
+    stamp = _REPORT_PENDING.get(user_id)
+    if not stamp:
+        return False
+    if time.time() - stamp > REPORT_WAIT:
+        _REPORT_PENDING.pop(user_id, None)
+        return False
+    return True
+
+
+def _owner(settings) -> int:
+    return int(getattr(settings, "owner_id", 0) or 0)
+
+
+def _send_report(bot: tg.Bot, settings, chat_id: int, user_id, message: dict) -> None:
+    """بلاغ المستخدم بيوصل لصاحب البوت هو بس. مفيش أي بيانات لمستخدم تاني بتتبعت."""
+    _REPORT_PENDING.pop(user_id, None)
+    owner = _owner(settings)
+    body = (message.get("text") or "").strip()
+    if not owner:
+        log.warning("بلاغ من fp=%s اتضاع: مفيش owner_id", _fp(settings, user_id))
+        bot.send_message(chat_id, REPORT_NOT_READY)
+        return
+    who = message.get("from") or {}
+    name = " ".join(str(x) for x in (who.get("first_name"), who.get("last_name")) if x) or "بدون اسم"
+    username = ("@" + who["username"]) if who.get("username") else "بدون يوزر"
+    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+    head = "🛠 بلاغ جديد\nمن: %s (%s)\nid: %s\nالوقت: %s\n\n" % (name, username, user_id, stamp)
+    try:
+        bot.send_message(owner, head + body)
+    except tg.TelegramError as error:
+        log.warning("البلاغ مش راح لصاحب البوت: %s", error)
+        bot.send_message(chat_id, "مش قادر أوصل البلاغ دلوقتي. جرّب تاني بعد شوية.")
+        return
+    log.info("بلاغ من fp=%s اتبعت لصاحب البوت", _fp(settings, user_id))
+    bot.send_message(chat_id, REPORT_SENT)
+
+
+def _broadcast(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
+    """/broadcast <الرسالة>: لصاحب البوت بس، لكل اللي استخدموا البوت قبل كده."""
+    if not _owner(settings) or user_id != _owner(settings):
+        bot.send_message(chat_id, "الأمر ده لصاحب البوت بس.")
+        return
+    body = text[len("/broadcast"):].strip()
+    if not body:
+        bot.send_message(chat_id, "اكتب: /broadcast <الرسالة>")
+        return
+    targets = [uid for uid in users_store.all_ids() if uid != user_id]
+    ok = fail = 0
+    for target in targets:
+        try:
+            bot.send_message(target, body)
+            ok += 1
+        except tg.TelegramError as error:
+            fail += 1
+            log.warning("بث فشل لمستخدم fp=%s: %s", _fp(settings, target), error)
+    # الأرقام مش بتظهر في الرد: صاحب البوت بياخد عدّاد، مش لستة حسابات.
+    bot.send_message(chat_id, "البث خلص: وصل %d، فشل %d (من %d)." % (ok, fail, len(targets)))
+    log.info("بث: وصل %d فشل %d", ok, fail)
 
 
 def handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) -> None:
@@ -479,15 +569,32 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         bot.send_message(chat_id, NO_SPACE)
         return
 
+    who = message.get("from") or {}
+    name = " ".join(str(x) for x in (who.get("first_name"), who.get("last_name")) if x)
+    users_store.remember(settings, user_id, name, who.get("username") or "")
+
     low = text.lower()
     if low.startswith("/start"):
-        bot.send_message(chat_id, WELCOME)
+        bot.send_message(chat_id, WELCOME, reply_markup=_welcome_markup())
         return
     if low.startswith("/help"):
         bot.send_message(chat_id, HELP)
         return
     if low.startswith("/id"):
         bot.send_message(chat_id, f"chat_id: {chat_id}\nuser_id: {user_id}")
+        return
+    if low.startswith("/cancel"):
+        if _REPORT_PENDING.pop(user_id, None):
+            bot.send_message(chat_id, "تمام، لغيت البلاغ.")
+        else:
+            bot.send_message(chat_id, "مفيش حاجة معلّقة تلغيها.")
+        return
+    if low.startswith("/broadcast"):
+        _broadcast(bot, settings, chat_id, user_id, text)
+        return
+    if _report_pending(user_id):
+        # اللي بعد زر البلاغ هو البلاغ نفسه — حتى لو فيه لينك جواه.
+        _send_report(bot, settings, chat_id, user_id, message)
         return
     if not text:
         bot.send_message(chat_id, "ابعتلي لينك في رسالة نصية.")
@@ -501,6 +608,15 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
     url = extract_url(body)
     if not url:
         bot.send_message(chat_id, "مفيش لينك في الرسالة. ابعت اللينك لوحده.")
+        return
+
+    # يوتيوب متوقف مؤقتًا: بنقولها من أول لحظة بدل ما نجرّب yt-dlp ونقع في bot-check
+    # ونطلّع رسالة مضللة أو نوعد بميعاد مش مضمون.
+    if detect(url).key == "youtube":
+        if status_id:
+            _close_status(bot, chat_id, status_id, YOUTUBE_UNSUPPORTED)
+        else:
+            bot.send_message(chat_id, YOUTUBE_UNSUPPORTED)
         return
 
     log.info("طلب fp=%s: %s", _fp(settings, user_id), url)
@@ -535,6 +651,11 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         return
     if not _allowed(settings, user_id):
         bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
+        return
+
+    if data == "report":
+        _REPORT_PENDING[user_id] = time.time()
+        bot.send_message(chat_id, REPORT_ASK)
         return
 
     action, _, token = data.partition(":")
@@ -652,6 +773,9 @@ def main() -> None:
         log.warning("setMyCommands فشل: %s", error)
     # مرة واحدة قبل اللوب: ساعتها مفيش تنزيل شغال، فمسح أي job-* قديم من رن اتقتل.
     cleanup(settings, all_jobs=True)
+    # لستة المستخدمين: الستور الأول (بتفضل بين الرنات)، والكاش المحلي بديل.
+    known = users_store.load(settings)
+    log.info("لستة المستخدمين: %d معروفين", len(known))
 
     # ٨ عمال: عاملين اتنين كانوا بيسيبوا المستخدم التالت من غير أي رد لحد ما واحد يخلص
     pool = ThreadPoolExecutor(max_workers=8)
@@ -678,6 +802,7 @@ def main() -> None:
             pool.submit(handle, bot, settings, message, _ack_first(bot, settings, message))
         cleanup(settings)
         prune_stored(settings)
+        users_store.flush(settings)
 
 
 if __name__ == "__main__":

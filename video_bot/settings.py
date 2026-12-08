@@ -39,6 +39,7 @@ class Settings:
     max_items: int
     keep_files: bool
     max_total_bytes: int = 0     # سقف لكل الطلب (مش للملف الواحد)
+    owner_id: int = 0            # صاحب البوت: البلاغات والبث بيروحوا له هو بس
 
 
 def load_settings(require_token: bool = True) -> Settings:
@@ -78,6 +79,14 @@ def load_settings(require_token: bool = True) -> Settings:
         total_mb = max_mb * 4
     total_mb = max(max_mb, min(total_mb, 1000))
 
+    # صاحب البوت: OWNER_ID لو موجود، وإلا المستخدم الوحيد المسموح (الحالة الحالية).
+    try:
+        owner_id = int((os.environ.get("OWNER_ID") or "").strip() or 0)
+    except ValueError:
+        owner_id = 0
+    if not owner_id and len(allowed) == 1:
+        owner_id = next(iter(allowed))
+
     return Settings(
         token=token,
         api_url=api_url,
@@ -89,4 +98,5 @@ def load_settings(require_token: bool = True) -> Settings:
         max_items=max_items,
         keep_files=(os.environ.get("KEEP_FILES") or "").strip().lower() in {"1", "true", "yes"},
         max_total_bytes=total_mb * 1048576,
+        owner_id=owner_id,
     )

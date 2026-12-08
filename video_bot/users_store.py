@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""لستة المستخدمين اللي استخدموا البوت، محفوظة في الستور الخاص.
+
+السبب: البوت بيقوم على رن جديد كل ~٦ ساعات، وWORK_DIR بيتفضل من الأول كل مرة،
+فلستة في ملف محلي مش هتعيش. الستور (research-bot-store) هو المكان الوحيد اللي بيفضل
+بين الرنات — نفس الطريق اللي record_start.py بيسجّل بيه.
+
+القاعدة: عمرها ما توقف البوت. أي فشل في الستور = تحذير في اللوج وملف محلي بديل.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+PATH = "state/video-bot-users.json"
+FLUSH_EVERY = 300.0      # ثانية: مش بنكتب في الستور مع كل رسالة
+
+_LOCK = threading.Lock()
+_USERS: dict[int, dict] = {}
+_LAST_FLUSH = 0.0
+
+
+def _token() -> str:
+    return (os.environ.get("STORE_TOKEN") or "").strip()
+
+
+def _repo() -> str:
+    return (os.environ.get("STORE_REPO") or "myali-research-bot/research-bot-store").strip()
+
+
+def _call(method: str, data: dict | None = None) -> dict:
+    url = "https://api.github.com/repos/%s/contents/%s" % (_repo(), PATH)
+    request = urllib.request.Request(
+        url, method=method,
+        data=json.dumps(data).encode() if data else None,
+        headers={"Authorization": "Bearer " + _token(),
+                 "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)
+
+
+def _cache_path(settings) -> Path:
+    return Path(getattr(settings, "work_dir", ".")) / "users.json"
+
+
+def _read_cache(settings) -> dict[int, dict]:
+    try:
+        raw = json.loads(_cache_path(settings).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - أول مرة أو ملف بايظ
+        return {}
+    out: dict[int, dict] = {}
+    for key, value in (raw or {}).items():
+        try:
+            out[int(key)] = dict(value or {})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _write_cache(settings, users: dict[int, dict]) -> None:
+    try:
+        path = _cache_path(settings)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({str(k): v for k, v in users.items()},
+                                  ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def load(settings) -> dict[int, dict]:
+    """الستور الأول، وبعده الكاش المحلي: أي مستخدم شافه أي رن بيرجع في اللستة."""
+    users = _read_cache(settings)
+    if _token():
+        try:
+            data = _call("GET")
+            remote = json.loads(base64.b64decode(data.get("content") or "").decode("utf-8"))
+            for key, value in (remote or {}).items():
+                try:
+                    users.setdefault(int(key), dict(value or {}))
+                except (TypeError, ValueError):
+                    continue
+        except Exception as error:  # noqa: BLE001 - الستور مش موجود أول مرة
+            print("users_store: قراءة الستور فشلت (%s) — الكاش المحلي بس" % error, flush=True)
+    with _LOCK:
+        _USERS.update(users)
+    _write_cache(settings, _USERS)
+    return dict(_USERS)
+
+
+def remember(settings, user_id, name: str = "", username: str = "") -> None:
+    """بيسجّل المستخدم أول ما يتكلم. مفيش أي بيانات تانية غير اللي تليجرام بيبعتها."""
+    if not user_id:
+        return
+    with _LOCK:
+        entry = _USERS.setdefault(int(user_id), {})
+        if name:
+            entry["name"] = name
+        if username:
+            entry["username"] = username
+        entry["seen"] = int(time.time())
+        snapshot = dict(_USERS)
+    _write_cache(settings, snapshot)
+
+
+def all_ids() -> list[int]:
+    with _LOCK:
+        return sorted(_USERS)
+
+
+def count() -> int:
+    with _LOCK:
+        return len(_USERS)
+
+
+def flush(settings, force: bool = False) -> bool:
+    """كتابة اللستة في الستور، مش أكتر من مرة كل ٥ دقايق (أو force عند القفلة)."""
+    global _LAST_FLUSH
+    if not _token():
+        return False
+    now = time.time()
+    with _LOCK:
+        if not force and now - _LAST_FLUSH < FLUSH_EVERY:
+            return False
+        snapshot = dict(_USERS)
+    payload = {str(k): v for k, v in snapshot.items()}
+    body = {"message": "video-bot users (%d)" % len(payload),
+            "content": base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode()}
+    try:
+        try:
+            body["sha"] = _call("GET").get("sha")
+        except Exception:  # noqa: BLE001 - أول مرة
+            pass
+        _call("PUT", body)
+    except Exception as error:  # noqa: BLE001 - عمرها ما توقف البوت
+        print("users_store: الكتابة في الستور فشلت: %s" % error, flush=True)
+        return False
+    _LAST_FLUSH = now
+    return True
