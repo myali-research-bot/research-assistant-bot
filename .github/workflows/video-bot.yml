@@ -54,10 +54,11 @@ jobs:
           path: /var/cache/apt/archives
           key: apt-ffmpeg-${{ runner.os }}-v1
           restore-keys: apt-ffmpeg-${{ runner.os }}-
-      - name: ffmpeg والمكتبات
-        timeout-minutes: 6
+      # ffmpeg لوحده: لو apt بطيء أو فشل، الرن مايسقطش — البوت بيقوم والتحويل للصوت بس اللي بيتأثر.
+      - name: ffmpeg
+        timeout-minutes: 10
+        continue-on-error: true
         run: |
-          set -e
           if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
             echo "ffmpeg موجود على الرنر — مفيش تنزيل"
           else
@@ -65,9 +66,16 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg
           fi
           ffmpeg -version | head -1
+
+      - name: مكتبات بايثون
+        run: |
+          set -e
           pip install -q -r video_bot/requirements.txt
           echo "مساحة القرص:"
           df -h / | tail -1
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            echo "::warning::ffmpeg مش موجود على الرنر: الفيديو هينزل عادي، لكن تحويل الصوت هيفشل"
+          fi
 
       - name: سيرفر Bot API محلي
         env:
@@ -127,6 +135,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           TG_API_URL: ${{ steps.api.outputs.url }}
           ALLOWED_USERS: "5550669288"
+          # صاحب البوت: البلاغات والبث بيروحوا له هو بس. من غيره (ومع مستخدم واحد)
+          # settings.py بيستنتج المالك، وأول ما يبقى فيه مستخدمين اتنين البلاغات هتقف.
+          OWNER_ID: "5550669288"
           STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
           STORE_REPO: ${{ secrets.STORE_REPO }}
           WORK_DIR: ${{ github.workspace }}/video_bot/downloads

@@ -50,6 +50,9 @@ HELP = """الأوامر:
 • /id — رقم محادثتك.
 • /help — الرسالة دي.
 
+لينكات تيك توك ساعات بنجيبها من خدمة خارجية (tikwm.com): يعني اللينك اللي بتبعته
+بيروح لسيرفر تالت عشان نجيب الفيديو، مش لمنصة تيك توك بس.
+
 لو الموقع رفض السيرفر أو اللينك مفيهوش ميديا، هقولك السبب بالظبط."""
 
 # قايمة الأوامر في زرار ☰: **/start بس** (محمد طلبها كده). /help و/audio و/id شغالة
@@ -312,6 +315,14 @@ def _open_status(bot: tg.Bot, chat_id: int, platform_name: str,
     return (message or {}).get("message_id")
 
 
+def _reply_status(bot: tg.Bot, chat_id: int, status_id: int | None, text: str) -> None:
+    """رد على المستخدم: بيقفل «جاري التنزيل» لو كانت معلّقة، مش يسيبها للأبد."""
+    if status_id:
+        _close_status(bot, chat_id, status_id, text)
+    else:
+        bot.send_message(chat_id, text)
+
+
 def _close_status(bot: tg.Bot, chat_id: int, message_id: int | None, text: str = "") -> None:
     """بعد النتيجة: تتعدّل لرسالة الخطأ، أو تتشال لو نجح التنزيل."""
     if not message_id:
@@ -519,14 +530,15 @@ def _owner(settings) -> int:
     return int(getattr(settings, "owner_id", 0) or 0)
 
 
-def _send_report(bot: tg.Bot, settings, chat_id: int, user_id, message: dict) -> None:
+def _send_report(bot: tg.Bot, settings, chat_id: int, user_id, message: dict,
+                 status_id: int | None = None) -> None:
     """بلاغ المستخدم بيوصل لصاحب البوت هو بس. مفيش أي بيانات لمستخدم تاني بتتبعت."""
     _REPORT_PENDING.pop(user_id, None)
     owner = _owner(settings)
     body = (message.get("text") or "").strip()
     if not owner:
         log.warning("بلاغ من fp=%s اتضاع: مفيش owner_id", _fp(settings, user_id))
-        bot.send_message(chat_id, REPORT_NOT_READY)
+        _reply_status(bot, chat_id, status_id, REPORT_NOT_READY)
         return
     who = message.get("from") or {}
     name = " ".join(str(x) for x in (who.get("first_name"), who.get("last_name")) if x) or "بدون اسم"
@@ -537,10 +549,11 @@ def _send_report(bot: tg.Bot, settings, chat_id: int, user_id, message: dict) ->
         bot.send_message(owner, head + body)
     except tg.TelegramError as error:
         log.warning("البلاغ مش راح لصاحب البوت: %s", error)
-        bot.send_message(chat_id, "مش قادر أوصل البلاغ دلوقتي. جرّب تاني بعد شوية.")
+        _reply_status(bot, chat_id, status_id,
+                      "مش قادر أوصل البلاغ دلوقتي. جرّب تاني بعد شوية.")
         return
     log.info("بلاغ من fp=%s اتبعت لصاحب البوت", _fp(settings, user_id))
-    bot.send_message(chat_id, REPORT_SENT)
+    _reply_status(bot, chat_id, status_id, REPORT_SENT)
 
 
 def _broadcast(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
@@ -552,7 +565,9 @@ def _broadcast(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
     if not body:
         bot.send_message(chat_id, "اكتب: /broadcast <الرسالة>")
         return
-    targets = [uid for uid in users_store.all_ids() if uid != user_id]
+    # المسموحين بس: اللستة فيها ناس اتشالت من ALLOWED_USERS، والبوت بيرفضهم دلوقتي.
+    targets = [uid for uid in users_store.all_ids()
+               if uid != user_id and _allowed(settings, uid)]
     ok = fail = 0
     for target in targets:
         try:
@@ -621,7 +636,7 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         return
     if _report_pending(user_id):
         # اللي بعد زر البلاغ هو البلاغ نفسه — حتى لو فيه لينك جواه.
-        _send_report(bot, settings, chat_id, user_id, message)
+        _send_report(bot, settings, chat_id, user_id, message, status_id)
         return
     # فحص المساحة بعد الأوامر: /start و/help و/id لازم يردوا حتى لو القرص مليان.
     # ولو فيه إقرار معلّق بيتقفل برسالة المساحة، مش يفضل "جاري التنزيل" للأبد.

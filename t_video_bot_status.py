@@ -979,7 +979,8 @@ vbot.handle(b_bc, settings,
              "text": "/broadcast البوت اتظبط"})
 _got = [(cid, t) for (cid, t) in b_bc.sent if "البوت اتظبط" in t]
 _summary = [t for (cid, t) in b_bc.sent if "البث خلص" in t]
-chk("البث وصل للمستخدمين", len(_got) >= 2 and all(cid != OWNER for cid, t in _got), b_bc.sent)
+chk("البث وصل للمستخدمين المسموحين بس",
+    [cid for cid, t in _got] == [USER], b_bc.sent)
 chk("البث بيرد على صاحب البوت بعدّاد", bool(_summary) and "فشل" in _summary[0], _summary)
 chk("رد البث مفيهوش رقم أي مستخدم",
     bool(_summary) and str(USER) not in _summary[0] and "700002" not in _summary[0], _summary)
@@ -1016,6 +1017,34 @@ chk("أرضية المساحة = سقف الملف + هامش (٢ جيجا فا�
     vbot._no_space(_big) is True and vbot._min_free(_big) > _big.max_bytes,
     (vbot._min_free(_big), _big.max_bytes))
 vbot.shutil.disk_usage = _real_du
+
+# -------------------------------------- 37) بلاغ جواه لينك بيقفل «جاري التنزيل»
+vbot._REPORT_PENDING.clear()
+b_rl = FakeBot()
+vbot.handle_callback(b_rl, settings, callback("report"))
+b_rl2 = FakeBot()
+vbot.handle(b_rl2, settings,
+            {"message_id": 20, "chat": {"id": USER},
+             "from": {"id": USER, "first_name": "محمد"},
+             "text": "اللينك ده مش بينزل https://www.tiktok.com/@x/video/1"}, status_id=777)
+_state37 = final_state(b_rl2, 777)
+chk("بلاغ جواه لينك: «جاري التنزيل» بيتقفل",
+    _state37[0] == "edited" and "وصل" in _state37[1], _state37)
+chk("بلاغ جواه لينك: البلاغ وصل لصاحب البوت",
+    any(cid == OWNER and "مش بينزل" in t for cid, t in b_rl2.sent), b_rl2.sent)
+
+# -------------------------------------- 38) البث مابيروحش لحساب مش في ALLOWED_USERS
+vbot.users_store.remember(settings, 700009, "مش مسموح")
+b_bcf = FakeBot()
+vbot.handle(b_bcf, settings,
+            {"message_id": 21, "chat": {"id": OWNER}, "from": {"id": OWNER},
+             "text": "/broadcast رسالة تانية"})
+chk("البث مابيروحش لحساب مش في ALLOWED_USERS",
+    not any(cid == 700009 for cid, t in b_bcf.sent), b_bcf.sent)
+
+# -------------------------------------- 39) /help بتقول إن تيك توك بيروح لخدمة خارجية
+chk("رسالة /help بتقول إن لينكات تيك توك ممكن تتبعت لخدمة خارجية",
+    "tikwm" in vbot.HELP and "خدمة خارجية" in vbot.HELP, vbot.HELP[:80])
 
 
 print()
