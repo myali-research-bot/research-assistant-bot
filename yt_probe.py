@@ -54,8 +54,12 @@ def http_json(url: str, payload: dict | None = None, timeout: int = 25):
         data = json.dumps(payload).encode()
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read(4 * 1024 * 1024).decode("utf-8", "replace"))
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read(4 * 1024 * 1024).decode("utf-8", "replace"))
+    except urllib.error.HTTPError as error:
+        body = error.read(2000).decode("utf-8", "replace").replace("\n", " ")
+        raise RuntimeError(f"HTTP {error.code}: {body[:300]}") from error
 
 
 def download(link: str, label: str, headers: dict | None = None, timeout: int = 120) -> None:
@@ -105,7 +109,9 @@ for label, args in CLIENTS:
 
 # --------------------------------------------------------------------------- ٢) cobalt
 COBALT = ["https://api.rue-cobalt.xenon.zone", "https://cobaltapi.cjs.nz",
-          "https://api.cobalt.tools"]
+          "https://api.cobalt.tools", "https://cobalt-api.kwiatekmiki.com",
+          "https://cobalt-api.ayo.tf", "https://co.eepy.today",
+          "https://api.dl.ixhby.dev", "https://cobalt-backend.canine.tools"]
 for host in COBALT:
     started = time.time()
     try:
