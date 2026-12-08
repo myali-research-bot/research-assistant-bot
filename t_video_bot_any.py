@@ -477,6 +477,126 @@ for _i in range(3):
 chk("ومن غير سقف مفيش قطع", len(media._cap_total(_nocap, replace(SET, max_total_bytes=0))) == 3,
     len(media._cap_total(_nocap, replace(SET, max_total_bytes=0))))
 
+# ------------------------------------------------ المهلة مع سيرفر بطيء + الملف المقطوع
+import http.server  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+import urllib.request  # noqa: E402
+
+
+class _Slow(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "1000000")
+        self.end_headers()
+        try:
+            for _ in range(60):
+                self.wfile.write(b"x")
+                self.wfile.flush()
+                time.sleep(0.2)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def log_message(self, *a):
+        pass
+
+
+class _Cut(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "3000000")
+        self.end_headers()
+        try:
+            self.wfile.write(b"y" * 1000000)
+            self.wfile.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def log_message(self, *a):
+        pass
+
+
+PLAT = platforms.detect("https://www.tiktok.com/@u/video/1")
+_real_open = media._open
+media._open = lambda req, timeout=45: urllib.request.urlopen(req, timeout=timeout)
+
+_slow = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Slow)
+threading.Thread(target=_slow.serve_forever, daemon=True).start()
+media._set_deadline(3)
+_t0 = time.time()
+_slow_err = None
+try:
+    media._download_direct("http://127.0.0.1:%d/slow.mp4" % _slow.server_address[1],
+                           "video", SET, PLAT)
+except media.MediaError as error:
+    _slow_err = error
+_elapsed = time.time() - _t0
+_slow.shutdown()
+media._set_deadline(None)
+chk("سيرفر بيبعت بايت كل شوية: المهلة بتقطع القراءة نفسها",
+    _slow_err is not None and _elapsed < 8, (_slow_err, round(_elapsed, 1)))
+
+_cut = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Cut)
+threading.Thread(target=_cut.serve_forever, daemon=True).start()
+_cut_err = None
+try:
+    media._download_direct("http://127.0.0.1:%d/cut.mp4" % _cut.server_address[1],
+                           "video", SET, PLAT)
+except media.MediaError as error:
+    _cut_err = error
+_cut.shutdown()
+media._open = _real_open
+chk("ملف مقطوع (3 ميجا معلنة، 1 ميجا وصل): فشل صريح مش تسليم",
+    isinstance(_cut_err, media.MediaError) and "ناقص" in _cut_err.user_message, _cut_err)
+chk("وفيه زرار إعادة", bool(getattr(_cut_err, "retry", False)), getattr(_cut_err, "retry", None))
+chk("ومفيش ملف ناقص اتساب على القرص",
+    not [p for p in WORK.iterdir() if p.stat().st_size == 1000000], [p.name for p in WORK.iterdir()][:5])
+
+# --------------------------------------------------- 5) لينك ميديا نسبي في البارسر الاحتياطي
+_PAGE = "https://site.test/a/b/page.html"
+_rel_cases = [
+    ("video src نسبي من الجذر", '<video src="/media/clip.mp4"></video>',
+     "https://site.test/media/clip.mp4", "video"),
+    ("og:video نسبي", '<meta property="og:video" content="media/clip.mp4">',
+     "https://site.test/a/b/media/clip.mp4", "video"),
+    ("og:video بروتوكول نسبي", '<meta property="og:video" content="//cdn.test/clip.mp4">',
+     "https://cdn.test/clip.mp4", "video"),
+    ("video src بتراجع لفوق", '<video src="../up/clip.mp4"></video>',
+     "https://site.test/a/up/clip.mp4", "video"),
+    ("video src بلينك مش بامتداد", '<video src="/play?id=7&amp;f=mp4"></video>',
+     "https://site.test/play?id=7&f=mp4", "video"),
+    ("JSON-LD contentUrl نسبي",
+     '<script type="application/ld+json">{"@type":"VideoObject","contentUrl":"/media/clip.mp4"}</script>',
+     "https://site.test/media/clip.mp4", "video"),
+]
+for _label, _html, _want, _kind in _rel_cases:
+    _got = media.parse_page_media(_html, page_url=_PAGE)
+    chk("لينك نسبي: " + _label,
+        len(_got) == 1 and _got[0].link == _want and _got[0].kind == _kind, _got)
+chk("data: مش بيتحول للينك صفحة",
+    not media.parse_page_media('<video src="data:video/mp4;base64,AAA"></video>', page_url=_PAGE),
+    media.parse_page_media('<video src="data:video/mp4;base64,AAA"></video>', page_url=_PAGE))
+
+# ------------------------------------------------- 6) /audio على لينك ملف مباشر
+_direct_media = {"formats": [{"ext": "mp4", "vcodec": None, "acodec": None}], "duration": 12}
+try:
+    _cands = media._candidates(_direct_media, audio_only=True)
+    _cand_err = None
+except media.MediaError as error:
+    _cands, _cand_err = [], error
+chk("/audio على ملف مباشر: ملف واحد والصوت بيتستخرج منه",
+    len(_cands) == 1 and _cands[0].fmt == "best", (_cands, _cand_err))
+_silent = {"formats": [{"format_id": "v1", "ext": "mp4", "vcodec": "h264", "acodec": "none"}]}
+try:
+    media._candidates(_silent, audio_only=True)
+    _silent_err = None
+except media.MediaError as error:
+    _silent_err = error
+chk("فيديو من غير أي مسار صوت: لسه بيقول مفيهوش صوت",
+    _silent_err is not None and _silent_err.user_message == media.MESSAGES["no_audio_track"],
+    _silent_err)
+
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()
