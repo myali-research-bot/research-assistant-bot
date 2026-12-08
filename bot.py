@@ -1299,12 +1299,16 @@ def _stats_part(sec):
     return _rtl(L)
 
 ERRLOG = {}      # (function, error type) -> [count, last time]; only in memory, shown in the owner stats
-def _elog():
-    """Log a caught error as ONE clear line (time, where, what) plus the traceback, and count it. Must never raise."""
+def _elog(extra=""):
+    """Log a caught error as ONE clear line (time, where, what) plus the traceback, and count it. Must never raise.
+
+    extra: النص الحقيقي اللي جاي من برّه (نص المنصة نفسها مثلاً) — بيتطبع في نفس السطر، عشان السبب يتقرا مش يتخمّن.
+    """
     try:
         et, ev, _tb = sys.exc_info(); fn = sys._getframe(1).f_code.co_name; k = (fn, getattr(et, "__name__", "?"))
         e = ERRLOG.setdefault(k, [0, 0]); e[0] += 1; e[1] = time.time()
-        print("[ERR] %s %s %s: %s" % (time.strftime("%H:%M:%S", time.gmtime(time.time() + 7200)), fn, k[1], str(ev)[:160].replace("\n", " ")), flush=True)
+        tail = (" | " + str(extra)[:400].replace("\n", " ")) if extra else ""
+        print("[ERR] %s %s %s: %s%s" % (time.strftime("%H:%M:%S", time.gmtime(time.time() + 7200)), fn, k[1], str(ev)[:160].replace("\n", " "), tail), flush=True)
         traceback.print_exc()
     except Exception: pass
 def _errs_line():
@@ -2320,6 +2324,7 @@ def viddl_step(cid, text):
         state[cid] = {"await": "other:viddl", "job": {}}
         return send(cid, "⚠️ " + error.user_message)
     except viddl.ViddlError as error:
+        _elog(getattr(error, "detail", ""))     # الخطأ الحقيقي من المنصة في اللوج، مش تخمين
         state[cid] = {"await": "other:viddl", "job": {}}
         return send(cid, "⚠️ " + error.user_message)
     except Exception:

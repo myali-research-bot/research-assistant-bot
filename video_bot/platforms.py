@@ -17,7 +17,6 @@ class Platform:
     name_ar: str
     hosts: tuple[str, ...] = ()
     fuzzy: tuple[str, ...] = ()
-    cookie_hint: str = ""
     html_fallback: bool = False
 
 
@@ -25,39 +24,32 @@ PLATFORMS: tuple[Platform, ...] = (
     Platform(
         "youtube", "يوتيوب",
         hosts=("youtube.com", "youtu.be", "youtube-nocookie.com"),
-        cookie_hint="يوتيوب بقى بيطلب تأكيد إنك مش بوت من سيرفرات كتير. الحل ملف كوكيز من متصفحك (الطريقة في README).",
     ),
     Platform(
         "tiktok", "تيك توك",
         hosts=("tiktok.com",),
-        cookie_hint="تيك توك بيحجب سيرفرات كتير. ملف كوكيز بيحل المشكلة، ولو فضلت جرّب من شبكة تانية.",
     ),
     Platform(
         "instagram", "انستجرام",
         hosts=("instagram.com", "instagr.am"),
-        cookie_hint="انستجرام بيمنع معظم المحتوى من غير تسجيل دخول. لازم ملف كوكيز من حسابك.",
     ),
     Platform(
         "facebook", "فيسبوك",
         hosts=("facebook.com", "fb.watch", "fb.com", "fb.me"),
-        cookie_hint="الفيديوهات العامة بتشتغل، لكن فيديوهات الأصدقاء والخاصة بتحتاج ملف كوكيز من حسابك.",
     ),
     Platform("x", "إكس (تويتر)", hosts=("x.com", "twitter.com", "t.co"), html_fallback=True),
     Platform(
         "reddit", "ريديت",
         hosts=("reddit.com", "redd.it"),
-        cookie_hint="ريديت بيطلب تسجيل دخول لسيرفرات كتير. ملف كوكيز بيحل المشكلة.",
     ),
     Platform(
         "threads", "ثريدز",
         hosts=("threads.net", "threads.com"),
-        cookie_hint="ثريدز مش مدعوم في مكتبة التنزيل. البوت بيحاول يقرا الفيديو من الصفحة نفسها؛ لو فشل جرّب لينك «مشاركة» من التطبيق.",
         html_fallback=True,
     ),
     Platform(
         "snapchat", "سناب شات",
         hosts=("snapchat.com",),
-        cookie_hint="سناب شات بيمنع التحميل من غير تسجيل دخول في أغلب الحالات.",
         html_fallback=True,
     ),
     Platform("pinterest", "بنترست", hosts=("pin.it",), fuzzy=("pinterest.",), html_fallback=True),
