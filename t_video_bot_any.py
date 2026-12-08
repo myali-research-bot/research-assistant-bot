@@ -313,6 +313,54 @@ chk("والمعالج مسجّل على 308", hasattr(handler, "http_error_308")
 
 media.socket.getaddrinfo = _real_gai
 
+# ------------------------------------------------ 10) مجلد مؤقت لكل طلب (سباق نفس الفيديو)
+import threading  # noqa: E402
+
+_real_ydl = media.yt_dlp.YoutubeDL
+
+
+class _FakeYDL:
+    """بيكتب ملف بحجم معروف في مجلد الطلب، وبيسجّل مساره في requested_downloads."""
+
+    def __init__(self, params):
+        self.params = params
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def process_ie_result(self, entry, download=True):
+        out = Path(self.params["outtmpl"].replace("%(id).50s.%(ext)s", "vid.mp4"))
+        out.write_bytes(b"x" * 5000)
+        entry["requested_downloads"] = [{"filepath": str(out)}]
+
+    def prepare_filename(self, entry):
+        return ""
+
+
+media.yt_dlp.YoutubeDL = _FakeYDL
+_done = []
+
+
+def _one_request():
+    entry = {"id": "same", "title": "t", "formats": []}
+    _done.append(media._run_download(entry, media.Candidate("best", 720, "mp4", None, 0, "mp4"), SET))
+
+
+_threads = [threading.Thread(target=_one_request) for _ in range(2)]
+[th.start() for th in _threads]
+[th.join() for th in _threads]
+media.yt_dlp.YoutubeDL = _real_ydl
+
+chk("طلبين لنفس الفيديو في نفس الوقت: مسارين مختلفين وكل ملف كامل",
+    len(_done) == 2 and all(p is not None and p.is_file() for p in _done)
+    and _done[0] != _done[1] and all(p.stat().st_size == 5000 for p in _done), _done)
+chk("مفيش مجلدات مؤقتة فاضلة بعد التنزيل",
+    not any(p.is_dir() and p.name.startswith("job-") for p in SET.work_dir.iterdir()),
+    [p.name for p in SET.work_dir.iterdir()][:6])
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()

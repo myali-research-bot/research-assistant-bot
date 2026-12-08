@@ -11,9 +11,11 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import ssl
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -354,19 +356,40 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
 
 # --------------------------------------------------------------------------- التنزيل
 def _run_download(entry: dict, cand: Candidate, settings) -> Path | None:
-    params = _params(settings, format=cand.fmt, merge_output_format=cand.merge)
-    with yt_dlp.YoutubeDL(params) as ydl:
-        ydl.process_ie_result(entry, download=True)
-        downloads = entry.get("requested_downloads") or []
-        if downloads and downloads[0].get("filepath"):
-            return Path(downloads[0]["filepath"])
-        guess = Path(ydl.prepare_filename(entry))
-        if guess.is_file():
-            return guess
-        for ext in (cand.ext, "mp4", "mkv", "webm", "m4a"):
-            if ext and guess.with_suffix("." + ext).is_file():
-                return guess.with_suffix("." + ext)
-    return None
+    """تنزيل نسخة واحدة في مجلد مؤقت خاص بالطلب.
+
+    المجلد المشترك كان بيخلّي طلبين لنفس الفيديو يتخانقوا على نفس الاسم: واحد ياخد ملف
+    الطلب التاني (نسخة أقدم أو أنصاف ملفات)، والتاني يرمي "Unable to rename file".
+    """
+    tmp = Path(tempfile.mkdtemp(dir=settings.work_dir, prefix="job-"))
+    params = _params(settings, format=cand.fmt, merge_output_format=cand.merge,
+                     outtmpl=str(tmp / "%(id).50s.%(ext)s"))
+    try:
+        with yt_dlp.YoutubeDL(params) as ydl:
+            ydl.process_ie_result(entry, download=True)
+            downloads = entry.get("requested_downloads") or []
+            found: Path | None = None
+            if downloads and downloads[0].get("filepath"):
+                candidate_path = Path(downloads[0]["filepath"])
+                if candidate_path.is_file():
+                    found = candidate_path
+            if found is None:
+                guess = Path(ydl.prepare_filename(entry))
+                if guess.is_file():
+                    found = guess
+                else:
+                    for ext in (cand.ext, "mp4", "mkv", "webm", "m4a"):
+                        if ext and guess.with_suffix("." + ext).is_file():
+                            found = guess.with_suffix("." + ext)
+                            break
+            if found is None:
+                return None
+            # اسم فريد في مجلد العمل: مستحيل طلبين يتصادموا، والحجم بيتقاس بعد اكتمال الملف.
+            target = settings.work_dir / f"{found.stem[:40]}-{os.urandom(4).hex()}{found.suffix}"
+            shutil.move(str(found), str(target))
+            return target
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _download_entry(entry: dict, settings, platform: Platform, mode: str,
