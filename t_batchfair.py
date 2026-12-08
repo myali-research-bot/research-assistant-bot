@@ -31,7 +31,11 @@ class Fake:
 
 
 F = Fake(); C.S = F; CU.store = F; C._cfg["v"] = None
+import teststore
+teststore.install(F)   # crm/commerce/multijob hold their own store reference: without this every customer-file write fails with "id allocation failed" and the suite never exercises that path
 bot.store = F
+import crm
+ok(crm.store is F and C.S is F and bot.store is F, "every module writes to the fake store: a customer-file write cannot fail silently")
 F.put("config/limits.json", {"per_hour": 0, "per_day": 0})   # this suite presses dozens of requests as one customer; the usage cap has its own suite
 bot.RL_MAX = 10 ** 9
 bot.register_user = lambda m: None
