@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import secrets
@@ -92,6 +93,8 @@ def store_file(item, settings) -> str | None:
         keep.mkdir(parents=True, exist_ok=True)
         target = keep / f"{int(time.time())}-{item.path.name}"
         item.path.replace(target)
+        # الملف اتنقل: لازم item.path يتبع المكان الجديد، وإلا الإرسال بيدوّر على ملف اتمسح.
+        item.path = target
         return str(target)
     except OSError as error:
         log.warning("حفظ الملف للزراير فشل: %s", error)
@@ -119,12 +122,14 @@ def remember(url: str, highest: bool, item=None, settings=None) -> str:
         _JOBS.pop(key, None)
     token = secrets.token_hex(4)
     job = {"url": url, "highest": highest, "ts": now, "path": None, "kind": None,
-           "title": "", "platform": "", "size": 0, "duration": None, "height": None}
+           "title": "", "platform": "", "size": 0, "duration": None, "height": None,
+           "note": ""}
     if item is not None and settings is not None:
         stored = store_file(item, settings)
         if stored:
             job.update(path=stored, kind=item.kind, title=item.title, platform=item.platform,
-                       size=item.size, duration=item.duration, height=item.height)
+                       size=item.size, duration=item.duration, height=item.height,
+                       note=item.note or "")
     _JOBS[token] = job
     return token
 
@@ -165,7 +170,8 @@ def send_item(bot: tg.Bot, chat_id: int, item, reply_markup: str | None = None) 
             return True
         except tg.TelegramError as error:
             log.warning("إرسال %s كملف فشل كمان: %s", item.path.name, error)
-            bot.send_message(chat_id, f"الملف نزل بس تليجرام رفض يستقبله: {error}")
+            log.warning("تليجرام رفض الملف %s: %s", item.path.name, error)
+            bot.send_message(chat_id, "الملف نزل بس تليجرام رفض يستقبله. جرّب لينك تاني أو ملف أصغر.")
     return False
 
 
@@ -210,9 +216,18 @@ def _close_status(bot: tg.Bot, chat_id: int, message_id: int | None, text: str =
 
 # --------------------------------------------------------------------------- التنزيل
 def _download_with_timeout(url: str, settings, mode: str):
-    """تنزيل بمهلة: لينك بيعلّق مش هيقعد ماسك البوت للأبد."""
-    future = _TIMED.submit(download, url, settings, mode)
-    return future.result(timeout=DOWNLOAD_TIMEOUT)
+    """تنزيل بمهلة حقيقية.
+
+    المهلة بتتحسب جوّه التنزيل نفسه (media.download) وبتوقف الاتصال؛ `future.result`
+    لوحده مش بيلغي الشغل، فسايبناه كشبكة أمان بعد المهلة بشوية.
+    """
+    deadline = DOWNLOAD_TIMEOUT
+    if "deadline_seconds" in inspect.signature(download).parameters:
+        call = lambda: download(url, settings, mode, deadline_seconds=deadline)  # noqa: E731
+    else:
+        call = lambda: download(url, settings, mode)  # noqa: E731
+    future = _TIMED.submit(call)
+    return future.result(timeout=deadline + 30)
 
 
 def _is_better(item, old: tuple[int, int]) -> bool:
@@ -367,7 +382,8 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         return
 
     if action == "hd" and job.get("highest"):
-        bot.send_message(chat_id, "دي أعلى دقة متاحة للفيديو ده.")
+        # لو الجودة نزلت بسبب الحد، الزرار يكرر السبب مش يقول "مفيش أعلى" بعد ما قال العكس.
+        bot.send_message(chat_id, job.get("note") or "دي أعلى دقة متاحة للفيديو ده.")
         return
 
     stored = job.get("path")
@@ -420,7 +436,8 @@ def main() -> None:
         log.warning("setMyCommands فشل: %s", error)
     cleanup(settings)
 
-    pool = ThreadPoolExecutor(max_workers=2)
+    # ٨ عمال: عاملين اتنين كانوا بيسيبوا المستخدم التالت من غير أي رد لحد ما واحد يخلص
+    pool = ThreadPoolExecutor(max_workers=8)
     offset = 0
     while True:
         try:

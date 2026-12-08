@@ -48,6 +48,20 @@ import media                  # noqa: E402
 import tg                     # noqa: E402
 from settings import load_settings  # noqa: E402
 
+# DNS وهمي: سويت بلا شبكة، وأي اسم تست بيتحل لعنوان عام ثابت.
+_real_gai = media.socket.getaddrinfo
+_DNS_FIX = {"localhost": "127.0.0.1", "127.0.0.1": "127.0.0.1",
+            "169.254.169.254": "169.254.169.254"}
+
+
+def _fake_gai(host, port, *args, **kwargs):
+    ip = _DNS_FIX.get(host, "93.184.216.34")
+    family = media.socket.AF_INET6 if ":" in ip else media.socket.AF_INET
+    return [(family, media.socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+
+media.socket.getaddrinfo = _fake_gai
+
 CHAT = 777
 USER = 777
 TIKTOK = "https://www.tiktok.com/@user/video/123"
@@ -226,7 +240,8 @@ bot3 = FakeBot(fail_video=True)
 vbot.download = lambda url, st, mode="auto": [fake_item()]
 vbot.handle(bot3, settings, message())
 chk("الفيديو لما تليجرام يرفضه بيتبعت كملف (الملف بيوصل فعلًا)",
-    ("send_document", "video.mp4", "") in bot3.calls, bot3.calls)
+    any(c[0] == "send_document" and str(c[1]).endswith("video.mp4") for c in bot3.calls),
+    bot3.calls)
 chk("ومش بيقول \"رفض يستقبله\" بدل ما يبعت الملف",
     not any("رفض يستقبله" in t for t in bot3.texts()), bot3.texts())
 
@@ -453,7 +468,7 @@ cap_entry = {"id": "x", "title": "t", "duration": 10, "formats": [
     {"format_id": "v2", "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4",
      "height": 720, "tbr": 1500},
 ]}
-cap_settings = replace(settings, max_bytes=1048576)
+cap_settings = replace(settings, max_bytes=3 * 1048576)
 cap_items = media._download_entry(cap_entry, cap_settings, platforms.detect(TIKTOK),
                                  "auto", TIKTOK)
 media._run_download = _orig_run
@@ -473,6 +488,155 @@ chk("البوت بيقول للمستخدم ليه الجودة أقل (مش ي�
 chk("tg.Bot فيه edit/delete/answer/sendMediaGroup",
     all(callable(getattr(tg.Bot, name, None)) for name in
         ("edit_message_text", "delete_message", "answer_callback_query", "send_media_group")))
+
+# ---------------------------------------------------------- 16) وضع الصوت مايرجعش فيديو
+_no_audio_entry = {"id": "x", "title": "t", "duration": 10, "formats": [
+    {"format_id": "v1", "vcodec": "avc1", "acodec": "none", "ext": "mp4",
+     "height": 720, "tbr": 1200}]}
+try:
+    media._candidates(_no_audio_entry, True)
+    audio_failed = False
+except media.MediaError as err:
+    audio_failed = "صوت" in err.user_message
+chk("وضع الصوت على فيديو من غير صوت: رسالة صريحة مش فيديو", audio_failed)
+
+_orig_finish = media._finish
+_called = {"finish": 0}
+
+
+def _count_finish(items, mode, settings):
+    _called["finish"] += 1
+    return _orig_finish(items, mode, settings)
+
+
+media._finish = _count_finish
+media._extract = lambda url, st: {"id": "x", "title": "t", "formats": [
+    {"format_id": "v1", "vcodec": "avc1", "acodec": "none", "ext": "mp4",
+     "height": 720, "tbr": 1200, "url": "https://example.com/v.mp4"},
+    {"format_id": "a1", "vcodec": "none", "acodec": "mp4a", "ext": "m4a",
+     "abr": 128, "url": "https://example.com/a.m4a"}]}
+_orig_run2 = media._run_download
+_ok_file = WORK / "ok-audio.mp4"
+_ok_file.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+media._run_download = lambda entry, cand, st: _ok_file
+try:
+    media.download("https://example.com/p", settings, mode="audio")
+except media.MediaError:
+    pass
+media._run_download = _orig_run2
+media._finish = _orig_finish
+chk("مسار النجاح بينادي _finish (وضع الصوت كان بيرجع فيديو)",
+    _called["finish"] >= 1, _called)
+
+# ---------------------------------------------------------- 17) التقدير قبل التنزيل
+_runs = {"n": 0}
+_orig_run3 = media._run_download
+
+
+def _counting_run(entry, cand, settings):
+    _runs["n"] += 1
+    target = WORK / ("est-%s.mp4" % cand.height)
+    with open(target, "wb") as handle:
+        handle.truncate(200 * 1024)
+    return target
+
+
+media._run_download = _counting_run
+_big_entry = {"id": "x", "title": "t", "duration": 100, "formats": [
+    {"format_id": "big", "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4",
+     "height": 2160, "tbr": 20000, "url": "https://example.com/big.mp4"},
+    {"format_id": "small", "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4",
+     "height": 480, "tbr": 500, "url": "https://example.com/small.mp4"}]}
+_est_settings = replace(settings, max_bytes=50 * 1048576)
+_est_items = media._download_entry(_big_entry, _est_settings, platforms.detect(TIKTOK),
+                                   "auto", TIKTOK)
+media._run_download = _orig_run3
+chk("النسخة اللي تقديرها أكبر من الحد مبتتنزّلش أصلًا (تنزيل واحد بس)",
+    _runs["n"] == 1 and _est_items and _est_items[0].height == 480,
+    (_runs["n"], [(i.height, i.note) for i in _est_items]))
+
+# ---------------------------------------------------------- 18) المهلة الكلية للتنزيل
+import http.server      # noqa: E402
+import threading        # noqa: E402
+import socketserver     # noqa: E402
+import time             # noqa: E402
+
+
+class _Trickle(http.server.BaseHTTPRequestHandler):
+    """بيرد 200 وبعدين يبعت بايت كل ٢٠٠ مللي: التايم أوت العادي مش بيوقف ده."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", "100000")
+        self.end_headers()
+        for _ in range(20):
+            try:
+                self.wfile.write(b"x")
+                self.wfile.flush()
+            except Exception:
+                return
+            time.sleep(0.2)
+
+    def log_message(self, *a):
+        pass
+
+
+_tsrv = socketserver.TCPServer(("127.0.0.1", 0), _Trickle)
+_tsrv.allow_reuse_address = True
+threading.Thread(target=_tsrv.serve_forever, daemon=True).start()
+_trickle_url = "http://127.0.0.1:%d/slow.mp4" % _tsrv.server_address[1]
+
+_before = {p.name for p in WORK.iterdir()}
+_orig_check = media.check_url
+media.check_url = lambda u: u          # العنوان محلي عن قصد: بنختبر المهلة مش الحاجز
+_stopped = False
+_msg = ""
+_t0 = time.time()
+try:
+    media._set_deadline(1.0)
+    try:
+        media._download_direct(_trickle_url, "video", settings, media.detect(_trickle_url))
+    except media.MediaError as err:
+        _stopped = "المسموح" in err.user_message
+        _msg = err.user_message
+    _dt = time.time() - _t0          # بنقيس التنزيل نفسه، مش قفلة السيرفر
+finally:
+    media._set_deadline(None)
+    media.check_url = _orig_check
+    _tsrv.shutdown()
+chk("لينك بيقطّر بايت كل ٢٠٠ مللي: المهلة الكلية بتوقفه بدل ما يفضل ماسك",
+    _stopped and _dt < 8, (round(_dt, 2), _msg))
+chk("ومفيش نص ملف سايب على القرص", {p.name for p in WORK.iterdir()} == _before,
+    {p.name for p in WORK.iterdir()} - _before)
+
+media._set_deadline(0.1)
+time.sleep(0.15)
+try:
+    media._progress_hook({"status": "downloading"})
+    hook_stopped = False
+except media.MediaError:
+    hook_stopped = True
+finally:
+    media._set_deadline(None)
+chk("yt-dlp بيتوقف لما المهلة تخلص (progress hook)", hook_stopped)
+
+
+# ---------------------------------------------------------- 20) ملف واحد + وضع الصوت
+_single = media._candidates({"id": "x", "title": "t", "ext": "mp4", "duration": 5}, True)
+chk("لينك ملف واحد في وضع الصوت: بنستخرج الصوت منه بدل ما نقول مفيش صوت",
+    bool(_single) and _single[0].fmt == "best", _single)
+
+# ---------------------------------------------------------- 21) زرار دقة أعلى يكرر سبب الحد
+bot21 = FakeBot()
+_capped_item = fake_item("cap21.mp4", highest=True)
+_capped_item.note = "أعلى نسخة كانت 286.5 ميجا وأكبر من حد الإرسال (49.0 ميجا)"
+vbot.download = lambda url, st, mode="auto": [_capped_item]
+vbot.handle(bot21, settings, message())
+token = json.loads(bot21.first("send_video")[3])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+vbot.handle_callback(bot21, settings, callback(f"hd:{token}"))
+chk("زرار دقة أعلى بيكرر سبب الحد بدل ما يقول مفيش أعلى نسخة",
+    any("286.5" in t for t in bot21.texts()), bot21.texts())
 
 print()
 print("checks: %d, failed: 0" % n)

@@ -11,9 +11,12 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import ssl
 import subprocess
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -26,7 +29,7 @@ import yt_dlp
 from platforms import GENERIC, Platform, detect
 
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
-VIDEO_EXTS = {"mp4", "mov", "m4v"}
+VIDEO_EXTS = {"mp4", "mov", "m4v", "webm", "mkv"}
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -54,8 +57,11 @@ MESSAGES = {
     "no_file": "مش قادر أنزّل الملف من اللينك ده.",
     "empty": "الملف اللي طلع من الصفحة فاضي.",
     "not_video": "اللينك رجّع صفحة مش فيديو.",
-    "login": "المحتوى ده مش متاح للسيرفر: الموقع بيطلبه حساب مستخدم، ومش بستخدم حساب حد. جرّب لينك عام.",
+    "login": "الموقع مش بيرد على السيرفر من غير حساب مستخدم، والبوت مش بيدخل بحساب حد. جرّب لينك عام تاني.",
+    "youtube_blocked": "يوتيوب مش متاح من السيرفر ده: يوتيوب بيرفض طلبات السيرفرات. لينك يوتيوب مش هينفع دلوقتي.",
     "no_audio": "نزّلت الملف بس مش قدرت أطلع منه الصوت.",
+    "no_audio_track": "الفيديو ده مفيهوش صوت أصلًا، فمفيش ملف صوت أبعته.",
+    "timeout": "التنزيل أخد وقت أطول من المسموح فوقفته. جرّب لينك تاني أو ملف أصغر.",
     "no_media_page": "اللينك ده صفحة مفيهاش فيديو ولا صورة ولا ملف أقدر أنزّله.",
     "bad_link": "اللينك ده مش مسموح: مسموح بس لينكات http/https لمواقع عامة (مش عناوين داخلية).",
 }
@@ -180,6 +186,34 @@ def check_url(url: str) -> str:
     return url
 
 
+DEFAULT_DEADLINE = 240.0        # ثانية: سقف زمني كلي لأي طلب، مش لكل قراءة سوكيت
+_local = threading.local()
+
+
+def _set_deadline(seconds: float | None) -> None:
+    _local.deadline_at = None if not seconds else time.monotonic() + seconds
+
+
+def _deadline_left() -> float | None:
+    at = getattr(_local, "deadline_at", None)
+    if at is None:
+        return None
+    left = at - time.monotonic()
+    if left <= 0:
+        raise MediaError(MESSAGES["timeout"])
+    return left
+
+
+def _check_deadline() -> None:
+    _deadline_left()
+
+
+def _progress_hook(status):
+    """yt-dlp بينده ده كل شوية: لو عدّينا المهلة بنوقف التنزيل ونقفل الاتصال."""
+    if (status or {}).get("status") == "downloading":
+        _check_deadline()
+
+
 def _params(settings, **extra):
     params = {
         "quiet": True,
@@ -194,6 +228,7 @@ def _params(settings, **extra):
         "trim_file_name": 60,
         "noplaylist": False,
         "ignoreerrors": False,
+        "progress_hooks": [_progress_hook],
         # اختيار الجودة صريح: أعلى فيديو + أعلى صوت، مدموجين. مفيش أي default منخفض يتحسب.
         "format": "bv*+ba/b",
     }
@@ -204,17 +239,21 @@ def _params(settings, **extra):
 
 
 def _extract(url: str, settings) -> dict:
+    check_url(url)   # yt-dlp بيعمل اتصاله بنفسه، فلازم الحاجز يبقى قبله
     with yt_dlp.YoutubeDL(_params(settings)) as ydl:
         return ydl.extract_info(url, download=False)
 
 
 # --------------------------------------------------------------------------- الواجهة
-def download(url: str, settings, mode: str = "auto") -> list[Item]:
+def download(url: str, settings, mode: str = "auto",
+             deadline_seconds: float | None = DEFAULT_DEADLINE) -> list[Item]:
     """بينزّل الميديا ويرجع ملفات جاهزة للإرسال.
 
     mode: auto (الفيديو/الصور زي ما هي) | hd (أعلى نسخة بس) | audio (الصوت بس)
     """
     audio_only = mode == "audio"
+    _set_deadline(deadline_seconds)
+    check_url(url)   # أي لينك داخلي أو سكيم غريب بيترفض قبل أي محاولة
     platform = detect(url)
     info = None
     failure: Exception | None = None
@@ -255,6 +294,7 @@ def download(url: str, settings, mode: str = "auto") -> list[Item]:
 
     items: list[Item] = []
     for entry in entries:
+        _guard_entry(entry)
         try:
             items.extend(_download_entry(entry, settings, platform, mode, url))
         except TooLarge:
@@ -264,7 +304,7 @@ def download(url: str, settings, mode: str = "auto") -> list[Item]:
                 raise
     if not items:
         raise MediaError(MESSAGES["nothing"])
-    return items
+    return _finish(items, mode, settings)
 
 
 # --------------------------------------------------------------------------- تفكيك القوائم
@@ -287,6 +327,41 @@ def _flatten(info: dict, limit: int) -> list[dict]:
     return out
 
 
+def _guard_entry(entry: dict) -> None:
+    """كل لينك هيستخدمه yt-dlp لازم يعدي الحاجز: النسخ، أو لينك الملف الواحد."""
+    formats = entry.get("formats") or []
+    requested = entry.get("requested_formats") or []
+    for fmt in requested:
+        check_url(fmt.get("url") or fmt.get("manifest_url") or "")
+    if formats:
+        if not _prune_formats(entry):
+            raise MediaError(MESSAGES["bad_link"], "كل نسخ الملف لينكها مش مسموح")
+        return
+    for key in ("url", "manifest_url"):
+        value = entry.get(key)
+        if value:
+            check_url(value)
+
+
+def _prune_formats(entry: dict) -> bool:
+    """بتشيل أي نسخة لينكها مش مسموح (عنوان داخلي، سكيم غريب). بترجع True لو فضلت نسخ.
+
+    yt-dlp بينزّل من formats[*].url مباشرة، فالحاجز لازم يشتغل على اللينكات دي قبل أي تنزيل.
+    """
+    formats = entry.get("formats") or []
+    kept = []
+    for fmt in formats:
+        try:
+            check_url(fmt.get("url") or fmt.get("manifest_url") or "")
+        except MediaError:
+            continue
+        kept.append(fmt)
+    entry["formats"] = kept
+    entry.pop("requested_downloads", None)
+    entry.pop("requested_formats", None)
+    return bool(kept)
+
+
 # --------------------------------------------------------------------------- اختيار الجودة
 def _size_of(fmt: dict, duration: float) -> int | None:
     size = fmt.get("filesize") or fmt.get("filesize_approx")
@@ -307,10 +382,22 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
                      default=None)
 
     if audio_only:
+        if not formats:
+            # ملف واحد جاهز (mp4/webm مباشر): الصوت بيتستخرج منه بـffmpeg.
+            return [Candidate("best", entry.get("height"), entry.get("ext"), None, 0, "mp4")]
         if best_audio:
             return [Candidate(best_audio["format_id"], None, best_audio.get("ext"),
                               _size_of(best_audio, duration), best_audio.get("tbr") or 0, "mp4")]
-        return [Candidate("bestaudio/best", None, None, None, 0, "mp4")]
+        merged = [
+            f for f in formats
+            if f.get("acodec") not in (None, "none") and f.get("vcodec") not in (None, "none")
+        ]
+        if merged:
+            # تيك توك وإنستجرام بيرجعوا ملف واحد فيه صورة وصوت: الصوت بيتستخرج منه بـffmpeg.
+            best = max(merged, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
+            return [Candidate(best["format_id"], best.get("height"), best.get("ext"),
+                              _size_of(best, duration), best.get("tbr") or 0, "mp4")]
+        raise MediaError(MESSAGES["no_audio_track"])
 
     videos = [
         f for f in formats
@@ -354,19 +441,52 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
 
 # --------------------------------------------------------------------------- التنزيل
 def _run_download(entry: dict, cand: Candidate, settings) -> Path | None:
-    params = _params(settings, format=cand.fmt, merge_output_format=cand.merge)
-    with yt_dlp.YoutubeDL(params) as ydl:
-        ydl.process_ie_result(entry, download=True)
-        downloads = entry.get("requested_downloads") or []
-        if downloads and downloads[0].get("filepath"):
-            return Path(downloads[0]["filepath"])
-        guess = Path(ydl.prepare_filename(entry))
-        if guess.is_file():
-            return guess
-        for ext in (cand.ext, "mp4", "mkv", "webm", "m4a"):
-            if ext and guess.with_suffix("." + ext).is_file():
-                return guess.with_suffix("." + ext)
-    return None
+    """تنزيل نسخة واحدة في مجلد مؤقت خاص بالطلب.
+
+    المجلد المشترك كان بيخلّي طلبين لنفس الفيديو يتخانقوا على نفس الاسم: واحد ياخد ملف
+    الطلب التاني (نسخة أقدم أو أنصاف ملفات)، والتاني يرمي "Unable to rename file".
+    """
+    # حاجز أخير: أي لينك نسخة داخلي بيترفض قبل ما yt-dlp يلمسه.
+    matched = False
+    for fid in str(cand.fmt).split("+"):
+        fmt = next((f for f in entry.get("formats") or []
+                    if str(f.get("format_id")) == fid), None)
+        if fmt is not None:
+            matched = True
+            check_url(fmt.get("url") or fmt.get("manifest_url") or "")
+    if not matched:
+        for key in ("url", "manifest_url"):
+            if entry.get(key):
+                check_url(entry[key])
+    tmp = Path(tempfile.mkdtemp(dir=settings.work_dir, prefix="job-"))
+    params = _params(settings, format=cand.fmt, merge_output_format=cand.merge,
+                     outtmpl=str(tmp / "%(id).50s.%(ext)s"))
+    try:
+        with yt_dlp.YoutubeDL(params) as ydl:
+            ydl.process_ie_result(entry, download=True)
+            downloads = entry.get("requested_downloads") or []
+            found: Path | None = None
+            if downloads and downloads[0].get("filepath"):
+                candidate_path = Path(downloads[0]["filepath"])
+                if candidate_path.is_file():
+                    found = candidate_path
+            if found is None:
+                guess = Path(ydl.prepare_filename(entry))
+                if guess.is_file():
+                    found = guess
+                else:
+                    for ext in (cand.ext, "mp4", "mkv", "webm", "m4a"):
+                        if ext and guess.with_suffix("." + ext).is_file():
+                            found = guess.with_suffix("." + ext)
+                            break
+            if found is None:
+                return None
+            # اسم فريد في مجلد العمل: مستحيل طلبين يتصادموا، والحجم بيتقاس بعد اكتمال الملف.
+            target = settings.work_dir / f"{found.stem[:40]}-{os.urandom(4).hex()}{found.suffix}"
+            shutil.move(str(found), str(target))
+            return target
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _download_entry(entry: dict, settings, platform: Platform, mode: str,
@@ -378,17 +498,23 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
         return [_download_image(entry, settings, platform, title)]
 
     candidates = _candidates(entry, audio_only)
-    if mode == "hd":
-        candidates = candidates[:1]     # أعلى نسخة بس، من غير ما نجرّب الأصغر
     if not candidates:
         raise MediaError(MESSAGES["no_version"])
 
-    # Candidates are biggest-first, so a version that does not fit is not the end of the request: the same video
-    # usually has a smaller one that does. Only when every one of them is over the limit is the size reported, and
-    # then it is the smallest version that actually exists, never a made-up number.
-    smallest: int | None = None
+    # الاختيار بالتقدير قبل التنزيل: مش منطقي ننزّل أكبر نسخة كاملة ونمسحها لو عدّت الحد.
     capped: int | None = None
-    for index, cand in enumerate(candidates[:6]):
+    if candidates[0].est is not None and candidates[0].est > settings.max_bytes:
+        capped = candidates[0].est
+    fits = [c for c in candidates if c.est is None or c.est <= settings.max_bytes]
+    if not fits:
+        known = [c.est for c in candidates if c.est is not None]
+        raise TooLarge(min(known) if known else settings.max_bytes + 1, settings.max_bytes,
+                       url, is_local=settings.is_local)
+    if mode == "hd":
+        fits = fits[:1]                 # أعلى نسخة بتدخل الحد، من غير تنزيل أضاع
+
+    smallest: int | None = None
+    for index, cand in enumerate(fits[:6]):
         try:
             path = _run_download(entry, cand, settings)
         except MediaError:
@@ -400,14 +526,14 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
         size = path.stat().st_size
         if size <= settings.max_bytes:
             item = _make_item(path, entry, platform, title, cand)
-            item.highest = index == 0
-            if capped is not None and index > 0:
+            item.highest = index == 0 and capped is None
+            if capped is not None:
                 # الجودة قلت لأن النسخة الأعلى عدّت الحد: لازم المستخدم يعرف السبب.
                 item.note = (f"أعلى نسخة كانت {_mb(capped)} ميجا وأكبر من حد الإرسال "
                              f"({_mb(settings.max_bytes)} ميجا)، فدي أعلى نسخة أقدر أبعتها")
             return [item]
         path.unlink(missing_ok=True)
-        if index == 0:
+        if index == 0 and capped is None:
             capped = size
         smallest = size if smallest is None else min(smallest, size)
 
@@ -423,8 +549,23 @@ def _is_image(entry: dict) -> bool:
     return ext in IMAGE_EXTS and bool(entry.get("url"))
 
 
+def _probe_dims(path: Path) -> tuple[int | None, int | None]:
+    """أبعاد الملف اللي نزل فعلاً. ميتاداتا الصفحة بتكذب (2250 لملف 240p)."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                              "-show_entries", "stream=width,height", "-of", "json", str(path)],
+                             capture_output=True, text=True, timeout=30).stdout
+        stream = (json.loads(out or "{}").get("streams") or [{}])[0]
+        return stream.get("width"), stream.get("height")
+    except Exception:  # noqa: BLE001 - ffprobe مش موجود؟ منيتاداتا الصفحة
+        return None, None
+
+
 def _make_item(path: Path, entry: dict, platform: Platform, title: str,
                cand: Candidate) -> Item:
+    real_w = real_h = None
+    if path.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov", ".m4v"}:
+        real_w, real_h = _probe_dims(path)
     ext = path.suffix.lower().lstrip(".")
     if ext in VIDEO_EXTS:
         kind = "video"
@@ -438,8 +579,8 @@ def _make_item(path: Path, entry: dict, platform: Platform, title: str,
         title=title,
         platform=platform.name_ar,
         size=path.stat().st_size,
-        width=entry.get("width"),
-        height=entry.get("height") or cand.height,
+        width=real_w or entry.get("width"),
+        height=real_h or cand.height or entry.get("height"),
         duration=entry.get("duration"),
     )
 
@@ -463,14 +604,26 @@ def _download_image(entry: dict, settings, platform: Platform, title: str) -> It
         ext = "jpg"
     target = settings.work_dir / f"img-{int(time.time() * 1000)}.{ext}"
     request = urllib.request.Request(link, headers={"User-Agent": UA})
-    with _open(request, timeout=60) as response, target.open("wb") as handle:
-        while chunk := response.read(1024 * 256):
-            handle.write(chunk)
-            if handle.tell() > settings.max_bytes:
-                handle.close()
-                target.unlink(missing_ok=True)
-                raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
-                               is_local=settings.is_local)
+    left = _deadline_left()
+    try:
+        with _open(request, timeout=60 if left is None else max(1, min(60, left))) as response, \
+                target.open("wb") as handle:
+            while chunk := response.read(1024 * 256):
+                _check_deadline()
+                handle.write(chunk)
+                if handle.tell() > settings.max_bytes:
+                    handle.close()
+                    target.unlink(missing_ok=True)
+                    declared = response.headers.get("Content-Length")
+                    try:
+                        real = int(declared) if declared else settings.max_bytes + 1
+                    except (TypeError, ValueError):
+                        real = settings.max_bytes + 1
+                    raise TooLarge(max(real, settings.max_bytes + 1), settings.max_bytes,
+                                   link, is_local=settings.is_local)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
     return Item(path=target, kind="photo", title=title, platform=platform.name_ar,
                 size=target.stat().st_size, width=entry.get("width"),
                 height=entry.get("height"))
@@ -657,10 +810,19 @@ def _fetch_page(url: str, limit: int = 4 * 1024 * 1024) -> str:
             "Accept": "text/html,application/xhtml+xml",
         },
     )
-    with _open(request, 45) as response:
-        raw = response.read(limit)
+    left = _deadline_left()
+    with _open(request, 45 if left is None else max(1, min(45, left))) as response:
+        chunks: list[bytes] = []
+        total = 0
+        while total < limit:
+            _check_deadline()
+            chunk = response.read(min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
         charset = response.headers.get_content_charset() or "utf-8"
-    return raw.decode(charset, "replace")
+    return b"".join(chunks).decode(charset, "replace")
 
 
 def _read_page(url: str) -> str | None:
@@ -763,18 +925,29 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
     if referer:
         headers["Referer"] = referer
     request = urllib.request.Request(link, headers=headers)
-    with _open(request, 90) as response, target.open("wb") as handle:
-        while chunk := response.read(1024 * 256):
-            handle.write(chunk)
-            if handle.tell() > settings.max_bytes:
-                handle.close()
-                target.unlink(missing_ok=True)
-                raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
-                               is_local=settings.is_local)
+    left = _deadline_left()
+    try:
+        with _open(request, 90 if left is None else max(1, min(90, left))) as response, \
+                target.open("wb") as handle:
+            while chunk := response.read(1024 * 256):
+                _check_deadline()
+                handle.write(chunk)
+                if handle.tell() > settings.max_bytes:
+                    handle.close()
+                    target.unlink(missing_ok=True)
+                    raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
+                                   is_local=settings.is_local)
+    except BaseException:
+        # مهلة أو شبكة أو أي حاجة: مفيش نص ملف يفضل على القرص
+        target.unlink(missing_ok=True)
+        raise
     size = target.stat().st_size
-    if size < 1000:
+    if size == 0:
         target.unlink(missing_ok=True)
         raise MediaError(MESSAGES["empty"])
+    if size < 1000 and require_video:
+        target.unlink(missing_ok=True)
+        raise MediaError(MESSAGES["not_video"])
     if require_video and not _looks_like_video(target):
         target.unlink(missing_ok=True)
         raise MediaError(MESSAGES["not_video"])
@@ -892,6 +1065,9 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
     if _is_network(error):
         return MediaError(MESSAGES["blocked"], text)
     if _needs_login(error):
+        key = str(getattr(platform, "key", "") or "")
+        if "youtube" in key or "youtube.com" in str(url) or "youtu.be" in str(url):
+            return MediaError(MESSAGES["youtube_blocked"], text)
         return MediaError(MESSAGES["login"], text)
     if page_read or _no_video_formats(error):
         return MediaError(MESSAGES["no_media_page"], text)
@@ -900,10 +1076,26 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
 
 # --------------------------------------------------------------------------- تنظيف
 def cleanup(settings, older_than_seconds: int = 3600) -> None:
-    """بيمسح الملفات القديمة من مجلد التنزيل."""
+    """بيمسح الملفات القديمة ومجلدات job-* كلها.
+
+    البوت بيعيد تشغيل نفسه على مؤقت، وأي نص تنزيل في مجلد job-* من رن قديم
+    (قتل، OOM، نشر) بيقعد على القرص للأبد. في بداية التشغيل مفيش حاجة شغالة،
+    فمسح job-* بلا شرط عمر.
+    """
+    work = settings.work_dir
     now = time.time()
-    for path in settings.work_dir.glob("*"):
+    for entry in list(work.glob("job-*")):
         try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            continue
+    for path in work.glob("*"):
+        try:
+            if path.name == "keep":
+                continue
             if path.is_file() and now - path.stat().st_mtime > older_than_seconds:
                 path.unlink(missing_ok=True)
         except OSError:

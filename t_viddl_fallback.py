@@ -27,6 +27,21 @@ import yt_dlp
 sys.path.insert(0, os.path.join(HERE, "video_bot"))
 import direct_api, media, platforms, settings as vs
 
+# DNS وهمي: CI بلا شبكة، والحاجز بيسأل DNS قبل أي اتصال. أي اسم مش متسجل بيتحل لعنوان عام.
+_REAL_GAI = media.socket.getaddrinfo
+_DNS_LOCAL = {"localhost": "127.0.0.1", "127.0.0.1": "127.0.0.1",
+              "169.254.169.254": "169.254.169.254"}
+
+
+def _fake_gai(host, port, *args, **kwargs):
+    ip = _DNS_LOCAL.get(host, "93.184.216.34")
+    family = media.socket.AF_INET6 if ":" in ip else media.socket.AF_INET
+    return [(family, media.socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+
+media.socket.getaddrinfo = _fake_gai
+
+
 WORK = Path(tempfile.mkdtemp())
 SET = replace(vs.load_settings(require_token=False), work_dir=WORK,
               max_bytes=8 * 1048576, max_items=4, keep_files=True, cookies_file=None)
