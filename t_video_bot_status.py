@@ -434,6 +434,41 @@ finally:
     media._download_direct = _orig_direct
     direct_api.lookup = _orig_lookup
 
+# --------------------------------------------------------------- 14ج) السبب لما الجودة تقل
+_orig_run = media._run_download
+
+
+def _fake_run(entry, cand, settings):
+    size = 2 * 1048576 if (cand.height or 0) >= 2160 else 400 * 1024
+    target = WORK / ("cap-%s.mp4" % cand.height)
+    with open(target, "wb") as handle:
+        handle.truncate(size)
+    return target
+
+
+media._run_download = _fake_run
+cap_entry = {"id": "x", "title": "t", "duration": 10, "formats": [
+    {"format_id": "v1", "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4",
+     "height": 2160, "tbr": 9000},
+    {"format_id": "v2", "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4",
+     "height": 720, "tbr": 1500},
+]}
+cap_settings = replace(settings, max_bytes=1048576)
+cap_items = media._download_entry(cap_entry, cap_settings, platforms.detect(TIKTOK),
+                                 "auto", TIKTOK)
+media._run_download = _orig_run
+chk("لما النسخة الأعلى تعدّي الحد: الأصغر تتبعت، ومش متعلمة إنها الأعلى، ومعاها السبب",
+    bool(cap_items) and cap_items[0].height == 720 and not cap_items[0].highest
+    and "أكبر من حد الإرسال" in cap_items[0].note,
+    [(i.height, i.highest, i.note) for i in cap_items])
+
+bot14d = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item(
+    "capped.mp4", note="أعلى نسخة كانت 90.0 ميجا وأكبر من حد الإرسال (50.0 ميجا)")]
+vbot.handle(bot14d, settings, message())
+chk("البوت بيقول للمستخدم ليه الجودة أقل (مش يسيبها تخمين)",
+    any("أكبر من حد الإرسال" in t for t in bot14d.texts()), bot14d.texts())
+
 # --------------------------------------------------------------- 15) دوال تيليجرام المطلوبة
 chk("tg.Bot فيه edit/delete/answer/sendMediaGroup",
     all(callable(getattr(tg.Bot, name, None)) for name in

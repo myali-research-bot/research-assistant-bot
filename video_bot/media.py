@@ -343,6 +343,7 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
     # usually has a smaller one that does. Only when every one of them is over the limit is the size reported, and
     # then it is the smallest version that actually exists, never a made-up number.
     smallest: int | None = None
+    capped: int | None = None
     for index, cand in enumerate(candidates[:6]):
         try:
             path = _run_download(entry, cand, settings)
@@ -356,8 +357,14 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
         if size <= settings.max_bytes:
             item = _make_item(path, entry, platform, title, cand)
             item.highest = index == 0
+            if capped is not None and index > 0:
+                # الجودة قلت لأن النسخة الأعلى عدّت الحد: لازم المستخدم يعرف السبب.
+                item.note = (f"أعلى نسخة كانت {_mb(capped)} ميجا وأكبر من حد الإرسال "
+                             f"({_mb(settings.max_bytes)} ميجا)، فدي أعلى نسخة أقدر أبعتها")
             return [item]
         path.unlink(missing_ok=True)
+        if index == 0:
+            capped = size
         smallest = size if smallest is None else min(smallest, size)
 
     if smallest is not None:

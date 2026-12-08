@@ -267,6 +267,9 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
         return
     token = remember(url, bool(first and first.highest), first, settings)
     send_items(bot, chat_id, items, token)
+    if first is not None and first.note and first.kind != "photo":
+        # ليه الجودة أقل؟ السبب يتقال مرة واحدة بعد الملف، مش يتسيب المستخدم يخمّن.
+        bot.send_message(chat_id, first.note)
 
     # الفيديو/الصوت اللي اتبعت بيتحفظ (مش بيتمسح): الزراير بتشتغل منه من غير ما نرجع للمنصة.
     for item in items[1:]:
