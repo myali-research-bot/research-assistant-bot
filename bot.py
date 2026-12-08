@@ -1358,6 +1358,16 @@ def _next_heavy_head():
 
 def _start_item(cid, item):
     threading.Thread(target=_exec_item, args=(cid, item), daemon=True).start()
+# A kind of content with no allowed provider at all is a permanent answer, not a wait: saying "not supported now" is
+# honest, while a request kept forever promises something that will never come.
+NOROUTE_AR = {
+    "image": "📷 الصور مش مدعومة دلوقتي، فمش هقدر أشتغل عليها. ابعته PDF أو Word أو نص وأنا أكمّل.",
+    "other": "🎙 النوع ده من الملفات مش مدعوم دلوقتي. ابعته PDF أو Word أو نص وأنا أكمّل.",
+    "text": "📄 الملف ده مش مدعوم دلوقتي. ابعته PDF أو Word أو نص واضح وأنا أكمّل.",
+}
+def _noroute_text(kind=""):
+    """What the customer is told when no provider is allowed for this kind: never the "kept for you" wording."""
+    return NOROUTE_AR.get(str(kind or ""), "⏸️ النوع ده مش مدعوم دلوقتي، فمش هقدر أشتغل عليه. ابعته PDF أو Word أو نص.")
 def _exec_item(cid, item):
     paid = (item.get("spec") or {}).get("_paid")
     W = watchdog.begin(cid, item["fn"], paid)
@@ -1378,8 +1388,17 @@ def _exec_item(cid, item):
             _order_note(cid, item["qid"], item.get("label") or "", "done", nxt="الملفات وصلتك في رسالة لوحدها.")
     except llm.CapacityError as ex:
         # the work is fine, the capacity is not: keep the request and come back to it. Never a failure, never "send it again".
+        # Unless no provider is allowed for this kind at all (permanent): then waiting cannot help, so it is said plainly.
         if W["dead"]: return
         active.pop(cid, None)
+        if getattr(ex, "permanent", False):
+            _why = _noroute_text(getattr(ex, "kind", ""))
+            _order_fail(cid, item.get("label"), "no provider is allowed for this kind of content")
+            if item.get("qid"): _order_note(cid, item["qid"], item.get("label") or "", "failed", reason=_why)
+            if paid and item["fn"] != "job": CU.finish(cid, paid, False)
+            send(cid, _why)
+            _pump_queue(cid)
+            return
         _defer_item(cid, item, str(ex))
     except Exception:
         if W["dead"]: return
@@ -1402,6 +1421,10 @@ def _exec_item(cid, item):
 DEFER_FIRST = 30 * 60      # first wait when a request finds no capacity
 DEFER_CAP = 12 * 3600      # longest wait between two tries
 DEFER_MAX = 8              # tries after which the customer is told the truth in plain words (the request stays kept)
+DEFER_STOP_TRIES = 12      # after this many tries the request is closed with a plain answer: "kept forever" is worse
+DEFER_STOP_AFTER = 24 * 3600   # ... or once it has been waiting this long in total, whichever comes first
+DEFER_STOP_MSG = ("⏸️ الطلب ده مش هينفع يتنفذ دلوقتي: مفيش سعة كافية، ومحاولاتي خلصت. "
+                  "مش هيتخصم منك حاجة. جرّب تبعته تاني بعد شوية.")
 def _defer_item(cid, item, why=""):
     """No capacity right now (the daily quota is spent, or no provider is allowed to see this file): keep the request and
     run it later. The request is not a failure and the customer is never asked to send it again; it goes back in front of
@@ -1412,6 +1435,7 @@ def _defer_item(cid, item, why=""):
     item["tries"] = tries
     item["defer_until"] = time.time() + wait
     item["defer_why"] = " ".join(str(why or "").split())[:160]
+    item.setdefault("defer_first", time.time())
     _paid = (item.get("spec") or {}).get("_paid")
     if _paid:
         # Nothing is charged for a request that has not run, so the hold goes back now; the retry then takes its own
@@ -1421,6 +1445,16 @@ def _defer_item(cid, item, why=""):
         item["spec"] = dict(item.get("spec") or {}); item["spec"]["_paid"] = _p
         try: watchdog.release_holds(CU.C, _paid)      # CU.C: the ledger module, not the UI
         except Exception: _elog()
+    _age = time.time() - float(item.get("defer_first") or time.time())
+    if tries >= DEFER_STOP_TRIES or _age >= DEFER_STOP_AFTER:
+        # kept forever is worse than said plainly: the request is closed here and the customer is told why
+        _why = "no capacity after %d tries" % tries
+        _order_fail(cid, item.get("label"), _why)
+        if item.get("qid"):
+            _order_note(cid, item["qid"], item.get("label") or "", "failed",
+                        reason="مفيش سعة كافية، والمحاولات خلصت")
+        send(cid, DEFER_STOP_MSG)
+        return True
     with QLOCK:
         QUEUE.setdefault(cid, []).insert(0, item)
     _queue_save(cid)
