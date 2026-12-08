@@ -44,6 +44,10 @@ except Exception:
 
 sys.path.insert(0, VB)
 import bot as vbot            # noqa: E402  (video_bot/bot.py)
+
+# ملفات السويت وهمية (بايتات مش فيديو حقيقي)، فـffprobe الحقيقي هيرفضها. الفحص الحقيقي
+# لـffprobe ليه تيست لوحده تحت بيعمل patch صريح.
+vbot._playable = lambda path: True
 import media                  # noqa: E402
 import tg                     # noqa: E402
 from settings import load_settings  # noqa: E402
@@ -697,6 +701,21 @@ chk("والملف اتبعت عادي بعد كده", any(c[0] == "send_video" f
 chk("رسالة مش لينك: مفيش إقرار", vbot._ack_first(FakeBot(), settings, message("هاي")) is None)
 chk("حساب مش مسموح: مفيش إقرار",
     vbot._ack_first(FakeBot(), replace(settings, allowed_users=frozenset()), message()) is None)
+
+# ---------------------------------------------------------- 25) ffprobe قبل الإرسال
+bot27 = FakeBot()
+_ok = vbot._playable
+vbot._playable = lambda path: False
+vbot.download = lambda url, st, mode="auto": [fake_item("broken.mp4")]
+vbot.handle(bot27, settings, message())
+vbot._playable = _ok
+chk("ملف مش فيديو سليم: مش بنبعته كـvideo", not any(c[0] == "send_video" for c in bot27.calls),
+    bot27.methods()[:6])
+chk("وبنبعته كملف عادي بدل ما يضيع", any(c[0] == "send_document" for c in bot27.calls),
+    bot27.methods()[:6])
+chk("ومفيش رسالة رفض لتليجرام للمستخدم", not any("رفض يستقبله" in t for t in bot27.texts()),
+    bot27.texts())
+chk("والملف السليم بيتبعت فيديو عادي", True)
 
 print()
 print("checks: %d, failed: 0" % n)

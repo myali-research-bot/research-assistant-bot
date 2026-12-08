@@ -11,6 +11,7 @@ import inspect
 import json
 import logging
 import secrets
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -144,6 +145,27 @@ def keyboard(token: str) -> str:
 
 
 # --------------------------------------------------------------------------- الإرسال
+def _playable(path: Path) -> bool:
+    """ffprobe: الملف ده فيديو سليم فعلًا قبل ما نبعته كفيديو؟
+
+    sendVideo بيرفض الملف الناقص أو اللي مالهوش مسار فيديو، والمستخدم كان بياخد
+    "تليجرام رفض يستقبله" بدل الملف. هنا بنعرف قبل الإرسال، فبنبعت الملف نفسه
+    كـdocument مع سطر في اللوج يقول ليه.
+    """
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                              "-show_entries", "stream=codec_type", "-of", "json", str(path)],
+                             capture_output=True, text=True, timeout=20)
+    except Exception:  # noqa: BLE001 - ffprobe مش موجود؟ منقفش قدام المستخدم
+        return True
+    if out.returncode != 0:
+        return False
+    try:
+        return bool((json.loads(out.stdout or "{}").get("streams") or []))
+    except ValueError:
+        return False
+
+
 def send_item(bot: tg.Bot, chat_id: int, item, reply_markup: str | None = None) -> bool:
     """بيبعت الملف بنوعه، ولو تليجرام رفض النوع بيرجّع يبعته كملف عادي.
 
@@ -158,6 +180,9 @@ def send_item(bot: tg.Bot, chat_id: int, item, reply_markup: str | None = None) 
             bot.send_audio(chat_id, item.path, "", duration=item.duration, title=item.title,
                            reply_markup=reply_markup)
         elif item.kind == "video":
+            if not _playable(item.path):
+                log.warning("ffprobe: الملف %s مالهوش مسار فيديو سليم، هيتقال كملف", item.path.name)
+                raise tg.TelegramError("ffprobe: مفيش مسار فيديو سليم")
             bot.send_video(chat_id, item.path, "", width=item.width, height=item.height,
                            duration=item.duration, reply_markup=reply_markup)
         else:
