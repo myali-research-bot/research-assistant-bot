@@ -163,7 +163,7 @@ ok(bot.HEAVY_ACT[0] == 1, "the batch runs one heavy build at a time", bot.HEAVY_
 ok(len(bot.QUEUE.get(A, [])) == 2, "the rest of the batch waits in order", bot.QUEUE.get(A, []))
 
 # 6. a request that finds no capacity waits on a bounded schedule, however deep the backlog behind it
-#    DEFER_FIRST/DEFER_CAP/DEFER_MAX/DEFER_STOP_TRIES in bot.py: the wait doubles from 30 minutes but never passes 12
+#    DEFER_FIRST/DEFER_CAP/DEFER_STOP_TRIES in bot.py: the wait doubles from 30 minutes but never passes 12
 #    hours, the customer is told in plain words at the last try, the chat keeps one timer and one stored record - and at
 #    the stop the request is CLOSED with a plain answer instead of being kept forever.
 reset()
@@ -183,7 +183,7 @@ ok(len(bot.QUEUE.get(A) or []) == 1, "a deferred request is put back once, never
 ok(all(bot.DEFER_FIRST - 2 <= w <= bot.DEFER_CAP + 2 for w in waits), "every wait is between DEFER_FIRST and DEFER_CAP", waits)
 ok(max(waits) <= bot.DEFER_CAP + 2 and waits[-1] <= bot.DEFER_CAP + 2, "the wait stops growing at the 12-hour cap", waits[-3:])
 ok(tries == sorted(tries) and tries[-1] == bot.DEFER_STOP_TRIES - 1, "the try count keeps counting up to the stop", tries)
-ok(any("اتأخر أكتر من المتوقع" in t for t in texts(A)), "at DEFER_MAX the customer is told the truth in plain words, once", texts(A)[-2:])
+ok(any("اتأخر أكتر من المتوقع" in t for t in texts(A)), "one try before the stop the customer is warned in plain words, once", texts(A)[-2:])
 ok(len(bot._PUMP_TIMERS) == 1, "the chat keeps one wake-up timer, not one per request", list(bot._PUMP_TIMERS))
 q = bot.QUEUE.get(A) or []
 it = q.pop(0)

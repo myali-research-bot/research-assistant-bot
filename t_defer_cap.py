@@ -63,6 +63,7 @@ def wait_for(pred, timeout=6.0):
 
 
 RUNS = []
+HOLDS = []
 
 
 def never(cid, spec):
@@ -104,6 +105,47 @@ check(len(RUNS) == 1, "it is not retried (%r)" % (RUNS,))
 check(not any("محفوظ" in t for t in SENT), "nothing promises it is kept")
 check("محفوظ" not in bot._noroute_text("image") and "الصور مش مدعومة" in bot._noroute_text("image"),
       "the wording of a permanent no-route answer never says 'kept'")
+
+# 3) a request waiting behind a closed one must still run, and its hold must not be left open.
+#    The stop branch used to return before _pump_queue, so the chat stalled: the request behind it never ran, and a hold
+#    taken for it stayed open with no work and nothing said to the customer (the watchdog only watches running requests).
+SENT.clear(); RUNS.clear(); HOLDS.clear()
+bot.watchdog.release_holds = lambda C, paid: HOLDS.append(paid)
+bot.DEFER_STOP_TRIES = 2
+CID3 = 777003
+
+
+def ok_builder(cid, spec):
+    RUNS.append(spec.get("tag"))
+    bot.active.pop(cid, None)
+
+
+bot.BUILDERS["okb"] = ok_builder
+bot.start_or_queue(CID3, "never", {"tag": "cap2", "_paid": ("points", "acct", 5, "h2")}, "طلب أول")
+check(wait_for(lambda: bool(bot.QUEUE.get(CID3))), "the first request is queued while it waits for capacity")
+bot.start_or_queue(CID3, "okb", {"tag": "second"}, "طلب تاني")
+check(wait_for(lambda: "second" in RUNS), "the request behind a closed one runs instead of stalling (%r)" % (RUNS,))
+check(wait_for(lambda: not bot.QUEUE.get(CID3)), "and the chat ends empty")
+check(HOLDS and HOLDS[0] == ("points", "acct", 5, "h2"),
+      "the closed request's hold was given back, not left open: %r" % (HOLDS,))
+check(CID3 not in bot.active, "nothing is left holding the chat")
+bot.DEFER_STOP_TRIES = 3
+
+# 4) a permanent no-route inside run_feature says the kind is not supported, never "it was delayed, try again"
+SENT.clear()
+bot.rate_ask = lambda *a, **k: None
+bot.hist_begin = lambda cid: None
+bot.hist_commit = lambda *a, **k: None
+bot.ask = lambda *a, **k: None
+
+
+def boom(prog):
+    raise llm.NoRouteError("no provider may serve file content (image)", "image")
+
+
+bot.run_feature(777004, "ترجمة", boom, "translate")
+check(any("الصور مش مدعومة" in t for t in SENT), "run_feature says the kind is not supported")
+check(not any("التجهيز اتأخر" in t for t in SENT), "and never 'it was delayed, try again'")
 
 print("\nFAILURES:", len(FAILS))
 print("ALL DEFER CAP CHECKS PASSED" if not FAILS else "SOME DEFER CAP CHECKS FAILED")

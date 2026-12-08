@@ -1420,9 +1420,9 @@ def _exec_item(cid, item):
             _pump_all()
 DEFER_FIRST = 30 * 60      # first wait when a request finds no capacity
 DEFER_CAP = 12 * 3600      # longest wait between two tries
-DEFER_MAX = 8              # tries after which the customer is told the truth in plain words (the request stays kept)
-DEFER_STOP_TRIES = 12      # after this many tries the request is closed with a plain answer: "kept forever" is worse
-DEFER_STOP_AFTER = 24 * 3600   # ... or once it has been waiting this long in total, whichever comes first
+DEFER_STOP_TRIES = 6       # tries after which the request is closed with a plain answer: "kept forever" is worse.
+                           # One bound only: 30m + 1h + 2h + 4h + 8h is at most ~15.5 hours before the sixth try, so no
+                           # second cap can fire first and no number here is dead code.
 DEFER_STOP_MSG = ("⏸️ الطلب ده مش هينفع يتنفذ دلوقتي: مفيش سعة كافية، ومحاولاتي خلصت. "
                   "مش هيتخصم منك حاجة. جرّب تبعته تاني بعد شوية.")
 def _defer_item(cid, item, why=""):
@@ -1435,7 +1435,6 @@ def _defer_item(cid, item, why=""):
     item["tries"] = tries
     item["defer_until"] = time.time() + wait
     item["defer_why"] = " ".join(str(why or "").split())[:160]
-    item.setdefault("defer_first", time.time())
     _paid = (item.get("spec") or {}).get("_paid")
     if _paid:
         # Nothing is charged for a request that has not run, so the hold goes back now; the retry then takes its own
@@ -1445,15 +1444,16 @@ def _defer_item(cid, item, why=""):
         item["spec"] = dict(item.get("spec") or {}); item["spec"]["_paid"] = _p
         try: watchdog.release_holds(CU.C, _paid)      # CU.C: the ledger module, not the UI
         except Exception: _elog()
-    _age = time.time() - float(item.get("defer_first") or time.time())
-    if tries >= DEFER_STOP_TRIES or _age >= DEFER_STOP_AFTER:
-        # kept forever is worse than said plainly: the request is closed here and the customer is told why
+    if tries >= DEFER_STOP_TRIES:
+        # kept forever is worse than said plainly: the request is closed here and the customer is told why. The chat is
+        # pumped too, or a request waiting behind this one would sit behind a queue entry that no longer exists.
         _why = "no capacity after %d tries" % tries
         _order_fail(cid, item.get("label"), _why)
         if item.get("qid"):
             _order_note(cid, item["qid"], item.get("label") or "", "failed",
                         reason="مفيش سعة كافية، والمحاولات خلصت")
         send(cid, DEFER_STOP_MSG)
+        _pump_queue(cid)
         return True
     with QLOCK:
         QUEUE.setdefault(cid, []).insert(0, item)
@@ -1463,8 +1463,8 @@ def _defer_item(cid, item, why=""):
                     nxt="الطلب محفوظ ومش هيتلغى: مفيش سعة كافية دلوقتي، وهيتنفذ تلقائي بعد شوية.")
     else:
         send(cid, "⏳ طلبك محفوظ ومش هيتلغى: مفيش سعة كافية دلوقتي، وهيتنفذ تلقائي بعد شوية. مش محتاج تبعت حاجة تاني.")
-    if tries == DEFER_MAX:
-        send(cid, "⏳ الطلب لسه محفوظ عندي، بس التنفيذ اتأخر أكتر من المتوقع. مش محتاج تبعت حاجة تاني، وهيتنفذ أول ما تتوفر السعة.")
+    if tries == DEFER_STOP_TRIES - 1:
+        send(cid, "⏳ الطلب لسه محفوظ عندي، بس التنفيذ اتأخر أكتر من المتوقع. محاولة أخيرة وهيبقى عندك رد واضح.")
     _pump_later(cid, wait)
     return True
 
@@ -1792,6 +1792,11 @@ def run_feature(cid, title, fn, kind="", subject="", rename=True):
         if res.get("notes"): send(cid, "ملاحظات: " + str(res["notes"])[:900])
         res_out = res
         hist_commit(cid, kind or "other", subject or title, res.get("text") or "")
+    except llm.NoRouteError as ex:
+        # a kind of content with no allowed provider at all: the plain answer, never "it was delayed, try again"
+        _elog(); a["stop"] = True
+        send(cid, _noroute_text(getattr(ex, "kind", "")))
+        res_out = None
     except Exception as ex:
         _elog(); a["stop"] = True
         if not isinstance(ex, _DeliveryFailed):   # a failed delivery was already explained by sendfile
