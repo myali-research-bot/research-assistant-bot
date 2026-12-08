@@ -48,6 +48,20 @@ import media                  # noqa: E402
 import tg                     # noqa: E402
 from settings import load_settings  # noqa: E402
 
+# DNS وهمي: سويت بلا شبكة، وأي اسم تست بيتحل لعنوان عام ثابت.
+_real_gai = media.socket.getaddrinfo
+_DNS_FIX = {"localhost": "127.0.0.1", "127.0.0.1": "127.0.0.1",
+            "169.254.169.254": "169.254.169.254"}
+
+
+def _fake_gai(host, port, **kwargs):
+    ip = _DNS_FIX.get(host, "93.184.216.34")
+    family = media.socket.AF_INET6 if ":" in ip else media.socket.AF_INET
+    return [(family, media.socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+
+media.socket.getaddrinfo = _fake_gai
+
 CHAT = 777
 USER = 777
 TIKTOK = "https://www.tiktok.com/@user/video/123"
