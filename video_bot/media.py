@@ -40,10 +40,11 @@ UA = (
 class MediaError(Exception):
     """خطأ بنشرحه للمستخدم بالعربي."""
 
-    def __init__(self, user_message: str, detail: str = ""):
+    def __init__(self, user_message: str, detail: str = "", retry: bool = False):
         super().__init__(detail or user_message)
         self.user_message = user_message
         self.detail = detail
+        self.retry = retry      # الفشل ده يستاهل زرار «جرّب تاني»؟
 
 
 # رسايل مسار التحميل: مكان واحد، ومن غير أي ذكر لملفات دخول.
@@ -56,6 +57,8 @@ MESSAGES = {
     "no_version": "مفيش نسخة قابلة للتنزيل من اللينك ده.",
     "no_file": "مش قادر أنزّل الملف من اللينك ده.",
     "empty": "الملف اللي طلع من الصفحة فاضي.",
+    "truncated": "الملف نزل ناقص: السيرفر قفل الاتصال قبل ما يبعت الحجم اللي قال عليه. مش هبعتلك ملف بيقف في النص — جرّب تاني.",
+    "too_small": "الملف اللي نزل أصغر من إنه يكون فيديو سليم، فمش هبعته.",
     "not_video": "اللينك رجّع صفحة مش فيديو.",
     "login": "الموقع مش بيرد على السيرفر من غير حساب مستخدم، والبوت مش بيدخل بحساب حد. جرّب لينك عام تاني.",
     "youtube_blocked": "يوتيوب مش متاح من السيرفر ده: يوتيوب بيرفض طلبات السيرفرات. لينك يوتيوب مش هينفع دلوقتي.",
@@ -206,6 +209,50 @@ def _deadline_left() -> float | None:
 
 def _check_deadline() -> None:
     _deadline_left()
+
+
+def _set_socket_timeout(response, left: float | None) -> None:
+    """بيحدد مهلة السوكيت على الباقي من المهلة قبل كل قراءة."""
+    if left is None:
+        return
+    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    if sock is None:
+        return
+    try:
+        sock.settimeout(max(0.2, left))
+    except OSError:
+        pass
+
+
+# أرضية صغيرة لما مفيش Content-Length: الحارس الحقيقي هو فحص الكونتينر (_looks_like_video)،
+# والرقم ده بس بيمنع "ملف" من كام بايت يتقال عليه فيديو.
+MIN_VIDEO_BYTES = 1_000
+
+
+def _declared_length(response) -> int | None:
+    """الطول اللي السيرفر قال عليه، أو None لو مش قال (أو الرد مفيهوش هيدرز أصلًا)."""
+    headers = getattr(response, "headers", None)
+    try:
+        raw = headers.get("Content-Length") if headers is not None else None
+        return int(raw) if raw else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _read_some(response, size: int) -> bytes:
+    """قراءة بتخلي المهلة تمسك حتى لو السيرفر بيبعت بايت كل شوية.
+
+    `response.read(n)` بتستنى لحد ما تجمع n بايت أو الاتصال يقفل، فالفحص اللي بعدها
+    مبيوصلوش أبدًا مع سيرفر بطيء — والطلب بيمسك العامل. هنا بنقرا بـ`read1` (بترجّع
+    أي بايت متاح على طول) وبنحط مهلة السوكيت على الباقي من المهلة قبل كل قراءة،
+    فالمهلة بتقطع القراءة نفسها مش بس بعد ما تخلص.
+    """
+    reader = getattr(response, "read1", None) or response.read
+    _set_socket_timeout(response, _deadline_left())
+    try:
+        return reader(size)
+    except (TimeoutError, socket.timeout) as error:
+        raise MediaError(MESSAGES["timeout"], f"read timeout: {error}") from error
 
 
 def _progress_hook(status):
@@ -417,6 +464,10 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
             best = max(merged, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
             return [Candidate(best["format_id"], best.get("height"), best.get("ext"),
                               _size_of(best, duration), best.get("tbr") or 0, "mp4")]
+        if all(f.get("vcodec") is None and f.get("acodec") is None for f in formats):
+            # ملف مباشر (mp4 حقيقي) yt-dlp بيرجّع كوديك مش معروف: مش معنى كده إنه مفيهوش صوت.
+            # بنتعامل معاه كملف واحد والصوت بيتستخرج بـffmpeg.
+            return [Candidate("best", entry.get("height"), entry.get("ext"), None, 0, "mp4")]
         raise MediaError(MESSAGES["no_audio_track"])
 
     videos = [
@@ -628,17 +679,16 @@ def _download_image(entry: dict, settings, platform: Platform, title: str) -> It
     try:
         with _open(request, timeout=60 if left is None else max(1, min(60, left))) as response, \
                 target.open("wb") as handle:
-            while chunk := response.read(1024 * 256):
+            while True:
+                chunk = _read_some(response, 1024 * 256)
                 _check_deadline()
+                if not chunk:
+                    break
                 handle.write(chunk)
                 if handle.tell() > settings.max_bytes:
                     handle.close()
                     target.unlink(missing_ok=True)
-                    declared = response.headers.get("Content-Length")
-                    try:
-                        real = int(declared) if declared else settings.max_bytes + 1
-                    except (TypeError, ValueError):
-                        real = settings.max_bytes + 1
+                    real = _declared_length(response) or settings.max_bytes + 1
                     raise TooLarge(max(real, settings.max_bytes + 1), settings.max_bytes,
                                    link, is_local=settings.is_local)
     except BaseException:
@@ -658,6 +708,19 @@ AUDIO_EXTS = {"mp3", "m4a", "aac", "ogg", "opus", "wav", "flac"}
 # أي ملف مباشر: اللينك نفسه بيقول نوعه، فمش محتاج مكتبة تنزيل
 FILE_EXTS = {"pdf", "zip", "rar", "7z", "tar", "gz", "doc", "docx", "xls", "xlsx", "ppt",
              "pptx", "txt", "csv", "apk", "epub", "srt", "vtt"}
+
+
+def _absolute(value: str, page_url: str | None) -> str | None:
+    """اللينك مطلق، والنسبي بيتحل على عنوان الصفحة (`/media/clip.mp4`، `//cdn/x`، `../x`)."""
+    value = html_lib.unescape((value or "").strip().strip("\"'"))
+    if not value:
+        return None
+    if value.startswith(("http://", "https://")):
+        return value
+    if not page_url:
+        return None
+    joined = urllib.parse.urljoin(page_url, value)
+    return joined if joined.startswith(("http://", "https://")) else None
 
 
 @dataclass(frozen=True)
@@ -735,7 +798,8 @@ def parse_og_media(page: str, allow_images: bool = True) -> list[tuple[str, str]
     return ordered
 
 
-def parse_page_media(page: str, allow_images: bool = True) -> list[Found]:
+def parse_page_media(page: str, allow_images: bool = True,
+                     page_url: str | None = None) -> list[Found]:
     """كل الميديا اللي في الصفحة: وسوم المشاركة، <video src>، JSON-LD، وبعدين الصور.
 
     الفيديو الأول دايمًا: لو الصفحة فيها فيديو، الغلاف مش هو اللي بيتبعت.
@@ -750,16 +814,16 @@ def parse_page_media(page: str, allow_images: bool = True) -> list[Found]:
 
     found: list[Found] = []
     for key in ("og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream"):
-        value = metas.get(key)
-        if value and value.startswith("http"):
+        value = _absolute(metas.get(key, ""), page_url)
+        if value:
             found.append(Found(value, "video"))
     for key in ("og:audio:secure_url", "og:audio"):
-        value = metas.get(key)
-        if value and value.startswith("http"):
+        value = _absolute(metas.get(key, ""), page_url)
+        if value:
             found.append(Found(value, "audio"))
     for raw in _TAG_SRC_RE.findall(page or ""):
-        value = html_lib.unescape(raw.strip("\"'"))
-        if value.startswith("http"):
+        value = _absolute(raw, page_url)
+        if value:
             found.append(Found(value, _kind_of_link(value, "video")))
     for block in _JSONLD_RE.findall(page or ""):
         try:
@@ -771,12 +835,13 @@ def parse_page_media(page: str, allow_images: bool = True) -> list[Found]:
             if not kind:
                 continue
             value = node.get("contentUrl") or node.get("url")
-            if isinstance(value, str) and value.startswith("http"):
+            value = _absolute(value, page_url) if isinstance(value, str) else None
+            if value:
                 found.append(Found(value, kind))
     if allow_images:
         for key in ("og:image:secure_url", "og:image", "twitter:image", "twitter:image:src"):
-            value = metas.get(key)
-            if value and value.startswith("http"):
+            value = _absolute(metas.get(key, ""), page_url)
+            if value:
                 found.append(Found(value, "photo"))
 
     seen: set[str] = set()
@@ -835,8 +900,8 @@ def _fetch_page(url: str, limit: int = 4 * 1024 * 1024) -> str:
         chunks: list[bytes] = []
         total = 0
         while total < limit:
+            chunk = _read_some(response, min(65536, limit - total))
             _check_deadline()
-            chunk = response.read(min(65536, limit - total))
             if not chunk:
                 break
             chunks.append(chunk)
@@ -858,7 +923,8 @@ def _page_items(page: str, url: str, settings, platform: Platform,
     """بتطلّع الميديا من صفحة مقروءة (فيديو/صوت/صور) وتنزّلها بنفسها."""
     items: list[Item] = []
     too_large: TooLarge | None = None
-    for found in parse_page_media(page, allow_images=allow_images)[: settings.max_items]:
+    for found in parse_page_media(page, allow_images=allow_images,
+                                  page_url=url)[: settings.max_items]:
         try:
             item = _download_direct(found.link, found.kind, settings, platform, referer=url)
         except TooLarge as error:
@@ -946,11 +1012,16 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
         headers["Referer"] = referer
     request = urllib.request.Request(link, headers=headers)
     left = _deadline_left()
+    declared: int | None = None
     try:
         with _open(request, 90 if left is None else max(1, min(90, left))) as response, \
                 target.open("wb") as handle:
-            while chunk := response.read(1024 * 256):
+            declared = _declared_length(response)
+            while True:
+                chunk = _read_some(response, 1024 * 256)
                 _check_deadline()
+                if not chunk:
+                    break
                 handle.write(chunk)
                 if handle.tell() > settings.max_bytes:
                     handle.close()
@@ -965,6 +1036,17 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
     if size == 0:
         target.unlink(missing_ok=True)
         raise MediaError(MESSAGES["empty"])
+    # الملف المقطوع أخطر من الفشل: المستخدم بياخد فيديو بيقف في النص والبوت بيقول نجح.
+    if declared is not None and size < declared:
+        target.unlink(missing_ok=True)
+        raise MediaError(MESSAGES["truncated"],
+                         f"Content-Length {declared} but got {size}", retry=True)
+    if (declared is None and kind == "video" and size < MIN_VIDEO_BYTES
+            and not _looks_like_video(target)):
+        # مفيش Content-Length نحكم بيه: الملف الصغير اللي مش فيديو من جوه = مش فيديو
+        target.unlink(missing_ok=True)
+        raise MediaError(MESSAGES["too_small"], f"only {size} bytes, no Content-Length",
+                         retry=True)
     if size < 1000 and require_video:
         target.unlink(missing_ok=True)
         raise MediaError(MESSAGES["not_video"])

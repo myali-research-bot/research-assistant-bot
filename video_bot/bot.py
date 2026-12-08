@@ -138,6 +138,13 @@ def remember(url: str, highest: bool, item=None, settings=None) -> str:
     return token
 
 
+def retry_keyboard(token: str) -> str:
+    """زرار «جرّب تاني» للفشل اللي يستاهل محاولة تانية (ملف مقطوع مثلًا)."""
+    return json.dumps({"inline_keyboard": [[
+        {"text": "🔄 جرّب تاني", "callback_data": f"rt:{token}"},
+    ]]})
+
+
 def keyboard(token: str) -> str:
     return json.dumps({"inline_keyboard": [[
         {"text": "⬇️ تحميل بدقة أعلى", "callback_data": f"hd:{token}"},
@@ -304,6 +311,12 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
     except MediaError as error:
         log.warning("فشل %s (fp=%s): %s", url, fp, error.detail)
         note("فشل", error.user_message)
+        if getattr(error, "retry", False):
+            # فشل يستاهل محاولة تانية: زرار واحد بدل ما المستخدم يكتب اللينك من الأول.
+            _close_status(bot, chat_id, status_id)
+            token = remember(url, False, None, settings)
+            bot.send_message(chat_id, f"⚠️ {error.user_message}", reply_markup=retry_keyboard(token))
+            return
         _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
         return
     except FutureTimeout:
@@ -461,7 +474,7 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
 
     action, _, token = data.partition(":")
     job = _JOBS.get(token)
-    if not job or action not in ("hd", "au"):
+    if not job or action not in ("hd", "au", "rt"):
         bot.send_message(chat_id, "الزرار دي بقت قديمة واللينك مش محفوظ عندي. ابعت اللينك تاني.")
         return
 
@@ -474,6 +487,16 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
     if not stored or not Path(stored).is_file():
         # الملف المحفوظ راح (إعادة تشغيل أو انتهاء صلاحية): بنقولها صريحة بدل ما نرجع لمنصة بتحجبنا.
         bot.send_message(chat_id, "الملف اللي نزّلته قبل كده اتمسح عندي. ابعت اللينك تاني وأنا أنزّله من جديد.")
+        return
+
+    if action == "rt":
+        # جرّب تاني: نفس اللينك المحفوظ، من غير ما المستخدم يكتبه من الأول.
+        limited = rate_limit_hit(user_id)
+        if limited:
+            bot.send_message(chat_id, limited)
+            return
+        rate_note(user_id)
+        deliver(bot, settings, chat_id, job["url"], "auto")
         return
 
     if action == "au":
