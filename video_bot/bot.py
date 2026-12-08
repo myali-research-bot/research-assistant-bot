@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import secrets
@@ -92,6 +93,8 @@ def store_file(item, settings) -> str | None:
         keep.mkdir(parents=True, exist_ok=True)
         target = keep / f"{int(time.time())}-{item.path.name}"
         item.path.replace(target)
+        # الملف اتنقل: لازم item.path يتبع المكان الجديد، وإلا الإرسال بيدوّر على ملف اتمسح.
+        item.path = target
         return str(target)
     except OSError as error:
         log.warning("حفظ الملف للزراير فشل: %s", error)
@@ -210,9 +213,18 @@ def _close_status(bot: tg.Bot, chat_id: int, message_id: int | None, text: str =
 
 # --------------------------------------------------------------------------- التنزيل
 def _download_with_timeout(url: str, settings, mode: str):
-    """تنزيل بمهلة: لينك بيعلّق مش هيقعد ماسك البوت للأبد."""
-    future = _TIMED.submit(download, url, settings, mode)
-    return future.result(timeout=DOWNLOAD_TIMEOUT)
+    """تنزيل بمهلة حقيقية.
+
+    المهلة بتتحسب جوّه التنزيل نفسه (media.download) وبتوقف الاتصال؛ `future.result`
+    لوحده مش بيلغي الشغل، فسايبناه كشبكة أمان بعد المهلة بشوية.
+    """
+    deadline = DOWNLOAD_TIMEOUT
+    if "deadline_seconds" in inspect.signature(download).parameters:
+        call = lambda: download(url, settings, mode, deadline_seconds=deadline)  # noqa: E731
+    else:
+        call = lambda: download(url, settings, mode)  # noqa: E731
+    future = _TIMED.submit(call)
+    return future.result(timeout=deadline + 30)
 
 
 def _is_better(item, old: tuple[int, int]) -> bool:

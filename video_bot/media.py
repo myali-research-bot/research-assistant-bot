@@ -16,6 +16,7 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -59,6 +60,7 @@ MESSAGES = {
     "login": "المحتوى ده مش متاح للسيرفر: الموقع بيطلبه حساب مستخدم، ومش بستخدم حساب حد. جرّب لينك عام.",
     "no_audio": "نزّلت الملف بس مش قدرت أطلع منه الصوت.",
     "no_audio_track": "الفيديو ده مفيهوش صوت أصلًا، فمفيش ملف صوت أبعته.",
+    "timeout": "التنزيل أخد وقت أطول من المسموح فوقفته. جرّب لينك تاني أو ملف أصغر.",
     "no_media_page": "اللينك ده صفحة مفيهاش فيديو ولا صورة ولا ملف أقدر أنزّله.",
     "bad_link": "اللينك ده مش مسموح: مسموح بس لينكات http/https لمواقع عامة (مش عناوين داخلية).",
 }
@@ -183,6 +185,34 @@ def check_url(url: str) -> str:
     return url
 
 
+DEFAULT_DEADLINE = 240.0        # ثانية: سقف زمني كلي لأي طلب، مش لكل قراءة سوكيت
+_local = threading.local()
+
+
+def _set_deadline(seconds: float | None) -> None:
+    _local.deadline_at = None if not seconds else time.monotonic() + seconds
+
+
+def _deadline_left() -> float | None:
+    at = getattr(_local, "deadline_at", None)
+    if at is None:
+        return None
+    left = at - time.monotonic()
+    if left <= 0:
+        raise MediaError(MESSAGES["timeout"])
+    return left
+
+
+def _check_deadline() -> None:
+    _deadline_left()
+
+
+def _progress_hook(status):
+    """yt-dlp بينده ده كل شوية: لو عدّينا المهلة بنوقف التنزيل ونقفل الاتصال."""
+    if (status or {}).get("status") == "downloading":
+        _check_deadline()
+
+
 def _params(settings, **extra):
     params = {
         "quiet": True,
@@ -197,6 +227,7 @@ def _params(settings, **extra):
         "trim_file_name": 60,
         "noplaylist": False,
         "ignoreerrors": False,
+        "progress_hooks": [_progress_hook],
         # اختيار الجودة صريح: أعلى فيديو + أعلى صوت، مدموجين. مفيش أي default منخفض يتحسب.
         "format": "bv*+ba/b",
     }
@@ -213,12 +244,14 @@ def _extract(url: str, settings) -> dict:
 
 
 # --------------------------------------------------------------------------- الواجهة
-def download(url: str, settings, mode: str = "auto") -> list[Item]:
+def download(url: str, settings, mode: str = "auto",
+             deadline_seconds: float | None = DEFAULT_DEADLINE) -> list[Item]:
     """بينزّل الميديا ويرجع ملفات جاهزة للإرسال.
 
     mode: auto (الفيديو/الصور زي ما هي) | hd (أعلى نسخة بس) | audio (الصوت بس)
     """
     audio_only = mode == "audio"
+    _set_deadline(deadline_seconds)
     check_url(url)   # أي لينك داخلي أو سكيم غريب بيترفض قبل أي محاولة
     platform = detect(url)
     info = None
@@ -260,8 +293,7 @@ def download(url: str, settings, mode: str = "auto") -> list[Item]:
 
     items: list[Item] = []
     for entry in entries:
-        if entry.get("formats") and not _prune_formats(entry):
-            raise MediaError(MESSAGES["bad_link"], "كل نسخ الملف لينكها مش مسموح")
+        _guard_entry(entry)
         try:
             items.extend(_download_entry(entry, settings, platform, mode, url))
         except TooLarge:
@@ -292,6 +324,22 @@ def _flatten(info: dict, limit: int) -> list[dict]:
 
     walk(info)
     return out
+
+
+def _guard_entry(entry: dict) -> None:
+    """كل لينك هيستخدمه yt-dlp لازم يعدي الحاجز: النسخ، أو لينك الملف الواحد."""
+    formats = entry.get("formats") or []
+    requested = entry.get("requested_formats") or []
+    for fmt in requested:
+        check_url(fmt.get("url") or fmt.get("manifest_url") or "")
+    if formats:
+        if not _prune_formats(entry):
+            raise MediaError(MESSAGES["bad_link"], "كل نسخ الملف لينكها مش مسموح")
+        return
+    for key in ("url", "manifest_url"):
+        value = entry.get(key)
+        if value:
+            check_url(value)
 
 
 def _prune_formats(entry: dict) -> bool:
@@ -336,6 +384,15 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
         if best_audio:
             return [Candidate(best_audio["format_id"], None, best_audio.get("ext"),
                               _size_of(best_audio, duration), best_audio.get("tbr") or 0, "mp4")]
+        merged = [
+            f for f in formats
+            if f.get("acodec") not in (None, "none") and f.get("vcodec") not in (None, "none")
+        ]
+        if merged:
+            # تيك توك وإنستجرام بيرجعوا ملف واحد فيه صورة وصوت: الصوت بيتستخرج منه بـffmpeg.
+            best = max(merged, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
+            return [Candidate(best["format_id"], best.get("height"), best.get("ext"),
+                              _size_of(best, duration), best.get("tbr") or 0, "mp4")]
         raise MediaError(MESSAGES["no_audio_track"])
 
     videos = [
@@ -386,11 +443,17 @@ def _run_download(entry: dict, cand: Candidate, settings) -> Path | None:
     الطلب التاني (نسخة أقدم أو أنصاف ملفات)، والتاني يرمي "Unable to rename file".
     """
     # حاجز أخير: أي لينك نسخة داخلي بيترفض قبل ما yt-dlp يلمسه.
+    matched = False
     for fid in str(cand.fmt).split("+"):
         fmt = next((f for f in entry.get("formats") or []
                     if str(f.get("format_id")) == fid), None)
         if fmt is not None:
+            matched = True
             check_url(fmt.get("url") or fmt.get("manifest_url") or "")
+    if not matched:
+        for key in ("url", "manifest_url"):
+            if entry.get(key):
+                check_url(entry[key])
     tmp = Path(tempfile.mkdtemp(dir=settings.work_dir, prefix="job-"))
     params = _params(settings, format=cand.fmt, merge_output_format=cand.merge,
                      outtmpl=str(tmp / "%(id).50s.%(ext)s"))
@@ -537,14 +600,21 @@ def _download_image(entry: dict, settings, platform: Platform, title: str) -> It
         ext = "jpg"
     target = settings.work_dir / f"img-{int(time.time() * 1000)}.{ext}"
     request = urllib.request.Request(link, headers={"User-Agent": UA})
-    with _open(request, timeout=60) as response, target.open("wb") as handle:
-        while chunk := response.read(1024 * 256):
-            handle.write(chunk)
-            if handle.tell() > settings.max_bytes:
-                handle.close()
-                target.unlink(missing_ok=True)
-                raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
-                               is_local=settings.is_local)
+    left = _deadline_left()
+    try:
+        with _open(request, timeout=60 if left is None else max(1, min(60, left))) as response, \
+                target.open("wb") as handle:
+            while chunk := response.read(1024 * 256):
+                _check_deadline()
+                handle.write(chunk)
+                if handle.tell() > settings.max_bytes:
+                    handle.close()
+                    target.unlink(missing_ok=True)
+                    raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
+                                   is_local=settings.is_local)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
     return Item(path=target, kind="photo", title=title, platform=platform.name_ar,
                 size=target.stat().st_size, width=entry.get("width"),
                 height=entry.get("height"))
@@ -731,10 +801,19 @@ def _fetch_page(url: str, limit: int = 4 * 1024 * 1024) -> str:
             "Accept": "text/html,application/xhtml+xml",
         },
     )
-    with _open(request, 45) as response:
-        raw = response.read(limit)
+    left = _deadline_left()
+    with _open(request, 45 if left is None else max(1, min(45, left))) as response:
+        chunks: list[bytes] = []
+        total = 0
+        while total < limit:
+            _check_deadline()
+            chunk = response.read(min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
         charset = response.headers.get_content_charset() or "utf-8"
-    return raw.decode(charset, "replace")
+    return b"".join(chunks).decode(charset, "replace")
 
 
 def _read_page(url: str) -> str | None:
@@ -837,14 +916,22 @@ def _download_direct(link: str, kind: str, settings, platform: Platform, title: 
     if referer:
         headers["Referer"] = referer
     request = urllib.request.Request(link, headers=headers)
-    with _open(request, 90) as response, target.open("wb") as handle:
-        while chunk := response.read(1024 * 256):
-            handle.write(chunk)
-            if handle.tell() > settings.max_bytes:
-                handle.close()
-                target.unlink(missing_ok=True)
-                raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
-                               is_local=settings.is_local)
+    left = _deadline_left()
+    try:
+        with _open(request, 90 if left is None else max(1, min(90, left))) as response, \
+                target.open("wb") as handle:
+            while chunk := response.read(1024 * 256):
+                _check_deadline()
+                handle.write(chunk)
+                if handle.tell() > settings.max_bytes:
+                    handle.close()
+                    target.unlink(missing_ok=True)
+                    raise TooLarge(settings.max_bytes + 1, settings.max_bytes, link,
+                                   is_local=settings.is_local)
+    except BaseException:
+        # مهلة أو شبكة أو أي حاجة: مفيش نص ملف يفضل على القرص
+        target.unlink(missing_ok=True)
+        raise
     size = target.stat().st_size
     if size < 1000:
         target.unlink(missing_ok=True)

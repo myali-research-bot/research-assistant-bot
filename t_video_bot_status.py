@@ -226,7 +226,8 @@ bot3 = FakeBot(fail_video=True)
 vbot.download = lambda url, st, mode="auto": [fake_item()]
 vbot.handle(bot3, settings, message())
 chk("الفيديو لما تليجرام يرفضه بيتبعت كملف (الملف بيوصل فعلًا)",
-    ("send_document", "video.mp4", "") in bot3.calls, bot3.calls)
+    any(c[0] == "send_document" and str(c[1]).endswith("video.mp4") for c in bot3.calls),
+    bot3.calls)
 chk("ومش بيقول \"رفض يستقبله\" بدل ما يبعت الملف",
     not any("رفض يستقبله" in t for t in bot3.texts()), bot3.texts())
 
@@ -539,6 +540,73 @@ media._run_download = _orig_run3
 chk("النسخة اللي تقديرها أكبر من الحد مبتتنزّلش أصلًا (تنزيل واحد بس)",
     _runs["n"] == 1 and _est_items and _est_items[0].height == 480,
     (_runs["n"], [(i.height, i.note) for i in _est_items]))
+
+# ---------------------------------------------------------- 18) المهلة الكلية للتنزيل
+import http.server      # noqa: E402
+import threading        # noqa: E402
+import socketserver     # noqa: E402
+import time             # noqa: E402
+
+
+class _Trickle(http.server.BaseHTTPRequestHandler):
+    """بيرد 200 وبعدين يبعت بايت كل ٢٠٠ مللي: التايم أوت العادي مش بيوقف ده."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", "100000")
+        self.end_headers()
+        for _ in range(20):
+            try:
+                self.wfile.write(b"x")
+                self.wfile.flush()
+            except Exception:
+                return
+            time.sleep(0.2)
+
+    def log_message(self, *a):
+        pass
+
+
+_tsrv = socketserver.TCPServer(("127.0.0.1", 0), _Trickle)
+_tsrv.allow_reuse_address = True
+threading.Thread(target=_tsrv.serve_forever, daemon=True).start()
+_trickle_url = "http://127.0.0.1:%d/slow.mp4" % _tsrv.server_address[1]
+
+_before = {p.name for p in WORK.iterdir()}
+_orig_check = media.check_url
+media.check_url = lambda u: u          # العنوان محلي عن قصد: بنختبر المهلة مش الحاجز
+_stopped = False
+_msg = ""
+_t0 = time.time()
+try:
+    media._set_deadline(1.0)
+    try:
+        media._download_direct(_trickle_url, "video", settings, media.detect(_trickle_url))
+    except media.MediaError as err:
+        _stopped = "المسموح" in err.user_message
+        _msg = err.user_message
+    _dt = time.time() - _t0          # بنقيس التنزيل نفسه، مش قفلة السيرفر
+finally:
+    media._set_deadline(None)
+    media.check_url = _orig_check
+    _tsrv.shutdown()
+chk("لينك بيقطّر بايت كل ٢٠٠ مللي: المهلة الكلية بتوقفه بدل ما يفضل ماسك",
+    _stopped and _dt < 8, (round(_dt, 2), _msg))
+chk("ومفيش نص ملف سايب على القرص", {p.name for p in WORK.iterdir()} == _before,
+    {p.name for p in WORK.iterdir()} - _before)
+
+media._set_deadline(0.1)
+time.sleep(0.15)
+try:
+    media._progress_hook({"status": "downloading"})
+    hook_stopped = False
+except media.MediaError:
+    hook_stopped = True
+finally:
+    media._set_deadline(None)
+chk("yt-dlp بيتوقف لما المهلة تخلص (progress hook)", hook_stopped)
+
 
 print()
 print("checks: %d, failed: 0" % n)
