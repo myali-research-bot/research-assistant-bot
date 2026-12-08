@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""بوت تليجرام لتحميل الفيديوهات.
+"""بوت تليجرام لتنزيل الميديا من أي لينك (فيديو / صوت / صورة / ملف).
 
 التشغيل: python bot.py
 """
 from __future__ import annotations
 
+import json
 import logging
+import secrets
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 import tg
 from media import MediaError, TooLarge, cleanup, download
@@ -23,41 +25,208 @@ logging.basicConfig(
 log = logging.getLogger("bot")
 
 WELCOME = """أهلًا 👋
-ابعتلي لينك وأنا أنزّلك الفيديو أو الصور أو الصوت بأعلى جودة.
-
-بيشتغل مع يوتيوب، تيك توك (من غير واترمارك)، انستجرام، فيسبوك، إكس، ريديت، ثريدز، سناب، بنترست، وأي موقع فيه فيديو.
-
-حد تليجرام الرسمي ٥٠ ميجا. مع سيرفر Bot API المحلي الحد ٢٠٠٠ ميجا، والملف بيوصل زي ما هو.
+ابعتلي أي لينك وأنا أنزّله: فيديو، صوت، صورة، أو ملف.
+بيشتغل مع يوتيوب، تيك توك، انستجرام، فيسبوك، إكس، ريديت، ثريدز، سناب، بنترست، وأي موقع فيه ميديا.
+تحت كل فيديو زرارين: تحميل بدقة أعلى، وتحميل كصوت.
 
 /help للأوامر."""
 
 HELP = """الأوامر:
-• ابعت اللينك لوحده — بجيب الفيديو أو الصور.
-• /audio <اللينك> — الصوت بس mp3.
+• ابعت اللينك لوحده — أنزّل الفيديو أو الصور أو الملف اللي فيه.
+• /audio <اللينك> — الصوت بس.
 • /id — رقم محادثتك.
 • /help — الرسالة دي.
 
-لو منصة رفضت السيرفر، البوت بيقول الحقيقة للعميل بدل ما يطلب منه ملف دخول."""
+لو الموقع رفض السيرفر أو اللينك مفيهوش ميديا، هقولك السبب بالظبط."""
+
+# حد الاستخدام: البوت للعامة، وواحد بيسيء الاستخدام بيوقف البوت للكل.
+# حد سخي في الدقيقة، ومن غير سقف يومي — الهدف يمنع الإغراق مش يمنع الاستخدام.
+PER_MINUTE = 20
+DOWNLOAD_TIMEOUT = 300          # ثانية: تنزيل واقف مش هيمنع البوت من الرد
+STATUS = "⏳ جاري التنزيل من {platform}…"
+_JOB_TTL = 12 * 3600            # الزراير شغالة طول ما البوت شغال (نوبة واحدة ~٦ ساعات)
+
+_USE: dict[int, list[float]] = {}
+_JOBS: dict[str, dict] = {}
+_TIMED = ThreadPoolExecutor(max_workers=4)
 
 
-def send_item(bot: tg.Bot, chat_id: int, item) -> None:
-    caption = item.caption()
+# --------------------------------------------------------------------------- الحدود
+def rate_limit_hit(user_id) -> str | None:
+    """رسالة الحد لو المستخدم عدّى حده، وإلا None."""
+    if not user_id:
+        return None
+    now = time.time()
+    stamps = [t for t in _USE.get(user_id, []) if now - t < 3600]
+    _USE[user_id] = stamps
+    if sum(1 for t in stamps if now - t < 60) >= PER_MINUTE:
+        return f"استنى شوية 🙂 — وصلت لحد {PER_MINUTE} لينك في الدقيقة. جرّب تاني بعد نص دقيقة."
+    return None
+
+
+def rate_note(user_id) -> None:
+    if not user_id:
+        return
+    _USE.setdefault(user_id, []).append(time.time())
+    if len(_USE) > 500:                      # تنضيف: مش محتاجين نحتفظ بمستخدمين مش نشطين
+        cutoff = time.time() - 86400
+        for key in [k for k, v in _USE.items() if not v or v[-1] < cutoff]:
+            _USE.pop(key, None)
+
+
+# --------------------------------------------------------------------------- الزراير
+def remember(url: str, highest: bool) -> str:
+    """بيدّي اللينك رمز قصير، والزرار بيشيل الرمز مش اللينك (تليجرام بيحدد بيانات الزرار بـ64 بايت)."""
+    now = time.time()
+    for key in [k for k, v in _JOBS.items() if now - v["ts"] > _JOB_TTL]:
+        _JOBS.pop(key, None)
+    token = secrets.token_hex(4)
+    _JOBS[token] = {"url": url, "highest": highest, "ts": now}
+    return token
+
+
+def keyboard(token: str) -> str:
+    return json.dumps({"inline_keyboard": [[
+        {"text": "⬇️ تحميل بدقة أعلى", "callback_data": f"hd:{token}"},
+        {"text": "🎵 تحميل كصوت", "callback_data": f"au:{token}"},
+    ]]})
+
+
+# --------------------------------------------------------------------------- الإرسال
+def send_item(bot: tg.Bot, chat_id: int, item, reply_markup: str | None = None) -> bool:
+    """بيبعت الملف بنوعه، ولو تليجرام رفض النوع بيرجّع يبعته كملف عادي.
+
+    الهدف: الملف يوصل. sendVideo بيرفض ملفات مش متوافقة، ووقتها الطريق المسدود كان
+    رسالة "رفض يستقبله" من غير أي حاجة توصل — دلوقتي الملف بيوصل كـdocument.
+    """
+    caption = item.note if item.kind == "photo" else ""
     try:
         if item.kind == "photo":
-            bot.send_photo(chat_id, item.path, caption)
+            bot.send_photo(chat_id, item.path, caption, reply_markup=reply_markup)
         elif item.kind == "audio":
-            bot.send_audio(chat_id, item.path, caption, duration=item.duration, title=item.title)
+            bot.send_audio(chat_id, item.path, "", duration=item.duration, title=item.title,
+                           reply_markup=reply_markup)
         elif item.kind == "video":
-            bot.send_video(chat_id, item.path, caption, width=item.width, height=item.height,
-                           duration=item.duration)
+            bot.send_video(chat_id, item.path, "", width=item.width, height=item.height,
+                           duration=item.duration, reply_markup=reply_markup)
         else:
-            bot.send_document(chat_id, item.path, caption)
+            bot.send_document(chat_id, item.path, "", reply_markup=reply_markup)
+        return True
     except tg.TelegramError as error:
-        log.warning("إرسال فشل (%s): %s", item.path.name, error)
-        bot.send_message(chat_id, f"نزّلت الملف بس تليجرام رفض يستقبله: {error}")
+        log.warning("إرسال %s فشل كنوع %s: %s", item.path.name, item.kind, error)
+
+    if item.kind != "document":
+        try:
+            bot.send_document(chat_id, item.path, "")
+            return True
+        except tg.TelegramError as error:
+            log.warning("إرسال %s كملف فشل كمان: %s", item.path.name, error)
+            bot.send_message(chat_id, f"الملف نزل بس تليجرام رفض يستقبله: {error}")
+    return False
 
 
+def send_items(bot: tg.Bot, chat_id: int, items, token: str | None = None) -> None:
+    """كاروسيل صور => ألبوم واحد؛ وغير كده كل ملف في رسالة، والفيديو بياخد الزراير."""
+    photos = [item for item in items if item.kind == "photo"]
+    if len(items) > 1 and len(photos) == len(items):
+        try:
+            bot.send_media_group(chat_id, [item.path for item in items],
+                                 caption=items[0].note or "")
+            return
+        except tg.TelegramError as error:
+            log.warning("ألبوم الصور فشل، هنبعتهم واحدة واحدة: %s", error)
+    for item in items:
+        markup = keyboard(token) if (token and item.kind == "video") else None
+        send_item(bot, chat_id, item, markup)
+
+
+# --------------------------------------------------------------------------- رسالة الحالة
+def _open_status(bot: tg.Bot, chat_id: int, platform_name: str) -> int | None:
+    """رسالة حالة قبل التنزيل، بترجع id بتاعها عشان تتعدّل أو تتشال بعد النتيجة."""
+    try:
+        message = bot.send_message(chat_id, STATUS.format(platform=platform_name))
+    except tg.TelegramError as error:
+        log.warning("رسالة الحالة فشلت: %s", error)
+        return None
+    return (message or {}).get("message_id")
+
+
+def _close_status(bot: tg.Bot, chat_id: int, message_id: int | None, text: str = "") -> None:
+    """بعد النتيجة: تتعدّل لرسالة الخطأ، أو تتشال لو نجح التنزيل."""
+    if not message_id:
+        return
+    try:
+        if text:
+            bot.edit_message_text(chat_id, message_id, text)
+        else:
+            bot.delete_message(chat_id, message_id)
+    except tg.TelegramError as error:
+        log.warning("تعديل/مسح رسالة الحالة فشل: %s", error)
+
+
+# --------------------------------------------------------------------------- التنزيل
+def _download_with_timeout(url: str, settings, mode: str):
+    """تنزيل بمهلة: لينك بيعلّق مش هيقعد ماسك البوت للأبد."""
+    future = _TIMED.submit(download, url, settings, mode)
+    return future.result(timeout=DOWNLOAD_TIMEOUT)
+
+
+def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto") -> None:
+    platform = detect(url)
+    bot.send_chat_action(chat_id, "upload_voice" if mode == "audio" else "upload_video")
+    status_id = _open_status(bot, chat_id, platform.name_ar)
+
+    started = time.time()
+    try:
+        items = _download_with_timeout(url, settings, mode)
+    except TooLarge as error:
+        _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
+        return
+    except MediaError as error:
+        log.warning("فشل %s: %s", url, error.detail)
+        _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
+        return
+    except FutureTimeout:
+        log.warning("التنزيل عدّى المهلة (%ss): %s", DOWNLOAD_TIMEOUT, url)
+        _close_status(bot, chat_id, status_id,
+                      f"⚠️ التنزيل أخد أكتر من {DOWNLOAD_TIMEOUT // 60} دقايق فوقفته. "
+                      "جرّب لينك تاني أو ملف أصغر.")
+        return
+    except Exception:  # noqa: BLE001
+        log.exception("خطأ غير متوقع على %s", url)
+        _close_status(bot, chat_id, status_id,
+                      "⚠️ حصل خطأ غير متوقع وأنا بنزّل اللينك. جرّب تاني.")
+        return
+
+    # التنزيل نجح: رسالة الحالة تتشال قبل ما الملف يتبعت، ومفيش أي أثر ليها في الشات.
+    _close_status(bot, chat_id, status_id)
+
+    token = remember(url, bool(items and items[0].highest))
+    send_items(bot, chat_id, items, token)
+
+    for item in items:
+        if not settings.keep_files:
+            item.path.unlink(missing_ok=True)
+    log.info("خلصت %s من %s في %.1f ثانية (%d ملف، وضع %s)", url, platform.key,
+             time.time() - started, len(items), mode)
+
+
+# --------------------------------------------------------------------------- الأوامر
 def handle(bot: tg.Bot, settings, message: dict) -> None:
+    """كل رسالة محمية: أي استثناء بيتقال للعميل، واللوب بيكمل."""
+    try:
+        _handle(bot, settings, message)
+    except Exception:  # noqa: BLE001
+        log.exception("رسالة فشلت من غير ما اللوب يقف")
+        chat_id = (message.get("chat") or {}).get("id")
+        if chat_id is not None:
+            try:
+                bot.send_message(chat_id, "حصل خطأ غير متوقع. جرّب تاني بعد شوية.")
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _handle(bot: tg.Bot, settings, message: dict) -> None:
     chat_id = message["chat"]["id"]
     user_id = (message.get("from") or {}).get("id")
     text = (message.get("text") or "").strip()
@@ -90,31 +259,52 @@ def handle(bot: tg.Bot, settings, message: dict) -> None:
         bot.send_message(chat_id, "مفيش لينك في الرسالة. ابعت اللينك لوحده.")
         return
 
-    platform = detect(url)
-    bot.send_chat_action(chat_id, "upload_video")
-    bot.send_message(chat_id, f"بستخرج من {platform.name_ar}...")
+    limited = rate_limit_hit(user_id)
+    if limited:
+        bot.send_message(chat_id, limited)
+        return
+    rate_note(user_id)
+    deliver(bot, settings, chat_id, url, mode)
 
-    started = time.time()
+
+def handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
+    """زرار تحت الفيديو: تحميل بدقة أعلى، أو تحميل كصوت. محمي زي الرسايل."""
     try:
-        items = download(url, settings, mode=mode)
-    except TooLarge as error:
-        bot.send_message(chat_id, error.user_message)
-        return
-    except MediaError as error:
-        log.warning("فشل %s: %s", url, error.detail)
-        bot.send_message(chat_id, error.user_message)
-        return
+        _handle_callback(bot, settings, callback)
     except Exception:  # noqa: BLE001
-        log.exception("خطأ غير متوقع على %s", url)
-        bot.send_message(chat_id, "حصل خطأ غير متوقع وأنا بنزّل اللينك. جرّب تاني.")
+        log.exception("زرار فشل من غير ما اللوب يقف")
+
+
+def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
+    data = callback.get("data") or ""
+    chat_id = ((callback.get("message") or {}).get("chat") or {}).get("id")
+    user_id = (callback.get("from") or {}).get("id")
+    try:
+        bot.answer_callback_query(callback.get("id"), "")
+    except tg.TelegramError as error:
+        log.warning("answerCallbackQuery: %s", error)
+    if chat_id is None:
+        return
+    if settings.allowed_users and user_id not in settings.allowed_users:
+        bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
         return
 
-    for item in items:
-        send_item(bot, chat_id, item)
-        if not settings.keep_files:
-            item.path.unlink(missing_ok=True)
+    action, _, token = data.partition(":")
+    job = _JOBS.get(token)
+    if not job or action not in ("hd", "au"):
+        bot.send_message(chat_id, "الزرار دي بقت قديمة واللينك مش محفوظ عندي. ابعت اللينك تاني.")
+        return
 
-    log.info("خلصت %s في %.1f ثانية (%d ملف)", url, time.time() - started, len(items))
+    if action == "hd" and job.get("highest"):
+        bot.send_message(chat_id, "دي أعلى دقة متاحة للفيديو ده.")
+        return
+
+    limited = rate_limit_hit(user_id)
+    if limited:
+        bot.send_message(chat_id, limited)
+        return
+    rate_note(user_id)
+    deliver(bot, settings, chat_id, job["url"], "hd" if action == "hd" else "audio")
 
 
 def main() -> None:
@@ -137,6 +327,10 @@ def main() -> None:
             break
         for update in updates:
             offset = max(offset, update["update_id"] + 1)
+            callback = update.get("callback_query")
+            if callback:
+                pool.submit(handle_callback, bot, settings, callback)
+                continue
             message = update.get("message") or update.get("edited_message")
             if not message:
                 continue

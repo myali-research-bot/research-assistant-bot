@@ -1,0 +1,356 @@
+# -*- coding: utf-8 -*-
+"""بوت التنزيل المستقل: حالة التنزيل، مفيش كابشن، زراير (دقة أعلى / صوت)، وحد الاستخدام.
+
+What this suite protects:
+  محمد طلب حاجتين متتاليتين:
+  • رسالة "⏳ جاري التنزيل من <المنصة>" الأول، وتتعدّل أو تتشال بعد النتيجة (قبل كده كانت
+    "بستخرج من X..." بتفضل في الشات للأبد).
+  • الكابشن اللي فيه الوصف والمشاهدات يتشال خالص، وتحت الفيديو زرارين: "تحميل بدقة أعلى"
+    و"تحميل كصوت" — والأزرار شغالة على اللينك الأصلي، ولو اللينك مش محفوظ بتقول كده بوضوح.
+  كمان: تليجرام لما يرفض sendVideo الملف لازم يوصل كـdocument (طريق مسدود قبل كده)،
+  وحد الاستخدام لكل مستخدم لازم يشتغل قبل ما البوت يبقى للعامة.
+"""
+import json
+import os
+import sys
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+VB = os.path.join(HERE, "video_bot")
+WORK = Path(tempfile.mkdtemp())
+
+# في CI مفيش yt-dlp مثبّت، وmedia.py بيعمله import على مستوى الملف. بديل بسيط عشان الموديول يقوم؛
+# السويت مش بينزّل حاجة أصلًا — التنزيل نفسه متعمول له monkeypatch تحت.
+try:
+    import yt_dlp  # noqa: F401
+except Exception:
+    stub = WORK / "stub"
+    (stub / "yt_dlp" / "networking").mkdir(parents=True, exist_ok=True)
+    (stub / "yt_dlp" / "__init__.py").write_text(
+        "import types\n"
+        "class YoutubeDL:\n"
+        "    def __init__(self, *a, **k): pass\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): return False\n"
+        "    def extract_info(self, *a, **k): return {}\n"
+        "utils = types.SimpleNamespace(UnsupportedError=Exception, DownloadError=Exception)\n"
+        "networking = types.SimpleNamespace(exceptions=types.SimpleNamespace(TransportError=Exception))\n"
+    )
+    (stub / "yt_dlp" / "networking" / "__init__.py").write_text(
+        "import types\nexceptions = types.SimpleNamespace(TransportError=Exception)\n")
+    sys.path.insert(0, str(stub))
+
+sys.path.insert(0, VB)
+import bot as vbot            # noqa: E402  (video_bot/bot.py)
+import media                  # noqa: E402
+import tg                     # noqa: E402
+from settings import load_settings  # noqa: E402
+
+CHAT = 777
+USER = 777
+TIKTOK = "https://www.tiktok.com/@user/video/123"
+
+n = 0
+
+
+def chk(name, cond, info=""):
+    global n
+    n += 1
+    print(("PASS " if cond else "FAIL ") + name, "" if cond else str(info)[:400])
+    if not cond:
+        sys.exit(1)
+
+
+class FakeBot:
+    """بوت وهمي بيسجل كل نداء بالترتيب — من غير شبكة."""
+
+    def __init__(self, fail_video=False, fail_delete=False):
+        self.calls = []
+        self._id = 100
+        self.fail_video = fail_video
+        self.fail_delete = fail_delete
+
+    def _next(self):
+        self._id += 1
+        return self._id
+
+    def send_message(self, chat_id, text, reply_to=None, reply_markup=None):
+        mid = self._next()
+        self.calls.append(("send_message", text, mid))
+        return {"message_id": mid}
+
+    def send_chat_action(self, chat_id, action="upload_video"):
+        self.calls.append(("send_chat_action", action))
+
+    def send_video(self, chat_id, path, caption="", width=None, height=None, duration=None,
+                   thumb=None, reply_markup=None):
+        if self.fail_video:
+            raise tg.TelegramError("Bad Request: wrong file identifier/HTTP URL specified")
+        self.calls.append(("send_video", Path(path).name, caption, reply_markup))
+
+    def send_document(self, chat_id, path, caption="", reply_markup=None):
+        self.calls.append(("send_document", Path(path).name, caption))
+
+    def send_photo(self, chat_id, path, caption="", reply_markup=None):
+        self.calls.append(("send_photo", Path(path).name, caption))
+
+    def send_audio(self, chat_id, path, caption="", duration=None, title="", reply_markup=None):
+        self.calls.append(("send_audio", Path(path).name, caption))
+
+    def send_media_group(self, chat_id, paths, caption=""):
+        self.calls.append(("send_media_group", [Path(p).name for p in paths], caption))
+
+    def edit_message_text(self, chat_id, message_id, text):
+        self.calls.append(("edit_message_text", message_id, text))
+
+    def delete_message(self, chat_id, message_id):
+        if self.fail_delete:
+            raise tg.TelegramError("Bad Request: message can't be deleted")
+        self.calls.append(("delete_message", message_id))
+
+    def answer_callback_query(self, callback_query_id, text="", show_alert=False):
+        self.calls.append(("answer_callback_query", callback_query_id))
+
+    # ---------- مساعدات ----------
+    def methods(self):
+        return [c[0] for c in self.calls]
+
+    def texts(self):
+        out = []
+        for call in self.calls:
+            if call[0] == "send_message":
+                out.append(call[1])
+            elif call[0] == "edit_message_text":
+                out.append(call[2])
+        return out
+
+    def first(self, method):
+        for call in self.calls:
+            if call[0] == method:
+                return call
+        return None
+
+
+def final_state(bot, message_id):
+    """آخر حاجة حصلت لرسالة الحالة: sent / edited / deleted."""
+    state = ("missing", "")
+    for call in bot.calls:
+        if call[0] == "send_message" and call[2] == message_id:
+            state = ("sent", call[1])
+        elif call[0] == "edit_message_text" and call[1] == message_id:
+            state = ("edited", call[2])
+        elif call[0] == "delete_message" and call[1] == message_id:
+            state = ("deleted", "")
+    return state
+
+
+def make_settings():
+    base = load_settings(require_token=False)
+    return replace(base, work_dir=WORK, max_bytes=49 * 1048576, max_items=4, keep_files=True,
+                   allowed_users=frozenset())
+
+
+def fake_item(name="video.mp4", kind="video", size=3 * 1048576, note="", highest=False):
+    path = WORK / name
+    path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 1024)
+    return media.Item(path=path, kind=kind, title="فيديو تجربة", platform="تيك توك",
+                      size=size, width=1080, height=1920, duration=12.0, note=note,
+                      highest=highest)
+
+
+def message(text=TIKTOK):
+    return {"message_id": 1, "chat": {"id": CHAT}, "from": {"id": USER}, "text": text}
+
+
+def callback(data, user=USER):
+    return {"id": "cb1", "data": data, "from": {"id": user},
+            "message": {"message_id": 5, "chat": {"id": CHAT}}}
+
+
+settings = make_settings()
+
+# --------------------------------------------------------------- 1) نجاح: حالة => مسح => فيديو
+bot1 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item()]
+vbot.handle(bot1, settings, message())
+
+chk("أول رسالة في الشات هي حالة التنزيل وفيها اسم المنصة",
+    bot1.texts() and "⏳ جاري التنزيل من تيك توك" in bot1.texts()[0], bot1.calls[:2])
+chk("رسالة الحالة قبل أي إرسال للملف",
+    bot1.methods().index("send_message") < bot1.methods().index("send_video"), bot1.methods())
+status_id = [c for c in bot1.calls if c[0] == "send_message"][0][2]
+chk("الحالة اتمسحت بعد نجاح التنزيل", final_state(bot1, status_id)[0] == "deleted",
+    final_state(bot1, status_id))
+
+video_call = bot1.first("send_video")
+chk("الفيديو نفسه اتبعت (مش لينك ولا صورة)", video_call is not None, bot1.calls)
+chk("مفيش كابشن تحت الفيديو خالص", video_call and video_call[2] == "", video_call)
+
+markup = json.loads((video_call or (None, None, None, "{}"))[3] or "{}")
+buttons = [b for row in markup.get("inline_keyboard", []) for b in row]
+labels = [b["text"] for b in buttons]
+chk("تحت الفيديو زرارين: دقة أعلى وصوت",
+    len(buttons) == 2 and "دقة أعلى" in labels[0] and "صوت" in labels[1], markup)
+chk("الزرار شايل رمز قصير مش اللينك (حد تليجرام 64 بايت)",
+    all(len(b["callback_data"].encode()) <= 64 and "http" not in b["callback_data"] for b in buttons),
+    buttons)
+chk("مفيش رسالة \"بستخرج\" القديمة اللي كانت بتفضل في الشات",
+    not any("بستخرج" in t for t in bot1.texts()), bot1.texts())
+
+# --------------------------------------------------------------- 2) فشل: الحالة بتتعدّل لسبب حقيقي
+bot2 = FakeBot()
+reason = media.MESSAGES["blocked"]
+
+
+def boom(url, st, mode="auto"):
+    raise media.MediaError(reason, "TikTok: Unexpected response from webpage request")
+
+
+vbot.download = boom
+vbot.handle(bot2, settings, message())
+chk("الفشل اتقال في نفس رسالة الحالة (تعديل، مش رسالة زيادة)",
+    bot2.methods().count("send_message") == 1 and "edit_message_text" in bot2.methods(),
+    bot2.methods())
+edited = [c for c in bot2.calls if c[0] == "edit_message_text"]
+chk("ونص التعديل فيه السبب الحقيقي", edited and reason in edited[0][2], edited)
+chk("والحالة بقت رسالة الخطأ، مش سايبة \"جاري التنزيل\"",
+    edited and "⏳" not in final_state(bot2, edited[0][1])[1], edited)
+chk("ومفيش أي ذكر لكوكيز في رسالة الفشل",
+    not any(k in t for t in bot2.texts() for k in ("كوكيز", "cookies", "COOKIES")), bot2.texts())
+
+# --------------------------------------------------------------- 3) تليجرام رفض الفيديو => يوصل كملف
+bot3 = FakeBot(fail_video=True)
+vbot.download = lambda url, st, mode="auto": [fake_item()]
+vbot.handle(bot3, settings, message())
+chk("الفيديو لما تليجرام يرفضه بيتبعت كملف (الملف بيوصل فعلًا)",
+    ("send_document", "video.mp4", "") in bot3.calls, bot3.calls)
+chk("ومش بيقول \"رفض يستقبله\" بدل ما يبعت الملف",
+    not any("رفض يستقبله" in t for t in bot3.texts()), bot3.texts())
+
+# --------------------------------------------------------------- 4) مسح الحالة فشل: الملف لسه بيوصل
+bot4 = FakeBot(fail_delete=True)
+vbot.download = lambda url, st, mode="auto": [fake_item()]
+vbot.handle(bot4, settings, message())
+chk("لو مسح رسالة الحالة فشل، الفيديو لسه بيوصل", bot4.first("send_video") is not None, bot4.calls)
+
+# --------------------------------------------------------------- 5) اسم المنصة في الحالة بيتبع اللينك
+bot5 = FakeBot()
+vbot.handle(bot5, settings, message("https://youtu.be/abc123"))
+chk("اسم المنصة في الحالة بيتبع اللينك (يوتيوب)",
+    bot5.texts() and "⏳ جاري التنزيل من يوتيوب" in bot5.texts()[0], bot5.texts())
+
+# --------------------------------------------------------------- 6) حجم أكبر من الحد
+bot6 = FakeBot()
+
+
+def too_big(url, st, mode="auto"):
+    raise media.TooLarge(120 * 1048576, 49 * 1048576, url, is_local=False)
+
+
+vbot.download = too_big
+vbot.handle(bot6, settings, message())
+big = [c for c in bot6.calls if c[0] == "edit_message_text"]
+chk("الملف الكبير: رسالة الحالة اتعدّلت لحجم حقيقي وحد حقيقي",
+    big and "120.0" in big[0][2] and "49.0" in big[0][2], big)
+chk("ومش بتطلب من العميل يشغّل سيرفر محلي",
+    not any("docker" in t or "Bot API" in t for t in bot6.texts()), bot6.texts())
+
+# --------------------------------------------------------------- 7) صورة: كابشن سطر واحد
+bot7 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item("pic.jpg", "photo", note="دي صورة مش فيديو")]
+vbot.handle(bot7, settings, message("https://www.pinterest.com/pin/1/"))
+photo = bot7.first("send_photo")
+chk("الصورة بتتبعت كصورة، وبسطر واحد إنها صورة مش فيديو",
+    photo is not None and "صورة مش فيديو" in photo[2], photo)
+
+# --------------------------------------------------------------- 8) أكتر من صورة => ألبوم
+bot8 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item("p1.jpg", "photo"), fake_item("p2.jpg", "photo")]
+vbot.handle(bot8, settings, message("https://www.instagram.com/p/abc/"))
+album = bot8.first("send_media_group")
+chk("كاروسيل صور بيتبعت ألبوم واحد", album is not None and len(album[1]) == 2, bot8.calls)
+
+# --------------------------------------------------------------- 9) زرار دقة أعلى وهو أصلًا الأعلى
+bot9 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item(highest=True)]
+vbot.handle(bot9, settings, message())
+token = json.loads(bot9.first("send_video")[3])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+vbot.handle_callback(bot9, settings, callback(f"hd:{token}"))
+chk("زرار دقة أعلى لما تكون دي أعلى دقة: بيقولها ومش بيعيد التنزيل",
+    any("أعلى دقة" in t for t in bot9.texts()) and bot9.methods().count("send_video") == 1,
+    bot9.texts())
+
+# --------------------------------------------------------------- 10) زرار دقة أعلى: بينزّل بـhd
+bot10 = FakeBot()
+modes = []
+vbot.download = lambda url, st, mode="auto": (modes.append(mode), [fake_item(highest=False)])[1]
+vbot.handle(bot10, settings, message())
+token = json.loads(bot10.first("send_video")[3])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+vbot.handle_callback(bot10, settings, callback(f"hd:{token}"))
+chk("زرار دقة أعلى بينزّل بأعلى نسخة (وضع hd)", "hd" in modes, modes)
+chk("وبيبعت الفيديو تاني بعد التنزيل", bot10.methods().count("send_video") == 2, bot10.methods())
+chk("وبيرد على الزرار عشان السبينر يقف", "answer_callback_query" in bot10.methods(), bot10.methods())
+
+# --------------------------------------------------------------- 11) زرار الصوت
+bot11 = FakeBot()
+modes = []
+vbot.download = lambda url, st, mode="auto": (modes.append(mode),
+                                              [fake_item("a.mp3", "audio") if mode == "audio"
+                                               else fake_item()])[1]
+vbot.handle(bot11, settings, message())
+token = json.loads(bot11.first("send_video")[3])["inline_keyboard"][0][1]["callback_data"].split(":")[1]
+vbot.handle_callback(bot11, settings, callback(f"au:{token}"))
+chk("زرار الصوت بينزّل بوضع audio", "audio" in modes, modes)
+chk("وبيبعت الصوت كـaudio", bot11.first("send_audio") is not None, bot11.calls)
+
+# --------------------------------------------------------------- 12) زرار قديم/لينك مش محفوظ
+bot12 = FakeBot()
+vbot.handle_callback(bot12, settings, callback("hd:deadbeef"))
+chk("زرار قديم: رسالة واضحة تطلب اللينك تاني",
+    any("ابعت اللينك تاني" in t for t in bot12.texts()), bot12.texts())
+
+# --------------------------------------------------------------- 13) حد الاستخدام
+bot13 = FakeBot()
+vbot.download = lambda url, st, mode="auto": [fake_item()]
+vbot._USE.clear()
+for _ in range(vbot.PER_MINUTE):
+    vbot.handle(bot13, settings, message())
+calls_before = bot13.methods().count("send_video")
+vbot.handle(bot13, settings, message())
+chk("بعد الحد في الدقيقة: مفيش تنزيل زيادة", bot13.methods().count("send_video") == calls_before,
+    bot13.methods().count("send_video"))
+chk("ورسالة الحد لطيفة وفيها الرقم",
+    any(f"{vbot.PER_MINUTE}" in t and "الدقيقة" in t for t in bot13.texts()), bot13.texts()[-2:])
+chk("ومفيش سقف يومي (الحد سخي ومش بيمنع الاستخدام)",
+    not hasattr(vbot, "PER_DAY") and not hasattr(vbot, "PER_HOUR"), dir(vbot))
+vbot._USE.clear()
+
+# --------------------------------------------------------------- 14) البوت بيطلب تحديثات الزراير
+recorder = {}
+
+
+class Recorder:
+    def __call__(self, method, params=None, **kwargs):
+        recorder["method"] = method
+        recorder["params"] = params or {}
+        return []
+
+
+probe = tg.Bot("1:x", api_url="http://127.0.0.1:1")
+probe.call = Recorder()
+probe.get_updates(offset=0, timeout=1)
+chk("البوت بيطلب تحديثات الزراير من تليجرام",
+    "callback_query" in json.loads(recorder["params"].get("allowed_updates", "[]")),
+    recorder["params"])
+
+# --------------------------------------------------------------- 15) دوال تيليجرام المطلوبة
+chk("tg.Bot فيه edit/delete/answer/sendMediaGroup",
+    all(callable(getattr(tg.Bot, name, None)) for name in
+        ("edit_message_text", "delete_message", "answer_callback_query", "send_media_group")))
+
+print()
+print("checks: %d, failed: 0" % n)
+sys.stdout.flush()
+os._exit(0)

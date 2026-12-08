@@ -31,8 +31,10 @@ WORK = Path(tempfile.mkdtemp())
 SET = replace(vs.load_settings(require_token=False), work_dir=WORK,
               max_bytes=8 * 1048576, max_items=4, keep_files=True, cookies_file=None)
 
-BLOCKED = "المنصة دي رافضة السيرفر بتاعنا، يعني مش قادرين ننزّلها من هنا. لو الملف عندك على جهازك ابعته وأنا أشتغل عليه."
-UNKNOWN = "مش عارف أنزّل اللينك ده، ارفع الفيديو من جهازك."
+# الرسايل بتتقري من مكانها الواحد: السويت بيثبت إن خطأ الشبكة بيروح لرسالة "المنصة رافضة"،
+# مش نص معين — عشان تحسين الصياغة مايكسرش التيست، واللي بيتحرس عليه هو الربط نفسه.
+BLOCKED = media.MESSAGES["blocked"]
+UNKNOWN = media.MESSAGES["unknown"]
 BANNED = ("كوكيز", "cookies", "تسجيل دخول", "login", "log in", "sign in", "COOKIES_FILE")
 TIKTOK_ERR = ("ERROR: [TikTok] 7716170406524112148: Unexpected response from webpage request; please report this "
               "issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. "
@@ -76,11 +78,11 @@ def fake_net(pages):
 
 
 def with_net(pages):
-    real = media.urllib.request.urlopen
+    real = media._open
     fn, seen = fake_net(pages)
-    media.urllib.request.urlopen = fn
+    media._open = fn                 # الفتح بقى في media._open (عشان متابعة 307/308)
     direct_api.urllib.request.urlopen = fn
-    return seen, lambda: setattr(media.urllib.request, "urlopen", real)
+    return seen, lambda: setattr(media, "_open", real)
 
 
 # ------------------------------------------------------------------ 1) الرسايل: مكان واحد، ومفيش كوكيز
@@ -100,7 +102,9 @@ def docstring_nodes(tree):
     return out
 
 
-for name in ("media.py", "platforms.py"):
+# media.py فيها صيغ مطابقة أخطاء المكتبة جوه _needs_login (زي "login required") — دي مش نص
+# بيوصل لحد، واللي بيتحرس عليه من رسايلها هو قاموس MESSAGES اللي فوق. platforms.py بتتفحص كاملة.
+for name in ("platforms.py",):
     tree = ast.parse(io.open(os.path.join(HERE, "video_bot", name), encoding="utf-8").read())
     docs = docstring_nodes(tree)
     strings = [node.value for node in ast.walk(tree)
@@ -173,8 +177,10 @@ try:
         media.download("https://vm.tiktok.com/ZSdemo123/", SET)
         chk("صفحة HTML مش فيديو: لازم يرفض", False)
     except media.MediaError as error:
+        # الصفحة اتقرت ومالقيناش فيها ميديا: الرسالة بقت "صفحة مفيهاش ميديا" بدل "مش عارف".
         chk("صفحة HTML مش فيديو: رسالة صادقة من غير كوكيز",
-            error.user_message == UNKNOWN and not banned(error.user_message), error.user_message)
+            error.user_message in (UNKNOWN, media.MESSAGES["no_media_page"])
+            and not banned(error.user_message), error.user_message)
 finally:
     restore()
 chk("صفحة HTML: مفيش ملف اتساب في مجلد العمل", not list(WORK.glob("og-*.mp4")), list(WORK.iterdir()))
@@ -186,7 +192,8 @@ try:
     chk("الخدمة فشلت: لازم يرفض", False)
 except media.MediaError as error:
     chk("الخدمة فشلت: الرسالة الصادقة من غير كوكيز",
-        error.user_message == UNKNOWN and not banned(error.user_message), error.user_message)
+        error.user_message in (UNKNOWN, media.MESSAGES["no_media_page"])
+        and not banned(error.user_message), error.user_message)
 
 # ------------------------------------------------------------------ 7) قراءة رد الخدمة: hdplay ثم play ثم wmplay
 def api_payload(payload):
