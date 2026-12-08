@@ -117,6 +117,22 @@ _t0 = time.time(); _lo = bot._cb_lock_acquire(OTHER); _dt = time.time() - _t0; _
 ok(_dt < 0.3, "a second tap waiting on one chat does not hold up another chat's button", "waited %.2fs" % _dt)
 _ts.join(3); _t2.join(3)
 
+# 5. two taps waiting on one chat count themselves, so the registry can never trim the lock they are waiting for
+SLOW2 = 991303
+_held = bot._cb_lock_acquire(SLOW2)
+_ws = []
+def _waiter(): bot._cb_lock_acquire(SLOW2).release(); _ws.append(1)
+for _ in range(2):
+    _w = threading.Thread(target=_waiter); _w.start(); _ws.append(_w)
+time.sleep(0.25)
+_busy = getattr(bot, "_CB_BUSY", None)
+ok(isinstance(_busy, dict) and _busy.get(SLOW2) == 2,
+   "two taps waiting on one chat are both counted while they wait", _busy)
+_held.release()
+for _w in _ws:
+    if isinstance(_w, threading.Thread): _w.join(3)
+ok(not getattr(bot, "_CB_BUSY", None), "and the count clears when the last of them has the lock", getattr(bot, "_CB_BUSY", None))
+
 print()
 print("ALL CALLBACK LOCK CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
 sys.exit(1 if FAIL else 0)
