@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -140,6 +141,51 @@ class TestBusySlots(unittest.TestCase):
 
         self.assertIn("مشغول", caught.exception.user_message)
         self.assertLess(elapsed, 2.0, "الطلب استنى بدل ما يترفض فورًا")
+
+
+class TestSlotReleasedByWorker(unittest.TestCase):
+    def test_slot_held_until_worker_finishes(self):
+        """المهلة بترجع للمستخدم، لكن السلوت مايرجعش غير لما الخيط يخلص فعلًا.
+
+        قبل كده الـrelease كان في finally بتاع المستدعي: أول ما تنزيل يعدّي المهلة،
+        العدّاد بيرجع فاضي والخيوط لسه شغالة، فالطلب اللي بعده يستنى وياخد مهلة كاذبة.
+        """
+        st = replace(vs.load_settings(require_token=False),
+                     work_dir=Path(tempfile.mkdtemp()))
+        gate = threading.Event()
+        started = threading.Event()
+        original_download = vbot.download
+        original_timeout, original_slack = vbot.DOWNLOAD_TIMEOUT, vbot._TIMEOUT_SLACK
+
+        def stuck(url, s, mode="auto", **k):
+            started.set()
+            gate.wait(15)
+            return []
+
+        vbot.download = stuck
+        vbot.DOWNLOAD_TIMEOUT, vbot._TIMEOUT_SLACK = 0.2, 0.1
+        held = []
+        try:
+            held = [vbot._BUSY.acquire(blocking=False)
+                    for _ in range(vbot.MAX_PARALLEL_DOWNLOADS - 1)]
+            free_before = vbot._BUSY._value          # سلوت واحد فاضي
+            with self.assertRaises(vbot.FutureTimeout):
+                vbot._download_with_timeout("https://site.test/v.mp4", st, "auto")
+            self.assertTrue(started.wait(5), "التنزيل مابدأش أصلًا")
+            self.assertEqual(vbot._BUSY._value, free_before - 1,
+                             "السلوت رجع والشغل لسه شغال")
+        finally:
+            gate.set()
+            vbot.download = original_download
+            vbot.DOWNLOAD_TIMEOUT, vbot._TIMEOUT_SLACK = original_timeout, original_slack
+
+        deadline = time.time() + 10
+        while time.time() < deadline and vbot._BUSY._value != free_before:
+            time.sleep(0.05)
+        self.assertEqual(vbot._BUSY._value, free_before,
+                         "السلوت مارجعش بعد ما الخيط خلص")
+        for _ in held:
+            vbot._BUSY.release()
 
 
 if __name__ == "__main__":

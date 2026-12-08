@@ -341,12 +341,16 @@ def _download_with_timeout(url: str, settings, mode: str):
         raise MediaError(BUSY)
     try:
         future = _TIMED.submit(call)
-        try:
-            return future.result(timeout=deadline + _TIMEOUT_SLACK)
-        finally:
-            future.cancel()
-    finally:
+    except Exception:
         _BUSY.release()
+        raise
+    # السلوت بيرجع لما الشغل نفسه يخلص، مش لما المستدعي يبطل يستنى:
+    # بعد مهلة الخيط لسه بينزّل، ولو رجّعنا السلوت بدري العدّاد بيفضى والتنزيلات معلّقة.
+    future.add_done_callback(lambda _f: _BUSY.release())
+    try:
+        return future.result(timeout=deadline + _TIMEOUT_SLACK)
+    finally:
+        future.cancel()      # لو لسه في الطابور بيمنعها؛ السلوت بيرجع من الـcallback
 
 
 AUDIO_TIMEOUT = 300             # ثانية: نفس سقف استخراج الصوت في media
@@ -358,14 +362,16 @@ def _audio_with_timeout(source, settings):
         raise MediaError(BUSY)
     try:
         future = _TIMED.submit(_to_audio, source, settings, True)
-        try:
-            return future.result(timeout=AUDIO_TIMEOUT + _TIMEOUT_SLACK)
-        except FutureTimeout:
-            raise MediaError(f"استخراج الصوت أخد أكتر من {AUDIO_TIMEOUT // 60} دقايق فوقفته.")
-        finally:
-            future.cancel()
-    finally:
+    except Exception:
         _BUSY.release()
+        raise
+    future.add_done_callback(lambda _f: _BUSY.release())
+    try:
+        return future.result(timeout=AUDIO_TIMEOUT + _TIMEOUT_SLACK)
+    except FutureTimeout:
+        raise MediaError(f"استخراج الصوت أخد أكتر من {AUDIO_TIMEOUT // 60} دقايق فوقفته.")
+    finally:
+        future.cancel()
 
 
 def _is_better(item, old: tuple[int, int]) -> bool:
