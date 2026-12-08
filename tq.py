@@ -160,16 +160,17 @@ def is_filler(t):
     if not n or len(n.split()) > 8: return False
     return n in _FILLER_NORM
 def strip_filler(t):
-    """Drop what an engine writes over music or noise and keep the rest: a line (or a sentence inside a line) that matches
-    the filler list is removed, everything else is left exactly as it came. Returns (kept_text, dropped_units)."""
+    """Drop what an engine writes over music or noise and keep the rest, sentence by sentence: a caption sentence is
+    removed even when real speech sits beside it in the same line, and everything else is left as it came.
+    Returns (kept_text, dropped_units)."""
     kept, dropped = [], 0
     for ln in (t or "").split("\n"):
         s = ln.strip()
         if not s: kept.append(ln); continue
         segs = [x for x in re.split(r"(?<=[.!?\u061F\u2026])\s+", s) if x.strip()]
-        if segs and all(is_filler(x) for x in segs):
-            dropped += 1; continue
-        kept.append(ln)
+        keep = [x for x in segs if not is_filler(x)]
+        dropped += len(segs) - len(keep)
+        if keep: kept.append(" ".join(keep))
     return "\n".join(kept), dropped
 def check(txt, dur):
     """Honest quality flags for one transcribed part. score 0 = nothing suspicious."""
@@ -290,6 +291,10 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
             return "", {"empty": 1}, 99, "stt:" + stt_model
         if res and (res.get("text") or "").strip():
             txt, fl, sc = stt_text(res, dur)
+            if not txt.strip():
+                # the engine answered and every line it wrote was its music/noise caption: that is no speech, and a
+                # generative model must never be asked to fill it
+                return "", ({"filler": 1} if fl.get("silent") else {"empty": 1}), 99, "stt:" + stt_model
             if txt:
                 fl2, sc2 = check(txt, dur)
                 for k, v in fl2.items(): fl.setdefault(k, v)
@@ -323,6 +328,7 @@ def transcribe_part(llm, part, ctx="", models=None, timeout=150):
             if not _kept.strip(): return "", {"filler": 1}, 99, m     # nothing but engine filler: no speech to hand over
             txt = _kept
             fl, sc = check(txt, dur)
+            best = (txt, fl, sc, m)     # what is returned below is `best`: it has to carry the stripped text
     if not txt and stt_answered:
         # the speech engine answered and had nothing to write: that is a recording with no speech, not a broken service
         return "", {"empty": 1}, 99, "stt:" + stt_model

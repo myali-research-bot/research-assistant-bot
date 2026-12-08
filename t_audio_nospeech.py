@@ -138,7 +138,9 @@ ok(_dropped == 1 and _kept.strip() == "عايز أعرف سعر البحث بك�
 _kept, _dropped = _sf("الموسيقى الهادئة\nلا تنسوا الاشتراك\nsubscribe to my channel")
 ok(_dropped == 3 and not _kept.strip(), "a part of nothing but filler lines has nothing left", (_kept, _dropped))
 _kept, _dropped = _sf("الموسيقى الهادئة. الموسيقى الهادئة")
-ok(_dropped == 1 and not _kept.strip(), "the same filler repeated in one line is dropped too", (_kept, _dropped))
+ok(_dropped == 2 and not _kept.strip(), "the same filler repeated in one line is dropped too", (_kept, _dropped))
+_kept, _dropped = _sf("الموسيقى الهادئة. عايز أعرف سعر البحث بكرة")
+ok(_dropped == 1 and _kept.strip() == "عايز أعرف سعر البحث بكرة", "a caption sentence beside real speech is dropped and the speech stays", (_kept, _dropped))
 
 # and the same through the live path: a caption segment over music never reaches the customer
 RET["segs"] = ["الموسيقى الهادئة", "عايز أعرف سعر البحث بكرة الصبح"]
@@ -151,6 +153,25 @@ n, msgs = run("")
 RET["segs"] = None
 ok(n == 0, "a part of nothing but caption segments delivers nothing", (n, msgs))
 ok(any(NOSPEECH in m for m in msgs), "and it is answered as no speech, not as a failure", msgs)
+
+# when the engine answered and every line it wrote was a caption, no generative model may be asked to fill the silence
+CALLS.clear()
+def _invent(*a, **k): CALLS.append(1); return "كلام محدش قاله"
+llm.audio_try = _invent
+RET["segs"] = ["الموسيقى الهادئة", "لا تنسوا الاشتراك"]
+n, msgs = run("")
+RET["segs"] = None
+ok(not CALLS, "a caption-only answer from the engine never reaches a generative model", CALLS)
+ok(any(NOSPEECH in m for m in msgs), "and it is answered as no speech", msgs)
+
+# the generative path must return the STRIPPED text, not the text it started with
+_real_ready = llm.stt_ready
+llm.stt_ready = lambda: False
+llm.audio_try = lambda *a, **k: "الموسيقى الهادئة\nعايز أعرف سعر البحث بكرة"
+n, msgs = run("")
+llm.stt_ready = _real_ready
+ok(not any("الموسيقى الهادئة" in m for m in msgs), "a generative transcript keeps its caption stripped too", msgs)
+ok(any("عايز أعرف سعر البحث بكرة" in m for m in msgs), "and its real line still reaches the customer", msgs)
 
 print()
 print("ALL AUDIO NO-SPEECH CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
