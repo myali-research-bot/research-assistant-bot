@@ -93,5 +93,54 @@ class TestTokenOwner(unittest.TestCase):
         self.assertTrue(any("مش بتاعتك" in text for text in fake.sent), fake.sent)
 
 
+class TestHdButtonOwner(unittest.TestCase):
+    def test_hd_button_delivers_with_owner(self):
+        """زر «دقة أعلى» لازم يربط التوكن بصاحبه.
+
+        كان بينادي deliver من غير user_id، فالتوكن بيتسجل بـNone وفحص الصاحب
+        في _handle_callback بيتخطاه — يعني أي حساب تاني يضغط الزرار وياخد ملف الأول.
+        """
+        work = Path(tempfile.mkdtemp())
+        st = replace(vs.load_settings(require_token=False), work_dir=work,
+                     allowed_users={111, 222})
+        clip = work / "clip.mp4"
+        clip.write_bytes(b"x" * 10)
+        seen = []
+        original_deliver = vbot.deliver
+        vbot.deliver = lambda *a, **k: seen.append(k.get("user_id"))
+        try:
+            token = vbot.remember("https://site.test/v.mp4", False, None, st, 111)
+            vbot._JOBS[token]["path"] = str(clip)
+            fake = _FakeBot()
+            vbot._handle_callback(fake, st, {
+                "id": "cb", "data": "hd:" + token,
+                "from": {"id": 111}, "message": {"chat": {"id": 111}},
+            })
+        finally:
+            vbot.deliver = original_deliver
+
+        self.assertEqual(seen, [111], "التوكن اتبعت من غير user_id: %r" % (seen,))
+
+
+class TestBusySlots(unittest.TestCase):
+    def test_busy_refuses_instead_of_false_timeout(self):
+        """٤ تنزيلات شغالة → الخامس يترفض فورًا، مش يستنى سلوت وياخد مهلة كاذبة."""
+        st = replace(vs.load_settings(require_token=False),
+                     work_dir=Path(tempfile.mkdtemp()))
+        held = [vbot._BUSY.acquire(blocking=False)
+                for _ in range(vbot.MAX_PARALLEL_DOWNLOADS)]
+        try:
+            started = time.time()
+            with self.assertRaises(media.MediaError) as caught:
+                vbot._download_with_timeout("https://site.test/v.mp4", st, "auto")
+            elapsed = time.time() - started
+        finally:
+            for _ in held:
+                vbot._BUSY.release()
+
+        self.assertIn("مشغول", caught.exception.user_message)
+        self.assertLess(elapsed, 2.0, "الطلب استنى بدل ما يترفض فورًا")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,7 @@ import logging
 import secrets
 import shutil
 import subprocess
+import threading
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -80,11 +81,18 @@ PER_MINUTE = 20
 DOWNLOAD_TIMEOUT = 300          # ثانية: تنزيل واقف مش هيمنع البوت من الرد
 _TIMEOUT_SLACK = 30             # ثانية زيادة قبل ما نسيب الـfuture (شبكة أمان لو المهلة نفسها فشلت)
 STATUS = "⏳ جاري التنزيل من {platform}…"
+STATUS_AUDIO = "🎵 بستخرج الصوت من {platform}…"   # التنزيل مش حاصل هنا: بنحوّل ملف عندنا
 _JOB_TTL = 12 * 3600            # الزراير شغالة طول ما البوت شغال (نوبة واحدة ~٦ ساعات)
 _KEEP_MAX_BYTES = 3 * 1024 ** 3  # سقف مكان الملفات المحفوظة (keep/): الأقدم بيتشال الأول
-MIN_FREE_BYTES = 1536 * 1024 ** 2   # 1.5 جيجا: أقل من كده مفيش تنزيل جديد
+MIN_FREE_BYTES = 1536 * 1024 ** 2   # أرضية دنيا: أقل من كده مفيش تنزيل جديد
+FREE_MARGIN = 256 * 1024 ** 2       # هامش فوق أكبر ملف ممكن، عشان الفحص مايعديش وبعدها ENOSPC
 NO_SPACE = ("⚠️ المساحة على السيرفر قربت تخلص، مش هقدر أنزّل دلوقتي. "
             "جرّب تاني بعد شوية.")
+
+
+def _min_free(settings) -> int:
+    """الأرضية = أكبر ملف ممكن + هامش: ١.٥ جيجا لوحدها كانت بتعدّي تنزيل ٢ جيجا وتوقع ENOSPC."""
+    return max(MIN_FREE_BYTES, int(getattr(settings, "max_bytes", 0) or 0) + FREE_MARGIN)
 
 
 def _no_space(settings) -> bool:
@@ -93,14 +101,19 @@ def _no_space(settings) -> bool:
         free = shutil.disk_usage(str(settings.work_dir)).free
     except OSError:
         return False
-    return free < MIN_FREE_BYTES
+    return free < _min_free(settings)
 
 _USE: dict[int, list[float]] = {}
 _JOBS: dict[str, dict] = {}
 
 # مستخدم ضغط «بلّغ عن مشكلة» ومستني يكتب: user_id => وقت الضغط.
 _REPORT_PENDING: dict[int, float] = {}
-_TIMED = ThreadPoolExecutor(max_workers=4)
+MAX_PARALLEL_DOWNLOADS = 4      # نفس عدد عمال _TIMED
+_TIMED = ThreadPoolExecutor(max_workers=MAX_PARALLEL_DOWNLOADS)
+# مش بنستنى دور: لو الأربعة مشغولين، الطلب بيترفض فورًا برسالة مفهومة.
+# قبل كده كان الـfuture بيستنى سلوت فاضي، والمهلة بتتحسب وهو مستني، فيطلع "مهلة" كاذبة.
+_BUSY = threading.Semaphore(MAX_PARALLEL_DOWNLOADS)
+BUSY = "⏳ البوت مشغول دلوقتي (فيه تنزيلات شغالة). جرّب تاني بعد شوية."
 
 
 # --------------------------------------------------------------------------- الحدود
@@ -288,10 +301,11 @@ def send_items(bot: tg.Bot, chat_id: int, items, token: str | None = None) -> No
 
 
 # --------------------------------------------------------------------------- رسالة الحالة
-def _open_status(bot: tg.Bot, chat_id: int, platform_name: str) -> int | None:
+def _open_status(bot: tg.Bot, chat_id: int, platform_name: str,
+                 template: str = STATUS) -> int | None:
     """رسالة حالة قبل التنزيل، بترجع id بتاعها عشان تتعدّل أو تتشال بعد النتيجة."""
     try:
-        message = bot.send_message(chat_id, STATUS.format(platform=platform_name))
+        message = bot.send_message(chat_id, template.format(platform=platform_name))
     except tg.TelegramError as error:
         log.warning("رسالة الحالة فشلت: %s", error)
         return None
@@ -323,11 +337,16 @@ def _download_with_timeout(url: str, settings, mode: str):
         call = lambda: download(url, settings, mode, deadline_seconds=deadline)  # noqa: E731
     else:
         call = lambda: download(url, settings, mode)  # noqa: E731
-    future = _TIMED.submit(call)
+    if not _BUSY.acquire(blocking=False):
+        raise MediaError(BUSY)
     try:
-        return future.result(timeout=deadline + _TIMEOUT_SLACK)
+        future = _TIMED.submit(call)
+        try:
+            return future.result(timeout=deadline + _TIMEOUT_SLACK)
+        finally:
+            future.cancel()
     finally:
-        future.cancel()
+        _BUSY.release()
 
 
 AUDIO_TIMEOUT = 300             # ثانية: نفس سقف استخراج الصوت في media
@@ -335,13 +354,18 @@ AUDIO_TIMEOUT = 300             # ثانية: نفس سقف استخراج ال�
 
 def _audio_with_timeout(source, settings):
     """استخراج الصوت بمهلة، على عمال _TIMED — مش على عامل من عمال الاستقبال."""
-    future = _TIMED.submit(_to_audio, source, settings, True)
+    if not _BUSY.acquire(blocking=False):
+        raise MediaError(BUSY)
     try:
-        return future.result(timeout=AUDIO_TIMEOUT + _TIMEOUT_SLACK)
-    except FutureTimeout:
-        raise MediaError(f"استخراج الصوت أخد أكتر من {AUDIO_TIMEOUT // 60} دقايق فوقفته.")
+        future = _TIMED.submit(_to_audio, source, settings, True)
+        try:
+            return future.result(timeout=AUDIO_TIMEOUT + _TIMEOUT_SLACK)
+        except FutureTimeout:
+            raise MediaError(f"استخراج الصوت أخد أكتر من {AUDIO_TIMEOUT // 60} دقايق فوقفته.")
+        finally:
+            future.cancel()
     finally:
-        future.cancel()
+        _BUSY.release()
 
 
 def _is_better(item, old: tuple[int, int]) -> bool:
@@ -566,10 +590,6 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
         return
 
-    if _no_space(settings):
-        bot.send_message(chat_id, NO_SPACE)
-        return
-
     who = message.get("from") or {}
     name = " ".join(str(x) for x in (who.get("first_name"), who.get("last_name")) if x)
     users_store.remember(settings, user_id, name, who.get("username") or "")
@@ -596,6 +616,14 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
     if _report_pending(user_id):
         # اللي بعد زر البلاغ هو البلاغ نفسه — حتى لو فيه لينك جواه.
         _send_report(bot, settings, chat_id, user_id, message)
+        return
+    # فحص المساحة بعد الأوامر: /start و/help و/id لازم يردوا حتى لو القرص مليان.
+    # ولو فيه إقرار معلّق بيتقفل برسالة المساحة، مش يفضل "جاري التنزيل" للأبد.
+    if _no_space(settings):
+        if status_id:
+            _close_status(bot, chat_id, status_id, NO_SPACE)
+        else:
+            bot.send_message(chat_id, NO_SPACE)
         return
     if not text:
         bot.send_message(chat_id, "ابعتلي لينك في رسالة نصية.")
@@ -709,7 +737,8 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
                             size=int(job.get("size") or 0), duration=job.get("duration"))
         # المستخدم لازم يشوف إن فيه شغل بيحصل، والتحويل بيتحسب على عمال التنزيل
         # (_TIMED) بسقف زمني، مش على عامل من الـ٨ يقعد محجوز ربع ساعة.
-        status_id = _open_status(bot, chat_id, "استخراج الصوت")
+        status_id = _open_status(bot, chat_id, job.get("platform") or "الفيديو",
+                                 template=STATUS_AUDIO)
         bot.send_chat_action(chat_id, "upload_voice")
         try:
             audio = _audio_with_timeout(source, settings)
@@ -727,7 +756,10 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         bot.send_message(chat_id, limited)
         return
     rate_note(user_id)
+    # user_id لازم يتبعت هنا كمان: من غيره التوكن بيتسجل بـNone، وفحص الصاحب
+    # في _handle_callback بيتخطاه، فأي حساب تاني يقدر يضغط الزرار وياخد ملف الأول.
     deliver(bot, settings, chat_id, job["url"], "hd" if action == "hd" else "audio",
+            user_id=user_id,
             better_than=((int(job.get("height") or 0), int(job.get("size") or 0))
                          if action == "hd" else None))
 

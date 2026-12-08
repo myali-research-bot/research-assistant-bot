@@ -852,8 +852,9 @@ try:
     vbot.handle_callback(_au_bot, settings, callback(_au_tok))
 finally:
     vbot._to_audio = _au_real
-chk("زرار الصوت: رسالة حالة بتظهر وبتتقفل",
-    any("استخراج الصوت" in t for t in _au_bot.texts()), _au_bot.texts())
+chk("زرار الصوت: حالة بتقول «بستخرج الصوت» مش «جاري التنزيل من استخراج»",
+    any("بستخرج الصوت" in t for t in _au_bot.texts())
+    and not any("جاري التنزيل من استخراج" in t for t in _au_bot.texts()), _au_bot.texts())
 chk("زرار الصوت: التحويل بيحصل على عمال _TIMED مش على عامل الاستقبال",
     _au_seen.get("thread") != threading.current_thread().name, _au_seen)
 
@@ -995,6 +996,26 @@ chk("لستة المستخدمين فيها الكل", {USER, 700002, 700003} <=
 _cache = Path(settings.work_dir) / "users.json"
 chk("لستة المستخدمين متخزنة على القرص", _cache.is_file() and str(USER) in _cache.read_text(encoding="utf-8"),
     str(_cache))
+
+# -------------------------------------- 36) القرص مليان: الأوامر بترد والإقرار بيتقفل
+_no_space_real = vbot._no_space
+vbot._no_space = lambda st: True
+b_full = FakeBot()
+vbot.handle(b_full, settings, message("/start"))
+chk("القرص مليان: /start لسه بيرد", any("أهلًا" in t for t in b_full.texts()), b_full.texts())
+b_full2 = FakeBot()
+vbot.handle(b_full2, settings, message(), status_id=555)
+_state = final_state(b_full2, 555)
+chk("القرص مليان: «جاري التنزيل» بيتقفل برسالة المساحة",
+    _state[0] == "edited" and "المساحة" in _state[1], _state)
+vbot._no_space = _no_space_real
+_big = replace(settings, max_bytes=2000 * 1024 ** 2)     # السيرفر المحلي: ملف ٢ جيجا
+_real_du = vbot.shutil.disk_usage
+vbot.shutil.disk_usage = lambda path: type("U", (), {"free": _big.max_bytes + 1024 ** 2})()
+chk("أرضية المساحة = سقف الملف + هامش (٢ جيجا فاضية مش كفاية لملف ٢ جيجا)",
+    vbot._no_space(_big) is True and vbot._min_free(_big) > _big.max_bytes,
+    (vbot._min_free(_big), _big.max_bytes))
+vbot.shutil.disk_usage = _real_du
 
 
 print()
