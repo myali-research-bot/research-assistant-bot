@@ -319,6 +319,10 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
     if not candidates:
         raise MediaError(MESSAGES["no_version"])
 
+    # Candidates are biggest-first, so a version that does not fit is not the end of the request: the same video
+    # usually has a smaller one that does. Only when every one of them is over the limit is the size reported, and
+    # then it is the smallest version that actually exists, never a made-up number.
+    smallest: int | None = None
     for cand in candidates[:6]:
         try:
             path = _run_download(entry, cand, settings)
@@ -332,8 +336,10 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
         if size <= settings.max_bytes:
             return [_make_item(path, entry, platform, title, cand)]
         path.unlink(missing_ok=True)
-        raise TooLarge(size, settings.max_bytes, url, is_local=settings.is_local)
+        smallest = size if smallest is None else min(smallest, size)
 
+    if smallest is not None:
+        raise TooLarge(smallest, settings.max_bytes, url, is_local=settings.is_local)
     raise MediaError(MESSAGES["no_file"])
 
 
