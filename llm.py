@@ -425,7 +425,13 @@ def stt_transcribe(media, timeout=180, language=None):
                 except Exception: j = None
                 if not isinstance(j, dict): PFAIL[("stt-" + p["name"], model)] = time.time() + 60; continue
                 txt = (j.get("text") or "").strip()
-                if not txt: continue          # a silent clip: no words is the honest answer, never a retry on a guessing model
+                if not txt:
+                    # the engine heard the clip and had nothing to write: that is an answer, not a failure, so the
+                    # caller must not fall through to a generative model that would invent words for a silent clip
+                    try: router.count("audio", "served")
+                    except Exception: pass
+                    return {"text": "", "segments": j.get("segments") or [], "provider": p["name"],
+                            "model": model, "no_speech": True}
                 last_provider[0] = f"{p['name']}:{model}"
                 try: router.count("audio", "served")
                 except Exception: pass

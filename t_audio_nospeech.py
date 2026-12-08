@@ -76,6 +76,20 @@ n, msgs = run("", raise_it=True)
 ok(any(BUSY in m for m in msgs), "a real engine failure still says the service is busy", msgs)
 ok(not any(NOSPEECH in m for m in msgs), "a real engine failure is not called a silent recording", msgs)
 
+# 6. the engine itself answers "no speech": no generative model may be asked to fill the silence
+CALLS = []
+def _stt_ns(media, timeout=0):
+    return {"text": "", "model": "whisper-large", "segments": [], "no_speech": True}
+_real_stt, _real_try = llm.stt_transcribe, llm.audio_try
+llm.stt_transcribe = _stt_ns
+def _spy(*a, **k): CALLS.append(1); return "كلام متألف"
+llm.audio_try = _spy
+n, msgs = run("")
+llm.stt_transcribe, llm.audio_try = _real_stt, _real_try
+ok(not CALLS, "a no-speech answer from the engine never reaches a generative model", CALLS)
+ok(any(NOSPEECH in m for m in msgs), "and it is answered as no speech", msgs)
+ok(n == 0, "nothing is delivered for a no-speech answer", n)
+
 print()
 print("ALL AUDIO NO-SPEECH CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
 sys.exit(1 if FAIL else 0)
