@@ -561,7 +561,12 @@ def login(no, pin, tg_id, now=None):
             # a password account: the length rule is the one it was created with, and the hash is the real check
             ok = hmac.compare_digest(_hash(pin or "", a["salt"]), a["h"])
         else:
-            ok = (pin_error(pin) in ("", "weak")) and hmac.compare_digest(_hash(pin, a["salt"]), a["h"])
+            # an old numeric PIN: a stray space from a paste still logs in, on THIS branch only. A password account
+            # above is compared exactly, because a trailing space is part of a password.
+            _p = pin or ""
+            ok = (pin_error(_p) in ("", "weak")) and hmac.compare_digest(_hash(_p, a["salt"]), a["h"])
+            if not ok and _p != _p.strip():
+                ok = (pin_error(_p.strip()) in ("", "weak")) and hmac.compare_digest(_hash(_p.strip(), a["salt"]), a["h"])
         if not ok:
             # Only the account's own chat can escalate its lock. A stranger who knows a merchant's number must never be able
             # to freeze his account or lock him out: that is a denial of service on someone's livelihood, not a brute-force

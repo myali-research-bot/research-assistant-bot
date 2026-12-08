@@ -146,6 +146,29 @@ CU.on_phone({"chat": {"id": MID}, "from": {"id": MID}, "message_id": 91,
 ok((CU.B.state.get(MID) or {}).get("await", "").startswith(f"cm:pin1:{P2}"),
    "the merchant request still asks for its 8-character PIN, not a password", CU.B.state.get(MID))
 
+# ---------------------------------------------------------------- 10. the login screen takes the password exactly as typed
+LONG = "x" * 40 + "-tail-1234"          # 49 characters: the signup accepts it, so login must too
+no_l, _ = C.create_account("long.pass", None, None, C.password_record(LONG, LONG), role="s")
+CID3 = 880003
+CU.on_login_no(CID3, "long.pass")
+CU.on_login_pin({"chat": {"id": CID3}, "from": {"id": CID3}, "message_id": 5, "text": LONG}, CID3, "long.pass")
+ok(CU.acct_of(CID3) == no_l, "a 49-character password logs in from the login screen", (CU.acct_of(CID3), no_l))
+SP = "pw-with-space "
+no_s, _ = C.create_account("space.pass", None, None, C.password_record(SP, SP), role="s")
+CID4 = 880004
+CU.on_login_no(CID4, "space.pass")
+CU.on_login_pin({"chat": {"id": CID4}, "from": {"id": CID4}, "message_id": 6, "text": SP}, CID4, "space.pass")
+ok(CU.acct_of(CID4) == no_s, "a password with a trailing space logs in exactly as typed", (CU.acct_of(CID4), no_s))
+
+# ---------------------------------------------------------------- 11. the old numeric PIN keeps its paste tolerance, and only it
+no_p, _ = C.create_account("legacy.pin", None, None, C.pin_record("abcd1234", "abcd1234"), role="s")
+r = C.login("legacy.pin", "abcd1234 ", 880005)
+ok(r[0] == "ok", "an old numeric PIN pasted with a trailing space still logs in", r)
+PW3 = "nospace-pw1"
+no_q, _ = C.create_account("plain.pass", None, None, C.password_record(PW3, PW3), role="s")
+r = C.login("plain.pass", PW3 + " ", 880006)
+ok(r[0] == "bad", "a password account never gets that strip: one extra space is a wrong password", r)
+
 print()
 print("ALL SIGNUP USERNAME/PASSWORD CHECKS PASSED" if not FAIL else ("FAILED: %d" % len(FAIL)))
 sys.exit(1 if FAIL else 0)
