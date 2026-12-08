@@ -31,8 +31,10 @@ WORK = Path(tempfile.mkdtemp())
 SET = replace(vs.load_settings(require_token=False), work_dir=WORK,
               max_bytes=8 * 1048576, max_items=4, keep_files=True, cookies_file=None)
 
-BLOCKED = "المنصة دي رافضة السيرفر بتاعنا، يعني مش قادرين ننزّلها من هنا. لو الملف عندك على جهازك ابعته وأنا أشتغل عليه."
-UNKNOWN = "مش عارف أنزّل اللينك ده، ارفع الفيديو من جهازك."
+# الرسايل بتتقري من مكانها الواحد: السويت بيثبت إن خطأ الشبكة بيروح لرسالة "المنصة رافضة"،
+# مش نص معين — عشان تحسين الصياغة مايكسرش التيست، واللي بيتحرس عليه هو الربط نفسه.
+BLOCKED = media.MESSAGES["blocked"]
+UNKNOWN = media.MESSAGES["unknown"]
 BANNED = ("كوكيز", "cookies", "تسجيل دخول", "login", "log in", "sign in", "COOKIES_FILE")
 TIKTOK_ERR = ("ERROR: [TikTok] 7716170406524112148: Unexpected response from webpage request; please report this "
               "issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. "

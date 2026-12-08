@@ -172,6 +172,16 @@ class Bot:
              "disable_web_page_preview": "true"},
         )
 
+    def edit_message_text(self, chat_id: int, message_id: int, text: str):
+        return self.call(
+            "editMessageText",
+            {"chat_id": chat_id, "message_id": message_id, "text": text[:4096],
+             "disable_web_page_preview": "true"},
+        )
+
+    def delete_message(self, chat_id: int, message_id: int):
+        return self.call("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
     def send_chat_action(self, chat_id: int, action: str = "upload_video"):
         try:
             self.call("sendChatAction", {"chat_id": chat_id, "action": action}, retries=1)

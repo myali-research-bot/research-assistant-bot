@@ -40,7 +40,12 @@ HELP = """الأوامر:
 لو منصة رفضت السيرفر، البوت بيقول الحقيقة للعميل بدل ما يطلب منه ملف دخول."""
 
 
-def send_item(bot: tg.Bot, chat_id: int, item) -> None:
+def send_item(bot: tg.Bot, chat_id: int, item) -> bool:
+    """بيبعت الملف بنوعه، ولو تليجرام رفض النوع بيرجّع يبعته كملف عادي.
+
+    الهدف: الملف يوصل. sendVideo بيرفض ملفات مش متوافقة مع تليجرام، ووقتها
+    الطريق المسدود كان رسالة "رفض يستقبله" من غير أي حاجة توصل — دلوقتي الملف بيوصل كـdocument.
+    """
     caption = item.caption()
     try:
         if item.kind == "photo":
@@ -52,9 +57,46 @@ def send_item(bot: tg.Bot, chat_id: int, item) -> None:
                            duration=item.duration)
         else:
             bot.send_document(chat_id, item.path, caption)
+        return True
     except tg.TelegramError as error:
-        log.warning("إرسال فشل (%s): %s", item.path.name, error)
-        bot.send_message(chat_id, f"نزّلت الملف بس تليجرام رفض يستقبله: {error}")
+        log.warning("إرسال %s فشل كنوع %s: %s", item.path.name, item.kind, error)
+
+    if item.kind != "document":
+        try:
+            bot.send_document(chat_id, item.path, caption)
+            return True
+        except tg.TelegramError as error:
+            log.warning("إرسال %s كملف فشل كمان: %s", item.path.name, error)
+            bot.send_message(chat_id, f"الملف نزل بس تليجرام رفض يستقبله: {error}")
+    return False
+
+
+# --------------------------------------------------------------------------- رسالة الحالة
+STATUS = "⏳ جاري التنزيل من {platform}…"
+
+
+def _open_status(bot: tg.Bot, chat_id: int, platform_name: str) -> int | None:
+    """رسالة حالة قبل التنزيل، بترجع id بتاعها عشان تتعدّل أو تتشال بعد النتيجة."""
+    try:
+        message = bot.send_message(chat_id, STATUS.format(platform=platform_name))
+    except tg.TelegramError as error:
+        log.warning("رسالة الحالة فشلت: %s", error)
+        return None
+    return (message or {}).get("message_id")
+
+
+def _close_status(bot: tg.Bot, chat_id: int, message_id: int | None, text: str = "") -> None:
+    """بعد النتيجة: تتعدّل لرسالة الخطأ، أو تتشال لو نجح التنزيل."""
+    if not message_id:
+        return
+    try:
+        if text:
+            bot.edit_message_text(chat_id, message_id, text)
+        else:
+            bot.delete_message(chat_id, message_id)
+    except tg.TelegramError as error:
+        # التعديل/المسح مش أساسي: لو فشل، رسالة النتيجة نفسها بتوصل بعده.
+        log.warning("تعديل/مسح رسالة الحالة فشل: %s", error)
 
 
 def handle(bot: tg.Bot, settings, message: dict) -> None:
@@ -92,29 +134,34 @@ def handle(bot: tg.Bot, settings, message: dict) -> None:
 
     platform = detect(url)
     bot.send_chat_action(chat_id, "upload_video")
-    bot.send_message(chat_id, f"بستخرج من {platform.name_ar}...")
+    status_id = _open_status(bot, chat_id, platform.name_ar)
 
     started = time.time()
     try:
         items = download(url, settings, mode=mode)
     except TooLarge as error:
-        bot.send_message(chat_id, error.user_message)
+        _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
         return
     except MediaError as error:
         log.warning("فشل %s: %s", url, error.detail)
-        bot.send_message(chat_id, error.user_message)
+        _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
         return
     except Exception:  # noqa: BLE001
         log.exception("خطأ غير متوقع على %s", url)
-        bot.send_message(chat_id, "حصل خطأ غير متوقع وأنا بنزّل اللينك. جرّب تاني.")
+        _close_status(bot, chat_id, status_id,
+                      "⚠️ حصل خطأ غير متوقع وأنا بنزّل اللينك. جرّب تاني.")
         return
+
+    # التنزيل نجح: رسالة الحالة تتشال قبل ما الملف يتبعت، ومفيش أي أثر ليها في الشات.
+    _close_status(bot, chat_id, status_id)
 
     for item in items:
         send_item(bot, chat_id, item)
         if not settings.keep_files:
             item.path.unlink(missing_ok=True)
 
-    log.info("خلصت %s في %.1f ثانية (%d ملف)", url, time.time() - started, len(items))
+    log.info("خلصت %s من %s في %.1f ثانية (%d ملف)", url, platform.key,
+             time.time() - started, len(items))
 
 
 def main() -> None:
