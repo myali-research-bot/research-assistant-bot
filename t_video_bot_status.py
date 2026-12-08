@@ -203,11 +203,11 @@ bot1 = FakeBot()
 vbot.download = lambda url, st, mode="auto": [fake_item()]
 vbot.handle(bot1, settings, message())
 
-chk("أول رسالة في الشات هي حالة التنزيل وفيها اسم المنصة",
-    bot1.texts() and "⏳ جاري التنزيل من تيك توك" in bot1.texts()[0], bot1.calls[:2])
+chk("رسالة حالة التنزيل بتظهر وفيها اسم المنصة",
+    any("⏳ جاري التنزيل من تيك توك" in t for t in bot1.texts()), bot1.calls[:2])
 chk("رسالة الحالة قبل أي إرسال للملف",
     bot1.methods().index("send_message") < bot1.methods().index("send_video"), bot1.methods())
-status_id = [c for c in bot1.calls if c[0] == "send_message"][0][2]
+status_id = [c for c in bot1.calls if c[0] == "send_message" and c[1].startswith("⏳")][0][2]
 chk("الحالة اتمسحت بعد نجاح التنزيل", final_state(bot1, status_id)[0] == "deleted",
     final_state(bot1, status_id))
 
@@ -934,8 +934,10 @@ for _u in ("https://youtu.be/abc123",
 b_start = FakeBot()
 vbot.handle(b_start, settings, message("/start"))
 _markup = b_start.markups[0][1] if b_start.markups else ""
-chk("زر البلاغ موجود تحت /start",
-    bool(_markup) and "report" in _markup and "بلّغ عن مشكلة" in _markup, _markup)
+_kb = json.loads(_markup)["keyboard"] if _markup else []
+_buttons = [b["text"] for row in _kb for b in row]
+chk("كيبورد /start فيه التلاتة بس للمستخدم العادي",
+    set(_buttons) == {vbot.BTN_START, vbot.BTN_REPORT, vbot.BTN_SHARE}, _buttons)
 
 # -------------------------------------- 31) البلاغ بيوصل لصاحب البوت هو بس
 vbot._REPORT_PENDING.clear()
@@ -1119,12 +1121,13 @@ chk("الستور مفيهوش لينكات ولا محتوى",
     all("http" not in str(v) and "tiktok" not in str(v) for v in _entry.values()), _entry)
 
 # -------------------------------------- 44) زر «شارك البوت» برابط تليجرام الرسمي
-_mk = json.loads(b_start.markups[0][1])
-_share = [b for row in _mk["inline_keyboard"] for b in row if b["text"] == vbot.SHARE_BUTTON]
-chk("زر «شارك البوت» في /start برابط تليجرام الرسمي",
-    bool(_share) and _share[0]["url"].startswith("https://t.me/share/url?url=")
-    and "t.me%2F" + vbot.BOT_USERNAME in _share[0]["url"]
-    and " " not in _share[0]["url"], _share)
+b_sh = FakeBot()
+vbot.handle(b_sh, settings, message(vbot.BTN_SHARE))
+_share = [m for m in b_sh.markups if m[1] and "t.me/share/url" in m[1]]
+_share_url = json.loads(_share[0][1])["inline_keyboard"][0][0]["url"] if _share else ""
+chk("زر «شارك البوت» بيبعت رابط تليجرام الرسمي للمشاركة",
+    _share_url.startswith("https://t.me/share/url?url=")
+    and ("t.me%2F" + vbot.BOT_USERNAME) in _share_url and " " not in _share_url, _share_url)
 
 # -------------------------------------- 45) مفيش رسالة لحساب ما كلمش البوت
 b_bc2 = FakeBot()
@@ -1135,6 +1138,65 @@ _targets = {cid for cid, t in b_bc2.sent if t == "تمام"}
 chk("البث بيروح بس للي استخدم البوت فعلًا",
     _targets and _targets <= set(vbot.users_store.all_ids()), (_targets, vbot.users_store.all_ids()))
 chk("حساب عمره ما كلم البوت مابيوصلهوش حاجة", 700099 not in _targets, _targets)
+
+# -------------------------------------- 46) زراير المالك
+b_own = FakeBot()
+vbot.handle(b_own, settings,
+            {"message_id": 50, "chat": {"id": OWNER}, "from": {"id": OWNER, "first_name": "صاحب"},
+             "text": "/start"})
+_kb_own = json.loads(b_own.markups[0][1])["keyboard"]
+_own_buttons = {b["text"] for row in _kb_own for b in row}
+chk("المالك شايف زرايره الزيادة",
+    {vbot.BTN_STATS, vbot.BTN_SEND, vbot.BTN_REPLY} <= _own_buttons, _own_buttons)
+chk("المستخدم العادي مش شايف زراير المالك",
+    not ({vbot.BTN_STATS, vbot.BTN_SEND, vbot.BTN_REPLY} & set(_buttons)), _buttons)
+b_no = FakeBot()
+vbot.handle(b_no, settings, message(vbot.BTN_STATS))
+chk("مستخدم عادي يضغط زرار المالك بيترفض",
+    any("لصاحب البوت بس" in t for t in b_no.texts()), b_no.texts())
+
+# -------------------------------------- 47) الرد على بلاغ بيروح لصاحبه بس
+vbot._REPORT_PENDING.clear()
+vbot._OWNER_PENDING.clear()
+REPORTER, THIRD = 700021, 700022
+st_open2 = replace(settings, open_to_all=True)
+b_rep47 = FakeBot()
+vbot.handle(b_rep47, st_open2,
+            {"message_id": 51, "chat": {"id": REPORTER}, "from": {"id": REPORTER, "first_name": "بلّغ"},
+             "text": vbot.BTN_REPORT})
+vbot.handle(b_rep47, st_open2,
+            {"message_id": 52, "chat": {"id": REPORTER}, "from": {"id": REPORTER},
+             "text": "الصوت مش بينزل"})
+_to_owner = [(cid, t, mk[1]) for (cid, t), mk in zip(b_rep47.sent, b_rep47.markups) if cid == OWNER]
+chk("البلاغ وصل للمالك ومعاه زرار رد",
+    bool(_to_owner) and "الصوت مش بينزل" in _to_owner[-1][1]
+    and "rep:" in (_to_owner[-1][2] or ""), _to_owner[-1][2])
+_tok = json.loads(_to_owner[-1][2])["inline_keyboard"][0][0]["callback_data"].split(":")[1]
+b_reply = FakeBot()
+vbot.handle_callback(b_reply, settings, {"id": "cb9", "data": "rep:" + _tok,
+                                         "from": {"id": OWNER},
+                                         "message": {"message_id": 60, "chat": {"id": OWNER}}})
+vbot.handle(b_reply, settings,
+            {"message_id": 61, "chat": {"id": OWNER}, "from": {"id": OWNER},
+             "text": "شكرًا، بنصلحه"})
+chk("الرد راح لصاحب البلاغ لوحده",
+    any(cid == REPORTER and "بنصلحه" in t for cid, t in b_reply.sent), b_reply.sent)
+chk("مستخدم تالت مابيشوفش الرد",
+    not any(cid == THIRD for cid, t in b_reply.sent), b_reply.sent)
+chk("المالك أخد تأكيد إن الرد اتبعت",
+    any(cid == OWNER and "اتبعت" in t for cid, t in b_reply.sent), b_reply.sent)
+
+# -------------------------------------- 48) الإحصائيات أرقام حقيقية من الستور
+b_st = FakeBot()
+vbot.handle(b_st, settings,
+            {"message_id": 62, "chat": {"id": OWNER}, "from": {"id": OWNER},
+             "text": vbot.BTN_STATS})
+_stats_msg = " ".join(b_st.texts())
+chk("الإحصائيات فيها عدد المستخدمين وعدد تنزيلات حقيقي",
+    f"المستخدمين: {vbot.users_store.count()}" in _stats_msg
+    and "تنزيلات:" in _stats_msg, b_st.texts())
+chk("الإحصائيات مفيهاش لينكات ولا أرقام حسابات",
+    "http" not in _stats_msg and str(USER) not in _stats_msg, _stats_msg[:80])
 
 
 print()

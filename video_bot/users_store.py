@@ -95,11 +95,15 @@ def load(settings) -> dict[int, dict]:
     return dict(_USERS)
 
 
-def remember(settings, user_id, name: str = "", username: str = "") -> None:
-    """بيسجّل المستخدم أول ما يتكلم. مفيش أي بيانات تانية غير اللي تليجرام بيبعتها."""
+def remember(settings, user_id, name: str = "", username: str = "") -> bool:
+    """بيسجّل المستخدم أول ما يتكلم، ويرجع True لو ده أول مرة.
+
+    مفيش أي بيانات تانية غير اللي تليجرام بيبعتها.
+    """
     if not user_id:
-        return
+        return False
     with _LOCK:
+        is_new = int(user_id) not in _USERS
         entry = _USERS.setdefault(int(user_id), {})
         if name:
             entry["name"] = name
@@ -111,6 +115,7 @@ def remember(settings, user_id, name: str = "", username: str = "") -> None:
         entry["seen"] = now
         snapshot = dict(_USERS)
     _write_cache(settings, snapshot)
+    return is_new
 
 
 def note_download(settings, user_id) -> None:

@@ -74,6 +74,13 @@ YOUTUBE_UNSUPPORTED = (
 # والرسالة اللي بعدها بتتحوّل لصاحب البوت زي ما هي.
 REPORT_BUTTON = "🛠 بلّغ عن مشكلة"
 SHARE_BUTTON = "📤 شارك البوت"
+# كيبورد ثابت تحت الرسايل: كل زرار بيبعت نص، والبوت بيترجمه لنفس الوظيفة.
+BTN_START = "▶️ بدء"
+BTN_REPORT = "🛠 الإبلاغ عن مشكلة"
+BTN_SHARE = "📤 شارك البوت"
+BTN_STATS = "📊 إحصائيات"
+BTN_SEND = "📣 إرسال رسالة"
+BTN_REPLY = "↩️ رد على بلاغ"
 # اسم البوت الرسمي: بيتحدّث من getMe مع كل تشغيل، والثابت ده بديل لو النداء فشل.
 BOT_USERNAME = "nazzel_vid_bot"
 SHARE_TEXT = "بوت ينزّل أي فيديو أو صوت من لينك 👇"
@@ -114,6 +121,10 @@ _JOBS: dict[str, dict] = {}
 
 # مستخدم ضغط «بلّغ عن مشكلة» ومستني يكتب: user_id => وقت الضغط.
 _REPORT_PENDING: dict[int, float] = {}
+# بلاغات اتبعتت للمالك: توكن => {user_id, chat_id, ts}. كل بلاغ ليه زرّ رد بتوكنه.
+_REPORTS: dict[str, dict] = {}
+# المالك مستني يكتب: owner_id => ("send" | "reply", token)
+_OWNER_PENDING: dict[int, tuple[str, str]] = {}
 MAX_PARALLEL_DOWNLOADS = 4      # نفس عدد عمال _TIMED
 _TIMED = ThreadPoolExecutor(max_workers=MAX_PARALLEL_DOWNLOADS)
 # مش بنستنى دور: لو الأربعة مشغولين، الطلب بيترفض فورًا برسالة مفهومة.
@@ -563,12 +574,30 @@ def _share_link() -> str:
     return "https://t.me/share/url?url=%s&text=%s" % (target, quote(SHARE_TEXT, safe=""))
 
 
-def _welcome_markup() -> str:
-    """أزرار /start: البلاغ، والمشاركة (جوّه الرسالة، مش كيبورد دايم)."""
-    return json.dumps({"inline_keyboard": [
-        [{"text": REPORT_BUTTON, "callback_data": "report"}],
-        [{"text": SHARE_BUTTON, "url": _share_link()}],
-    ]}, ensure_ascii=False)
+def _keyboard(settings, user_id) -> str:
+    """الكيبورد الثابت: ٣ زراير لكل مستخدم، و٣ زيادة لصاحب البوت بس."""
+    rows = [[{"text": BTN_START}], [{"text": BTN_REPORT}, {"text": BTN_SHARE}]]
+    if _owner(settings) and user_id == _owner(settings):
+        rows += [[{"text": BTN_STATS}, {"text": BTN_SEND}], [{"text": BTN_REPLY}]]
+    return json.dumps({"keyboard": rows, "resize_keyboard": True}, ensure_ascii=False)
+
+
+def _share_markup() -> str:
+    return json.dumps({"inline_keyboard": [[{"text": SHARE_BUTTON, "url": _share_link()}]]},
+                      ensure_ascii=False)
+
+
+def _stats_text(settings) -> str:
+    """أرقام بس: مفيش محتوى ولا لينكات ولا أرقام حسابات (بصمة قصيرة بدالها)."""
+    ids = users_store.all_ids()
+    rows = sorted(((uid, users_store.stats(uid)) for uid in ids),
+                  key=lambda row: -(row[1].get("downloads") or 0))
+    lines = [f"👥 المستخدمين: {len(ids)}", ""]
+    for index, (uid, st) in enumerate(rows[:20], 1):
+        lines.append("%d. %s — تنزيلات: %d" % (index, _fp(settings, uid), st.get("downloads") or 0))
+    if len(rows) > 20:
+        lines.append(f"… و{len(rows) - 20} غيرهم")
+    return "\n".join(lines)
 
 
 def _report_pending(user_id) -> bool:
@@ -583,6 +612,32 @@ def _report_pending(user_id) -> bool:
 
 def _owner(settings) -> int:
     return int(getattr(settings, "owner_id", 0) or 0)
+
+
+def _new_report_token(user_id, chat_id) -> str:
+    """توكن قصير لكل بلاغ: بيه المالك يرد على البلاغ ده بالذات."""
+    token = secrets.token_hex(4)
+    _REPORTS[token] = {"user_id": user_id, "chat_id": chat_id, "ts": time.time()}
+    if len(_REPORTS) > 50:                      # الأحدث بس، مش سجل دايم
+        for old in sorted(_REPORTS, key=lambda k: _REPORTS[k]["ts"])[:-50]:
+            _REPORTS.pop(old, None)
+    return token
+
+
+def _send_owner_reply(bot: tg.Bot, chat_id: int, token: str, text: str) -> None:
+    """رد المالك بيروح لصاحب البلاغ ده لوحده. مفيش أي حد تاني بيشوفه."""
+    report = _REPORTS.get(token)
+    if not report:
+        bot.send_message(chat_id, "البلاغ ده قديم ومش محفوظ عندي. اطلب من المستخدم يبعت تاني.")
+        return
+    try:
+        bot.send_message(report["chat_id"], "✉️ رد من صاحب البوت:\n\n" + text)
+    except tg.TelegramError as error:
+        log.warning("الرد على بلاغ فشل: %s", error)
+        bot.send_message(chat_id, "مش قادر أوصل الرد للمستخدم ده.")
+        return
+    bot.send_message(chat_id, "اتبعت لصاحب البلاغ.")
+    log.info("رد على بلاغ اتبعت")
 
 
 def _send_report(bot: tg.Bot, settings, chat_id: int, user_id, message: dict,
@@ -600,8 +655,12 @@ def _send_report(bot: tg.Bot, settings, chat_id: int, user_id, message: dict,
     username = ("@" + who["username"]) if who.get("username") else "بدون يوزر"
     stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime())
     head = "🛠 بلاغ جديد\nمن: %s (%s)\nid: %s\nالوقت: %s\n\n" % (name, username, user_id, stamp)
+    token = _new_report_token(user_id, chat_id)
+    reply_markup = json.dumps({"inline_keyboard": [[{"text": BTN_REPLY,
+                                                     "callback_data": "rep:" + token}]]},
+                              ensure_ascii=False)
     try:
-        bot.send_message(owner, head + body)
+        bot.send_message(owner, head + body, reply_markup=reply_markup)
     except tg.TelegramError as error:
         log.warning("البلاغ مش راح لصاحب البوت: %s", error)
         _reply_status(bot, chat_id, status_id,
@@ -668,11 +727,17 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
 
     who = message.get("from") or {}
     name = " ".join(str(x) for x in (who.get("first_name"), who.get("last_name")) if x)
-    users_store.remember(settings, user_id, name, who.get("username") or "")
+    is_new = users_store.remember(settings, user_id, name, who.get("username") or "")
+    if is_new:
+        # أول مرة: الكيبورد لازم يبان من غير ما نطلب منه /start
+        try:
+            bot.send_message(chat_id, WELCOME, reply_markup=_keyboard(settings, user_id))
+        except tg.TelegramError as error:
+            log.warning("كيبورد الترحيب فشل: %s", error)
 
     low = text.lower()
     if low.startswith("/start"):
-        bot.send_message(chat_id, WELCOME, reply_markup=_welcome_markup())
+        bot.send_message(chat_id, WELCOME, reply_markup=_keyboard(settings, user_id))
         return
     if low.startswith("/help"):
         bot.send_message(chat_id, HELP)
@@ -689,9 +754,55 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
     if low.startswith("/broadcast"):
         _broadcast(bot, settings, chat_id, user_id, text)
         return
+    # المالك مستني يكتب: رسالة بث، أو رد على بلاغ
+    owner_waiting = _OWNER_PENDING.get(user_id)
+    if owner_waiting and _owner(settings) and user_id == _owner(settings):
+        kind, token = _OWNER_PENDING.pop(user_id, ("", ""))
+        if kind == "reply":
+            _send_owner_reply(bot, chat_id, token, text)
+            return
+        if kind == "send":
+            _broadcast(bot, settings, chat_id, user_id, "/broadcast " + text)
+            return
     if _report_pending(user_id):
         # اللي بعد زر البلاغ هو البلاغ نفسه — حتى لو فيه لينك جواه.
         _send_report(bot, settings, chat_id, user_id, message, status_id)
+        return
+
+    # زراير الكيبورد الثابت: الضغط بيبعت نص، وبنترجمه لنفس الوظيفة
+    if text == BTN_START:
+        bot.send_message(chat_id, WELCOME, reply_markup=_keyboard(settings, user_id))
+        return
+    if text == BTN_SHARE:
+        bot.send_message(chat_id, "ابعت البوت لأصحابك 👇", reply_markup=_share_markup())
+        return
+    if text == BTN_REPORT:
+        if _owner(settings) and user_id == _owner(settings):
+            bot.send_message(chat_id, "البلاغات بتروح لك إنت. جرّب الزرار من حساب تاني.")
+            return
+        _REPORT_PENDING[user_id] = time.time()
+        bot.send_message(chat_id, REPORT_ASK)
+        return
+    if text in (BTN_STATS, BTN_SEND, BTN_REPLY):
+        if not (_owner(settings) and user_id == _owner(settings)):
+            bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
+            return
+        if text == BTN_STATS:
+            bot.send_message(chat_id, _stats_text(settings))
+            return
+        if text == BTN_SEND:
+            _OWNER_PENDING[user_id] = ("send", "")
+            bot.send_message(chat_id, "اكتب الرسالة اللي عايز تبعتها لكل اللي استخدموا البوت.")
+            return
+        # BTN_REPLY: آخر البلاغات كأزرار
+        recent = sorted(_REPORTS.items(), key=lambda kv: -kv[1]["ts"])[:5]
+        if not recent:
+            bot.send_message(chat_id, "مفيش بلاغات محفوظة دلوقتي.")
+            return
+        buttons = [[{"text": "↩️ بلاغ %d" % (index + 1),
+                     "callback_data": "rep:" + token}] for index, (token, _) in enumerate(recent)]
+        bot.send_message(chat_id, "اختار البلاغ اللي عايز ترد عليه:",
+                         reply_markup=json.dumps({"inline_keyboard": buttons}, ensure_ascii=False))
         return
     # فحص المساحة بعد الأوامر: /start و/help و/id لازم يردوا حتى لو القرص مليان.
     # ولو فيه إقرار معلّق بيتقفل برسالة المساحة، مش يفضل "جاري التنزيل" للأبد.
@@ -767,6 +878,13 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         bot.send_message(chat_id, "البوت ده مش متاح لحسابك.")
         return
 
+    if data.startswith("rep:"):
+        if not (_owner(settings) and user_id == _owner(settings)):
+            bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
+            return
+        _OWNER_PENDING[user_id] = ("reply", data[4:])
+        bot.send_message(chat_id, "اكتب الرد وأنا هبعته لصاحب البلاغ ده لوحده.")
+        return
     if data == "report":
         _REPORT_PENDING[user_id] = time.time()
         bot.send_message(chat_id, REPORT_ASK)
