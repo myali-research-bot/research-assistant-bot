@@ -142,10 +142,19 @@ check("log: one real JSON line per call, newline-separated", len(rows) == 2 and 
 check("log: provider/model/tag/latency/tokens/ok present", all(k in rows[0] for k in ("provider", "model", "tag", "latency_s", "tokens_in", "tokens_out", "ok")) and rows[0]["tokens_in"] == 5 and rows[0]["ok"] is True and rows[1]["provider"] == "gemini" and rows[1]["tokens_in"] == 11)
 check("log holds no prompt, response or key text", "SECRETPROMPT" not in txt and "key" not in txt.lower().replace("tokens", "") and "ok" in txt)
 # ---------------- untagged equivalence with the ORIGINAL llm.py
-orig_dir = tempfile.mkdtemp(); src = subprocess.run(["git", "show", "origin/main:llm.py"], cwd=HERE, capture_output=True, text=True).stdout
-if "def ask" not in src or "requests" not in src:
-    print("STOP: this harness needs a real git clone with origin/main (git show origin/main:llm.py returned nothing here), "
-          "otherwise it would compare against an empty llm.py and die with a misleading AttributeError.")
+def _git(*a):
+    return subprocess.run(["git", *a], cwd=HERE, capture_output=True, text=True).stdout.strip()
+_head = _git("rev-parse", "HEAD")
+_base = None
+for _ref in ("origin/main", "HEAD^"):     # the commit this one is built on; never HEAD itself, or the file is compared with itself
+    _sha = _git("rev-parse", "--verify", "--quiet", _ref + "^{commit}")
+    if _sha and _sha != _head: _base = _sha; break
+orig_dir = tempfile.mkdtemp()
+src = _git("show", _base + ":llm.py") if _base else ""
+if not _base or "def ask" not in src or "requests" not in src:
+    print("STOP: this harness needs the commit it was built on (origin/main or HEAD^) to compare llm.py against; "
+          "without it the comparison would be against an empty llm.py or against the file itself. Fetch the history "
+          "(actions/checkout with fetch-depth: 0) and run again.")
     sys.exit(2)
 open(os.path.join(orig_dir, "llm.py"), "w", encoding="utf-8").write(src); ORIG = os.path.join(orig_dir, "llm.py")
 def seqs(env, mode, kw, ask_args=("hello",)):
