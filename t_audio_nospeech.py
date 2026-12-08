@@ -12,6 +12,33 @@ def ok(cond, name, extra=""):
     print(("PASS  " if cond else "FAIL  ") + name + (("  <- " + str(extra)) if extra and not cond else ""))
     if not cond: FAIL.append(name)
 
+# 0. the engine loop itself: one model hearing nothing is not the whole answer
+import importlib.util
+os.environ["GROQ_API_KEY"] = "test-key"      # a configured speech provider; the network below is stubbed
+_spec = importlib.util.spec_from_file_location("llm_real", os.path.join(os.path.dirname(os.path.abspath(__file__)), "llm.py"))
+llm_real = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(llm_real)
+CALLED, EMPTY = [], set()
+def _fake_post(url, headers=None, data=None, files=None, timeout=None):
+    m = (data or {}).get("model"); CALLED.append(m)
+    class R:
+        status_code = 200
+        headers = {}
+        def json(self): return {"text": "" if m in EMPTY else "كلام حقيقي من الموديل التاني", "segments": []}
+    return R()
+class _RQ:
+    def __init__(self): self.post = _fake_post; self.get = llm_real.requests.get; self.exceptions = llm_real.requests.exceptions
+llm_real.requests = _RQ()
+MODELS = llm_real.STT_PROVIDERS[0]["models"]
+CALLED.clear(); EMPTY.clear(); EMPTY.update(MODELS)   # every model hears nothing
+r = llm_real.stt_transcribe(("audio/ogg", b"\x00" * 100))
+ok(bool(r) and r.get("no_speech") and not (r.get("text") or "").strip() and CALLED == MODELS,
+   "every configured speech model is asked before the clip is called silent", (CALLED, r))
+CALLED.clear(); EMPTY.clear(); EMPTY.add(MODELS[0])
+r = llm_real.stt_transcribe(("audio/ogg", b"\x00" * 100))
+ok(len(CALLED) >= 2 and bool(r) and bool((r.get("text") or "").strip()) and not r.get("no_speech"),
+   "a second engine still writes what the first one heard as silence", (CALLED, r))
+CALLED.clear(); EMPTY.clear()
+
 RET = {"text": "", "raise": False}
 llm = types.ModuleType("llm")
 class LLMError(Exception): pass
