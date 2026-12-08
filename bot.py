@@ -1458,11 +1458,12 @@ def _defer_item(cid, item, why=""):
     with QLOCK:
         QUEUE.setdefault(cid, []).insert(0, item)
     _queue_save(cid)
-    if item.get("qid"):
-        _order_note(cid, item["qid"], item.get("label") or "", "received",
-                    nxt="الطلب محفوظ ومش هيتلغى: مفيش سعة كافية دلوقتي، وهيتنفذ تلقائي بعد شوية.")
-    else:
-        send(cid, "⏳ طلبك محفوظ ومش هيتلغى: مفيش سعة كافية دلوقتي، وهيتنفذ تلقائي بعد شوية. مش محتاج تبعت حاجة تاني.")
+    if tries == 1:   # said once: repeating it on every retry is noise, and the warning and the close come after it
+        if item.get("qid"):
+            _order_note(cid, item["qid"], item.get("label") or "", "received",
+                        nxt="الطلب محفوظ ومش هيتلغى: مفيش سعة كافية دلوقتي، وهيتنفذ تلقائي بعد شوية.")
+        else:
+            send(cid, "⏳ طلبك محفوظ ومش هيتلغى: مفيش سعة كافية دلوقتي، وهيتنفذ تلقائي بعد شوية. مش محتاج تبعت حاجة تاني.")
     if tries == DEFER_STOP_TRIES - 1:
         send(cid, "⏳ الطلب لسه محفوظ عندي، بس التنفيذ اتأخر أكتر من المتوقع. محاولة أخيرة وهيبقى عندك رد واضح.")
     _pump_later(cid, wait)

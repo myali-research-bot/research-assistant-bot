@@ -85,6 +85,8 @@ time.sleep(2.5)
 check(len(RUNS) == _n, "nothing runs again after it is closed (%d -> %d)" % (_n, len(RUNS)))
 check(("queue/%s.json" % CID) not in STORED, "the persisted queue is gone")
 check(SENT and "مش هينفع" in SENT[-1], "the last thing said is the plain 'it will not run' answer, not the 'kept' promise")
+_kept = sum(1 for t in SENT if "محفوظ ومش هيتلغى" in t)
+check(_kept == 1, "the 'kept' promise is said once, not on every retry (%d of %d messages)" % (_kept, len(SENT)))
 
 # 2) a kind with no allowed provider at all: closed at once, with the wording for that kind
 SENT.clear(); RUNS.clear()
