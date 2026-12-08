@@ -109,14 +109,9 @@ _t = [kw.get("text", "") for m2, kw in SENT if m2 in ("sendMessage", "editMessag
 chk("الطالب بياخد رسالة صريحة إن الشحن للتجار", any("التجار" in x for x in _t), _t)
 
 # ---------------------------------------------------------------- 4) الزرار الميت
-called = []
-CU.on_cb = lambda cid, v: called.append(v)
-bot.CU.on_cb = CU.on_cb
-try:
-    bot._on_callback_run(UID, "m:noop", {"message": {"message_id": 5}})
-except Exception:
-    pass
-chk("زرار حسابك ومحفظتك بيفتح شاشة الحساب", called == ["home"], called)
+_rows = [d for row in bot.home_rows(UID) for _l, d in row]
+chk("الزرار الميت مابقاش في القائمة", "m:noop" not in _rows, _rows)
+chk("والعنوان بقى في نص الرسالة", "حسابك ومحفظتك" in open(os.path.join(HERE, "bot.py"), encoding="utf-8").read())
 
 # ---------------------------------------------------------------- 5) الدعوات
 src_cu = open(os.path.join(HERE, "commerce_ui.py"), encoding="utf-8").read()
