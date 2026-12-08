@@ -4904,8 +4904,10 @@ def handle(msg):
                 _n = int(_pt)
                 if 1 <= _n <= 300: st["job"]["pages"] = str(_n); return step(cid)
                 return send(cid, "اكتب عدد صفحات من 1 لحد 300، أو اختار من الأزرار.")
-            # مش رقم خالص ("abc"): يتقاله نفس الرفض ويستنى، ومايخرجش للتصنيف ويسأله جامعة/كلية ويطلعلوه كارت بفلوس
-            return send(cid, "اكتب عدد صفحات من 1 لحد 300، أو اختار من الأزرار.")
+            # مش رقم خالص ("abc"): يتقاله نفس الرفض ويستنى، ومايخرجش للتصنيف ويسأله جامعة/كلية ويطلعلوه كارت بفلوس.
+            # كلمات الإلغاء ("بلاش") مستثناة: ليها مسارها تحت، ومايصحش الرفض يبلعها.
+            if not re.search(r"(الغاء|إلغاء|بلاش|مش عايز|قف|ايقاف|إيقاف|كنسل|cancel)", text or "", re.I):
+                return send(cid, "اكتب عدد صفحات من 1 لحد 300، أو اختار من الأزرار.")
         # multi-job: several research jobs in ONE message -> batch intake (the single-job path below is untouched)
         if not aw and text and not media:
             try:
