@@ -1,0 +1,167 @@
+# -*- coding: utf-8 -*-
+"""بوت التنزيل المستقل بيرد على /start فعلاً — لوب كامل على API مزيّف، من غير توكن حقيقي.
+
+What this suite protects:
+  محمد جرّب /start أربع مرات ومفيش أي رد. الأسباب المحتملة كلها بتختبر هنا: توكن ناقص، import بيفشل،
+  أو الـloop نفسه مش بيرد. السويت بيشغّل `python video_bot/bot.py` كعملية مستقلة على سيرفر Telegram مزيّف،
+  وبيتأكد إن رسالة الترحيب وصلت فعلًا كـsendMessage.
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOKEN = "123456:FAKE-TOKEN-for-test"
+CHAT = 4242
+
+SENT = []          # (method, params)
+UPDATES = [[{      # أول getUpdates بيرجّع /start، وبعدها فاضي
+    "update_id": 1,
+    "message": {"message_id": 1, "date": 0, "chat": {"id": CHAT, "type": "private"},
+                "from": {"id": CHAT, "is_bot": False, "first_name": "t"}, "text": "/start"},
+}]]
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):  # هادي
+        pass
+
+    def _reply(self, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        method = path.rsplit("/", 1)[-1]
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        params = {}
+        try:
+            if raw.startswith(b"{"):
+                params = json.loads(raw.decode())
+            else:
+                params = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode()).items()}
+        except Exception:
+            params = {}
+        SENT.append((method, params))
+        if method == "getMe":
+            return self._reply({"ok": True, "result": {"id": 1, "is_bot": True, "username": "nazzel_vid_bot"}})
+        if method == "getUpdates":
+            batch = UPDATES.pop(0) if UPDATES else []
+            if not batch:
+                time.sleep(0.2)
+            return self._reply({"ok": True, "result": batch})
+        if method == "sendChatAction":
+            return self._reply({"ok": True, "result": True})
+        return self._reply({"ok": True, "result": {"message_id": len(SENT)}})
+
+    def do_GET(self):
+        self._reply({"ok": True, "result": {"id": 1, "is_bot": True, "username": "nazzel_vid_bot"}})
+
+
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close(); return port
+
+
+n = 0
+def chk(name, cond, info=""):
+    global n
+    n += 1
+    print(("PASS " if cond else "FAIL ") + name, "" if cond else str(info)[:400])
+    if not cond:
+        sys.exit(1)
+
+
+port = free_port()
+server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+work = tempfile.mkdtemp()
+
+# في CI مفيش yt-dlp مثبّت، وmedia.py بيعمله import على مستوى الملف. بنحط بديل بسيط عشان البوت يقوم،
+# والسويت مش بينزّل حاجة أصلًا فمش محتاج المحرك الحقيقي.
+try:
+    import yt_dlp  # noqa: F401
+except Exception:
+    stub = os.path.join(work, "stub")
+    os.makedirs(os.path.join(stub, "yt_dlp", "networking"), exist_ok=True)
+    open(os.path.join(stub, "yt_dlp", "__init__.py"), "w").write(
+        "import types\n"
+        "class YoutubeDL:\n"
+        "    def __init__(self, *a, **k): pass\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): return False\n"
+        "    def extract_info(self, *a, **k): return {}\n"
+        "utils = types.SimpleNamespace(UnsupportedError=Exception, DownloadError=Exception)\n"
+        "networking = types.SimpleNamespace(exceptions=types.SimpleNamespace(TransportError=Exception))\n"
+    )
+    open(os.path.join(stub, "yt_dlp", "networking", "__init__.py"), "w").write(
+        "import types\n"
+        "exceptions = types.SimpleNamespace(TransportError=Exception)\n")
+    os.environ["PYTHONPATH"] = stub + os.pathsep + os.environ.get("PYTHONPATH", "")
+
+env = dict(os.environ)
+env.update({
+    "TELEGRAM_BOT_TOKEN": TOKEN,
+    "TG_API_URL": "http://127.0.0.1:%d" % port,
+    "WORK_DIR": work,
+    "KEEP_FILES": "1",
+})
+env.pop("COOKIES_FILE", None)
+
+proc = subprocess.Popen([sys.executable, "video_bot/bot.py"], cwd=HERE, env=env,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+welcome = None
+deadline = time.time() + 40
+while time.time() < deadline:
+    for method, params in list(SENT):
+        if method == "sendMessage" and "أهلًا" in (params.get("text") or ""):
+            welcome = params
+            break
+    if welcome: break
+    if proc.poll() is not None: break
+    time.sleep(0.3)
+
+alive_after = proc.poll() is None
+out = ""
+try:
+    proc.terminate(); proc.wait(timeout=10)
+except Exception:
+    proc.kill()
+try:
+    out = proc.stdout.read()[-1500:]
+except Exception:
+    pass
+server.shutdown()
+
+chk("البوت قرأ الإعدادات وبدأ من غير ما يقع", "getMe" in [m for m, _ in SENT], out)
+chk("البوت سأل تليجرام عن التحديثات (اللوب شغال)", "getUpdates" in [m for m, _ in SENT], out)
+chk("/start اترد عليه برسالة الترحيب", welcome is not None, out)
+chk("والرد راح لنفس الشات", (welcome or {}).get("chat_id") in (str(CHAT), CHAT), welcome)
+chk("البوت فضل شغال بعد الرد (مش خرج)", alive_after, out)
+chk("مفيش أي ذكر لكوكيز في الرد", "كوكيز" not in json.dumps(welcome or {}, ensure_ascii=False), welcome)
+
+# نفس الرد من غير أي توكن لازم يفشل بسرعة وبوضوح (مش يفضل ساكت)
+env2 = dict(env); env2.pop("TELEGRAM_BOT_TOKEN", None); env2["BOT_TOKEN"] = ""
+p2 = subprocess.run([sys.executable, "video_bot/bot.py"], cwd=HERE, env=env2,
+                    capture_output=True, text=True, timeout=60)
+chk("من غير توكن البوت بيقف بكود فشل ورسالة واضحة", p2.returncode != 0 and "توكن" in (p2.stderr + p2.stdout), (p2.returncode, (p2.stdout + p2.stderr)[-300:]))
+
+print()
+print("checks: %d, failed: 0" % n)
+sys.stdout.flush()
+os._exit(0)
