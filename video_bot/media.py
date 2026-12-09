@@ -699,7 +699,19 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
                                  budget.cap if budget is not None else 0) from error
             raise _explain(error, platform, url, settings)
         if path is None:
-            continue
+            # yt-dlp سكت من غير استثناء ولا ملف. مع max_filesize متظبط (وهو متظبط
+            # طول ما فيه سقف طلب) السكوت معناه إن الحجم المعروف عدّى الباقي من
+            # السقف — المستخرِج العام مش بيعطي filesize في الميتاداتا، بس yt-dlp
+            # بيشوف الحجم من السيرفر وبيتخطى الملف. قبل كده كنا بنكمل الست محاولات
+            # ونرمي MediaError(no_file)، وdownload بتمسكها "continue"، فـstopped
+            # عمره ما بيبقى True والمستخدم مبياخدش أي ملاحظة إن السقف قطعه.
+            if budget is not None and budget.left() is not None:
+                if budget.spent > 0:
+                    raise _BudgetHit(budget.spent, budget.cap)
+                # أول ملف وأكبر من السقف كله: رسالة حجم وزرار محاولة، مش «مفيش ملف».
+                raise TooLarge(settings.max_bytes + 1, settings.max_bytes,
+                               url, is_local=settings.is_local)
+            raise MediaError(MESSAGES["no_file"])
         size = path.stat().st_size
         if size <= settings.max_bytes:
             item = _make_item(path, entry, platform, title, cand)
