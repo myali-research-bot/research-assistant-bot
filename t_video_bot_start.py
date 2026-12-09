@@ -162,7 +162,7 @@ chk("البوت بيظبط قايمة الأوامر مع كل تشغيل (مش 
 listed = json.loads(commands[0]["commands"]) if commands else []
 chk("/start أول أمر في القايمة", bool(listed) and listed[0]["command"] == "start", listed)
 chk("وكل أمر في القايمة للبوت فعلاً بيعرفه",
-    {item["command"] for item in listed} <= {"start", "help", "audio", "id"}, listed)
+    {item["command"] for item in listed} <= {"start", "help", "audio", "id", "ref"}, listed)
 chk("والقايمة فيها وصف لكل أمر",
     all(item.get("description") for item in listed), listed)
 

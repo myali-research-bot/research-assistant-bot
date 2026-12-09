@@ -909,7 +909,7 @@ chk("القرص قرب يتمتلي: بيرفض التنزيل برسالة مف
 
 # -------------------------------------- 28) قايمة الأوامر: /start بس
 chk("قايمة الأوامر: /start بس",
-    [c["command"] for c in vbot.COMMANDS] == ["start"], vbot.COMMANDS)
+    [c["command"] for c in vbot.COMMANDS] == ["start", "ref"], vbot.COMMANDS)
 _help_bot = FakeBot()
 vbot.handle(_help_bot, settings, {"chat": {"id": USER}, "from": {"id": USER}, "text": "/help"})
 chk("/help لسه بيرد لو المستخدم كتبه", bool(_help_bot.texts()), _help_bot.texts())
@@ -937,7 +937,8 @@ _markup = b_start.markups[0][1] if b_start.markups else ""
 _kb = json.loads(_markup)["keyboard"] if _markup else []
 _buttons = [b["text"] for row in _kb for b in row]
 chk("كيبورد /start فيه التلاتة بس للمستخدم العادي",
-    set(_buttons) == {vbot.BTN_START, vbot.BTN_REPORT, vbot.BTN_SHARE}, _buttons)
+    set(_buttons) == {vbot.BTN_START, vbot.BTN_REF, vbot.BTN_REPORT, vbot.BTN_SHARE},
+    _buttons)
 
 # -------------------------------------- 31) البلاغ بيوصل لصاحب البوت هو بس
 vbot._REPORT_PENDING.clear()

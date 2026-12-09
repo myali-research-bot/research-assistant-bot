@@ -115,9 +115,9 @@ before = store_snapshot()
 fake = FakeBot()
 say(fake, USER, "/ref")
 outs = [m["text"] for m in fake.to(USER)]
-chk("غير المالك بياخد رسالة عادية", outs == [vbot.NO_LINK], outs)
-chk("والرسالة مابتقولش إن فيه نظام إحالة",
-    not any(w in outs[0] for w in ("إحالة", "نقط", "ref_", "لينكك")), outs)
+chk("غير المالك بياخد شاشة الإحالة الحقيقية (الإطلاق حصل)",
+    len(outs) == 1 and "اكسب 100 جنيه" in outs[0], outs)
+chk("وشاشته حقيقية مش تجربة", "🧪" not in outs[0] and "النقط: 0 من 1000" in outs[0], outs)
 chk("ومافيش أي حالة تجربة اتفتحت", not vbot._DEMO, vbot._DEMO)
 
 fake = FakeBot()

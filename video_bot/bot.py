@@ -50,6 +50,7 @@ WELCOME = """أهلًا 👋
 HELP = """الأوامر:
 • ابعت اللينك لوحده — أنزّل الفيديو أو الصور أو الملف اللي فيه.
 • /audio <اللينك> — الصوت بس.
+• /ref — لينكك الخاص للمشاركة، ونقطك لحد 100 جنيه.
 • /id — رقم محادثتك.
 • /help — الرسالة دي.
 
@@ -62,6 +63,7 @@ HELP = """الأوامر:
 # لو حد كتبها، بس مش بتظهر في اللستة.
 COMMANDS = [
     {"command": "start", "description": "ابدأ من الأول: البوت بيعمل إيه"},
+    {"command": "ref", "description": "لينكك الخاص: شارك البوت واكسب 100 جنيه"},
 ]
 
 # يوتيوب متوقف مؤقتًا بقرار محمد: أي لينك يوتيوب يترد عليه بالرسالة دي فورًا.
@@ -88,9 +90,11 @@ BTN_BC_NO = "❌ إلغاء"
 # نظام المشاركة: كل مستخدم ليه لينك دعوة، والحساب الجديد بيتحسب لصاحب اللينك بعد أول
 # تنزيل ناجح. مخفي بالكامل (مفيش زرار في القايمة ولا إعلان ولا بث) لحد ما محمد يوافق.
 REF_PREFIX = "ref_"
-REF_INTRO = ("لينكك الخاص 👇\n"
-             "أي حساب جديد يفتحه ويدخل البوت بيتحسب لك.\n"
-             "الحساب بيتحسب لما ينزّل فيديو واحد بنجاح.")
+REF_INTRO = ("🤝 شارك البوت واكسب 100 جنيه\n"
+             "\n"
+             "الشرط بصراحة: الحساب لازم يكون جديد ولسه منزّلش من البوت قبل كده.\n"
+             "ولازم ينزّل فيديو واحد بنجاح عشان يتحسب لك.\n"
+             "1000 نقطة = 100 جنيه.")
 # النقط والسحب: ١٠٠٠ نقطة = ١٠٠ جنيه. النسب وقاعدة الإقفال في users_store
 # (POINT_PCT / POINT_MIN_REST) عشان تبقى في مكان واحد.
 BTN_PAYOUT = "💰 طلب سحب"
@@ -122,6 +126,7 @@ except Exception:             # noqa: BLE001 - لو مفيش tzdata: نفس ال
 BROADCAST_TTL = 600          # ثانية: معاينة البث بتبطل بعد ١٠ دقايق لو محدش أكّد
 CANCEL_WORDS = {"cancel", "الغاء", "إلغاء", "لا", "لأ", "وقف"}
 BTN_REPLY = "↩️ رد على بلاغ"
+BTN_REF = "💰 كسب المال"
 # اسم البوت الرسمي: بيتحدّث من getMe مع كل تشغيل، والثابت ده بديل لو النداء فشل.
 BOT_USERNAME = "nazzel_vid_bot"
 SHARE_TEXT = "بوت ينزّل أي فيديو أو صوت من لينك 👇"
@@ -965,7 +970,8 @@ def _ref_capture(settings, user_id, is_new, text: str) -> None:
 
 def _keyboard(settings, user_id) -> str:
     """الكيبورد الثابت: ٣ زراير لكل مستخدم، و٣ زيادة لصاحب البوت بس."""
-    rows = [[{"text": BTN_START}], [{"text": BTN_REPORT}, {"text": BTN_SHARE}]]
+    rows = [[{"text": BTN_START}], [{"text": BTN_REF}],
+            [{"text": BTN_REPORT}, {"text": BTN_SHARE}]]
     if _owner(settings) and user_id == _owner(settings):
         rows += [[{"text": BTN_STATS}, {"text": BTN_SEND}], [{"text": BTN_REPLY}]]
     return json.dumps({"keyboard": rows, "resize_keyboard": True}, ensure_ascii=False)
@@ -1207,11 +1213,7 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         bot.send_message(chat_id, WELCOME, reply_markup=_keyboard(settings, user_id))
         return
     if low.startswith("/ref"):
-        # أمر مخفي، ولصاحب البوت بس لحد الإطلاق. أي حد تاني بياخد رسالة عادية زي
-        # إن الأمر مش موجود، فمايعرفش إن فيه نظام إحالة أصلًا.
-        if not (_owner(settings) and user_id == _owner(settings)):
-            bot.send_message(chat_id, NO_LINK)
-            return
+        # مفتوح لكل المستخدمين من ١١:٤٣ م (محمد وافق على الإطلاق للكل).
         text_out, markup = _ref_view(settings, user_id)
         bot.send_message(chat_id, text_out, reply_markup=markup)
         return
@@ -1282,6 +1284,10 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
     # زراير الكيبورد الثابت: الضغط بيبعت نص، وبنترجمه لنفس الوظيفة
     if text == BTN_START:
         bot.send_message(chat_id, WELCOME, reply_markup=_keyboard(settings, user_id))
+        return
+    if text == BTN_REF:
+        text_out, markup = _ref_view(settings, user_id)
+        bot.send_message(chat_id, text_out, reply_markup=markup)
         return
     if text == BTN_SHARE:
         bot.send_message(chat_id, "ابعت البوت لأصحابك 👇", reply_markup=_share_markup())

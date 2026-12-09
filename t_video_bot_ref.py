@@ -206,29 +206,38 @@ chk("/ref ردّت على صاحب اللينك", len(texts) == 1, texts)
 chk("/ref فيها لينكه", "?start=ref_" + vbot._fp(SET, OWNER) in texts[0], texts)
 chk("/ref بتقول النقط من الهدف",
     "النقط: " in texts[0] and "من 1000" in texts[0] and "المؤهلين: 1" in texts[0], texts)
-chk("/ref مابتذكرش فلوس ولا مكافأة مالية",
-    not any(w in texts[0] for w in ("جنيه", "EGP", "مكافأة", "كاش")), texts)
-_link_part = texts[0].split("النقط:")[0]
-chk("/ref مابتذكرش رقم حساب في اللينك", str(OWNER) not in _link_part
-    and "ref_" + vbot._fp(SET, OWNER) in _link_part, _link_part)
+chk("/ref بتقول إن 1000 نقطة = 100 جنيه",
+    "1000 نقطة = 100 جنيه" in texts[0] and "اكسب 100 جنيه" in texts[0], texts)
+chk("/ref بتشرح شرط الحساب الجديد صراحة",
+    "حساب" in texts[0] and "جديد" in texts[0] and "لسه منزّلش" in texts[0], texts)
+chk("/ref بتقول إن التحصيل مش بمجرد الدخول",
+    "فيديو واحد بنجاح" in texts[0], texts)
+import re as _re
+_url = (_re.search(r"https://t\.me/\S+", texts[0]) or [""])[0]
+chk("/ref مابتذكرش رقم حساب في اللينك", str(OWNER) not in _url
+    and _url.endswith("?start=ref_" + vbot._fp(SET, OWNER)), _url)
 
-# ---------------------------------------------------------------- ٩) /ref مخفي عن أي حد غير المالك
+# ---------------------------------------------------------------- ٩) /ref مفتوحة لكل المستخدمين
 fake = FakeBot()
 say(fake, PEOPLE[0], "/ref")
 outs = [m["text"] for m in fake.to(PEOPLE[0])]
-chk("غير المالك بياخد رسالة عادية زي إن الأمر مش موجود", outs == [vbot.NO_LINK], outs)
-chk("والرسالة مابتقولش أي حاجة عن إحالة أو نقط",
-    not any(w in outs[0] for w in ("إحالة", "نقط", "لينكك", "ref_")), outs)
+chk("أي مستخدم بياخد شاشة الإحالة", len(outs) == 1 and "اكسب 100 جنيه" in outs[0], outs)
+chk("وفيها لينكه هو", "?start=ref_" + vbot._fp(SET, PEOPLE[0]) in outs[0], outs)
+chk("وشاشته بتوري نقطه هو (صفر)", "النقط: 0 من 1000" in outs[0], outs)
 
 # ---------------------------------------------------------------- ٩) مخفي: مفيش زرار ولا بث
 kb = json.loads(vbot._keyboard(SET, PEOPLE[1]))
 labels = [b["text"] for row in kb["keyboard"] for b in row]
-chk("مفيش زرار للمشاركة في الكيبورد",
-    not any("لينك" in lab or "ref_" in lab.lower() or "/ref" in lab for lab in labels), labels)
-chk("الكيبورد فضل ٣ زراير للمستخدم العادي",
-    labels == [vbot.BTN_START, vbot.BTN_REPORT, vbot.BTN_SHARE], labels)
+chk("زرار «كسب المال» في الكيبورد", vbot.BTN_REF in labels, labels)
+chk("نص الزرار «💰 كسب المال» من غير رقم ولا «شارك البوت»",
+    vbot.BTN_REF == "💰 كسب المال" and "100" not in vbot.BTN_REF
+    and "شارك" not in vbot.BTN_REF, vbot.BTN_REF)
+chk("والكيبورد فيه ٤ زراير للمستخدم العادي",
+    labels == [vbot.BTN_START, vbot.BTN_REF, vbot.BTN_REPORT, vbot.BTN_SHARE], labels)
 chk("مفيش بث اتبعت من الإحالات", not (getattr(vbot, "_BROADCAST_PENDING", {}) or {}), "")
-chk("الترحيب مافيهوش كلام عن الإحالات أو اللينك",
-    "ref_" not in vbot.WELCOME and "لينكك" not in vbot.WELCOME, vbot.WELCOME[:200])
+chk("الترحيب مافيهوش لينك إحالة",
+    "ref_" not in vbot.WELCOME, vbot.WELCOME[:200])
+chk("زرار «كسب المال» بيفتح نفس شاشة الإحالة",
+    (lambda fb: (say(fb, PEOPLE[1], vbot.BTN_REF), "?start=ref_" in fb.to(PEOPLE[1])[0]["text"])[1])(FakeBot()), "")
 
 print("\n%d checks passed" % n)
