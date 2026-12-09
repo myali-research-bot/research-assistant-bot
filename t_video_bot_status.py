@@ -1602,13 +1602,25 @@ media._extract = _real_extract60
 media._run_download = _real_run60
 
 # -------------------------------------- 61) سعة الناس ٤ حتى لو مفيش مالك متظبط
+# اختبارات فوق سايبة futures ممكن تكون لسه بتقفل: بنستنى لحد ٣ ثواني لحد ما كل السلوتات ترجع،
+# وبنسجّل أكبر عدد وصلناه (السعة الحقيقية) بدل ما نقيس لحظة عشوائية.
 _held61 = 0
-while vbot._BUSY.acquire(blocking=False):
-    _held61 += 1
+for _attempt61 in range(30):
+    _got61 = 0
+    while vbot._BUSY.acquire(blocking=False):
+        _got61 += 1
+    for _ in range(_got61):
+        vbot._BUSY.release()
+    _held61 = max(_held61, _got61)
+    if _held61 >= vbot.MAX_PARALLEL_DOWNLOADS:
+        break
+    time.sleep(0.1)
 chk("سعة سلوتات الناس ٤ مش ٣ لما مفيش مالك",
     _held61 == vbot.MAX_PARALLEL_DOWNLOADS, _held61)
-for _ in range(_held61):
-    vbot._BUSY.release()
+chk("ومفيش سلوت زيادة مهدور لمستخدم عادي",
+    vbot._slot(replace(settings, owner_id=0), 12345) is vbot._BUSY, "slot")
+chk("وصاحب البوت عنده سلوت لوحده",
+    vbot._slot(settings, OWNER) is vbot._OWNER_BUSY, "owner slot")
 
 print()
 print("checks: %d, failed: 0" % n)
