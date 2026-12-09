@@ -482,7 +482,7 @@ finally:
 _orig_run = media._run_download
 
 
-def _fake_run(entry, cand, settings):
+def _fake_run(entry, cand, settings, budget=None):
     size = 2 * 1048576 if (cand.height or 0) >= 2160 else 400 * 1024
     target = WORK / ("cap-%s.mp4" % cand.height)
     with open(target, "wb") as handle:
@@ -547,7 +547,7 @@ media._extract = lambda url, st: {"id": "x", "title": "t", "formats": [
 _orig_run2 = media._run_download
 _ok_file = WORK / "ok-audio.mp4"
 _ok_file.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
-media._run_download = lambda entry, cand, st: _ok_file
+media._run_download = lambda entry, cand, st, budget=None: _ok_file
 try:
     media.download("https://example.com/p", settings, mode="audio")
 except media.MediaError:
@@ -562,7 +562,7 @@ _runs = {"n": 0}
 _orig_run3 = media._run_download
 
 
-def _counting_run(entry, cand, settings):
+def _counting_run(entry, cand, settings, budget=None):
     _runs["n"] += 1
     target = WORK / ("est-%s.mp4" % cand.height)
     with open(target, "wb") as handle:
@@ -1322,7 +1322,15 @@ def _many_entries(count=10, size=4 * MB54):
     return extract
 
 
-def _fake_run54(entry, cand, st):
+def _hook54(status, budget):
+    """بينادي الهوك بالشكل اللي الموديول بيقبله: قديم معامل واحد، جديد مع ميزانية الطلب."""
+    try:
+        media._progress_hook(status, budget)
+    except TypeError:
+        media._progress_hook(status)
+
+
+def _fake_run54(entry, cand, st, budget=None):
     """بينزّل زي yt-dlp: بيكتب على القرص وbetweenده الهوك الحقيقي مع كل جزء."""
     path = Path(st.work_dir) / f"dl54-{entry['id']}-{os.urandom(3).hex()}.mp4"
     size = int((entry.get("formats") or [{}])[0].get("filesize") or 0)
@@ -1334,8 +1342,8 @@ def _fake_run54(entry, cand, st):
             written += step
             _written54["disk"] += step
             _written54["peak"] = max(_written54["peak"], _written54["disk"])
-            media._progress_hook({"status": "downloading", "downloaded_bytes": written,
-                                  "total_bytes": size, "filename": str(path)})
+            _hook54({"status": "downloading", "downloaded_bytes": written,
+                     "total_bytes": size, "filename": str(path)}, budget)
     return path
 
 
@@ -1421,7 +1429,7 @@ def _many_direct57(count=10, size=4 * MB54):
     return extract
 
 
-def _fake_run57(entry, cand, st):
+def _fake_run57(entry, cand, st, budget=None):
     """نفس اللي yt-dlp بيعمله مع max_filesize: بيرفض الملف من غير ما يكتب حاجة."""
     _calls57["n"] += 1
     size = int(entry.get("filesize") or 0)
@@ -1447,6 +1455,160 @@ chk("والمستخدم اتقاله إن ٦ ملفات اتسابوا (مش س�
 chk("ومفيش محاولات تنزيل زيادة على السيرفر", _calls57["n"] == 4, _calls57["n"])
 media._extract = _real_extract57
 media._run_download = _real_run57
+
+# -------------------------------------- 58) ميزانية لكل طلب: طلبين متوازيين مابياكلوش من بعض
+_evA58 = threading.Event()
+_evGo58 = threading.Event()
+_resA58 = {}
+
+
+def _extract58(url, st):
+    if "@a/" in url:
+        return {"entries": [{"id": "a1", "title": "A", "duration": 10,
+                             "formats": [{"format_id": "h", "url": "https://cdn.example.com/a.mp4",
+                                          "vcodec": "avc1", "acodec": "aac", "ext": "mp4",
+                                          "height": 720, "filesize": int(4.5 * MB54),
+                                          "tbr": 400}]}]}
+    return {"entries": [
+        {"id": f"b{i}", "title": f"B{i}", "duration": 10,
+         "formats": [{"format_id": "h", "url": f"https://cdn.example.com/b{i}.mp4",
+                      "vcodec": "avc1", "acodec": "aac", "ext": "mp4",
+                      "height": 480, "filesize": int(3.6 * MB54), "tbr": 300}]}
+        for i in range(5)]}
+
+
+def _run58(entry, cand, st, budget=None):
+    size = int((entry.get("formats") or [{}])[0].get("filesize") or 0)
+    if entry["id"] == "a1":
+        _evA58.set()          # A بدا التنزيل وقبل ما يكتب: B هيشتغل دلوقتي
+        _evGo58.wait(15)
+    path = Path(st.work_dir) / f"c58-{entry['id']}-{os.urandom(3).hex()}.mp4"
+    written = 0
+    with open(path, "wb") as handle:
+        while written < size:
+            step = min(CHUNK54, size - written)
+            handle.write(b"x" * step)
+            written += step
+            _hook54({"status": "downloading", "downloaded_bytes": written,
+                     "total_bytes": size}, budget)
+    return path
+
+
+_real_extract58 = media._extract
+_real_run58 = media._run_download
+media._extract = _extract58
+media._run_download = _run58
+st58 = replace(settings, work_dir=WORK, max_items=10, max_bytes=5 * MB54,
+               max_total_bytes=18 * MB54)
+
+
+def _run_a58():
+    try:
+        _resA58["items"] = media.download("https://www.tiktok.com/@a/video/1", st58, "auto")
+    except Exception as error:  # noqa: BLE001
+        _resA58["error"] = error
+
+
+_th58 = threading.Thread(target=_run_a58)
+_th58.start()
+_evA58.wait(15)                       # A واقف جوّه التنزيل
+_itemsB58 = media.download("https://www.tiktok.com/@b/video/2", st58, "auto")
+_evGo58.set()
+_th58.join(20)
+chk("طلب A نزل عادي وهو مش دافع من سقف طلب B",
+    "items" in _resA58 and len(_resA58["items"]) == 1,
+    _resA58.get("error") or _resA58.get("items"))
+chk("طلب B كمّل ألبومه كامل (١٨ ميجا في سقفه)",
+    len(_itemsB58) == 5, len(_itemsB58))
+media._extract = _real_extract58
+media._run_download = _real_run58
+
+# -------------------------------------- 59) ملف أكبر من سقف الطلب: رسالة الحجم مش «مش قادر»
+_real_extract59 = media._extract
+_real_run59 = media._run_download
+
+
+def _extract59(url, st):
+    # من غير filesize: yt-dlp هو اللي هيكتشف الحجم، والهوك هو اللي هيوقفه
+    return {"entries": [{"id": "big", "title": "كبير", "duration": 10,
+                         "formats": [{"format_id": "h", "url": "https://cdn.example.com/big.mp4",
+                                      "vcodec": "avc1", "acodec": "aac", "ext": "mp4",
+                                      "height": 1080, "tbr": 900}]}]}
+
+
+def _run59(entry, cand, st, budget=None):
+    path = Path(st.work_dir) / f"c59-{os.urandom(3).hex()}.mp4"
+    size = int(30 * MB54)          # أكبر من سقف الطلب (٢٠)
+    written = 0
+    with open(path, "wb") as handle:
+        while written < size:
+            step = min(CHUNK54, size - written)
+            handle.write(b"x" * step)
+            written += step
+            _hook54({"status": "downloading", "downloaded_bytes": written,
+                     "total_bytes": size}, budget)
+    return path
+
+
+media._extract = _extract59
+media._run_download = _run59
+st59 = replace(settings, work_dir=WORK, max_items=10, max_bytes=49 * MB54,
+               max_total_bytes=20 * MB54)
+try:
+    media.download("https://www.tiktok.com/@x/video/59", st59, "auto")
+    _err59 = None
+except Exception as error:  # noqa: BLE001
+    _err59 = error
+chk("ملف أكبر من سقف الطلب بيطلع رسالة الحجم مش «مش قادر أنزّل»",
+    isinstance(_err59, media.TooLarge) and "ميجا" in _err59.user_message,
+    type(_err59).__name__ + ": " + getattr(_err59, "user_message", ""))
+media._extract = _real_extract59
+media._run_download = _real_run59
+
+# -------------------------------------- 60) ألبوم: السبب اللي بيتقال هو السبب الحقيقي
+_real_extract60 = media._extract
+_real_run60 = media._run_download
+
+
+def _extract60(url, st):
+    return {"entries": [
+        {"id": "s1", "title": "صغير", "duration": 10,
+         "formats": [{"format_id": "h", "url": "https://cdn.example.com/s1.mp4",
+                      "vcodec": "avc1", "acodec": "aac", "ext": "mp4", "height": 480,
+                      "filesize": int(4 * MB54), "tbr": 300}]},
+        {"id": "s2", "title": "أكبر من حد الملف", "duration": 10,
+         "formats": [{"format_id": "h", "url": "https://cdn.example.com/s2.mp4",
+                      "vcodec": "avc1", "acodec": "aac", "ext": "mp4", "height": 480,
+                      "filesize": int(10 * MB54), "tbr": 300}]}]}
+
+
+def _run60(entry, cand, st, budget=None):
+    size = int((entry.get("formats") or [{}])[0].get("filesize") or 0)
+    path = Path(st.work_dir) / f"c60-{entry['id']}-{os.urandom(3).hex()}.mp4"
+    with open(path, "wb") as handle:
+        handle.write(b"x" * size)
+    return path
+
+
+media._extract = _extract60
+media._run_download = _run60
+st60 = replace(settings, work_dir=WORK, max_items=10, max_bytes=5 * MB54,
+               max_total_bytes=18 * MB54)
+_items60 = media.download("https://www.tiktok.com/@x/video/60", st60, "auto")
+_note60 = _items60[0].note if _items60 else ""
+chk("ألبوم: الملف التاني عدّى حد الملف، والملاحظة بتقول حد الإرسال مش سقف الطلب",
+    len(_items60) == 1 and "حد الإرسال" in _note60 and "سقف" not in _note60, repr(_note60))
+media._extract = _real_extract60
+media._run_download = _real_run60
+
+# -------------------------------------- 61) سعة الناس ٤ حتى لو مفيش مالك متظبط
+_held61 = 0
+while vbot._BUSY.acquire(blocking=False):
+    _held61 += 1
+chk("سعة سلوتات الناس ٤ مش ٣ لما مفيش مالك",
+    _held61 == vbot.MAX_PARALLEL_DOWNLOADS, _held61)
+for _ in range(_held61):
+    vbot._BUSY.release()
 
 print()
 print("checks: %d, failed: 0" % n)

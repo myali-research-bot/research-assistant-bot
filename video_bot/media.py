@@ -266,37 +266,42 @@ class _BudgetHit(Exception):
         super().__init__(f"budget: wrote {written} of {cap}")
 
 
-# ميزانية القرص للطلب كله. السقف القديم كان بيتطبق بعد ما كل الملفات تتنزّل،
-# فالذروة على القرص كانت عدد الملفات × سقف الملف (صفحة ١٠ لينكات × ٤٠ ميجا = ٤٠٠ ميجا
-# وسقف ٢٠٠). دلوقتي السقف بيتحسب في _progress_hook وقت التنزيل نفسه.
-_BUDGET = {"cap": 0, "spent": 0}
+# ميزانية الطلب: كائن بيتعمل جوه download وبيتبعت للهوك وللتنزيل. مفيش أي حالة
+# مشتركة بين الطلبات: قبل كده كانت dict عامة، فمستخدم بينزّل ألبوم ١٨٠ ميجا كان
+# بياكل من سقف مستخدم تاني في نفس اللحظة (وترفض له ملف ٤٥ ميجا على حد ٥٠)،
+# والعكس: طلب جديد كان بيصفّر عدّاد طلب شغال فالملفات تتعدى السقف على القرص.
+class _Budget:
+    """سقف الطلب الواحد: الباقي منه بيتقسم على الملفات، والعدّاد بتاعه لوحده."""
+
+    def __init__(self, cap: int):
+        self.cap = int(cap or 0)
+        self.spent = 0
+        self._lock = threading.Lock()
+
+    def left(self) -> int | None:
+        if not self.cap:
+            return None
+        return max(0, self.cap - self.spent)
+
+    def check(self, downloaded: int) -> None:
+        """بيتنادى من الهوك مع كل جزء: أي تجاوز للسقف بيوقف التنزيل فورًا."""
+        if not self.cap:
+            return
+        with self._lock:
+            written = self.spent + int(downloaded or 0)
+        if written > self.cap:
+            raise _BudgetHit(written, self.cap)
 
 
-def _budget_start(cap: int) -> None:
-    _BUDGET["cap"] = int(cap or 0)
-    _BUDGET["spent"] = 0
-
-
-def _budget_left() -> int | None:
-    """الباقي من السقف الكلي، أو None لو مفيش سقف."""
-    cap = _BUDGET["cap"]
-    if not cap:
-        return None
-    return max(0, cap - _BUDGET["spent"])
-
-
-def _progress_hook(status):
-    """yt-dlp بينده ده كل شوية: لو عدّينا المهلة أو السقف الكلي بنوقف التنزيل فورًا."""
+def _progress_hook(status, budget: _Budget | None = None):
+    """yt-dlp بينده ده كل شوية: لو عدّينا المهلة أو سقف الطلب بنوقف التنزيل فورًا."""
     if (status or {}).get("status") == "downloading":
         _check_deadline()
-        cap = _BUDGET["cap"]
-        if cap:
-            written = _BUDGET["spent"] + int((status or {}).get("downloaded_bytes") or 0)
-            if written > cap:
-                raise _BudgetHit(written, cap)
+        if budget is not None:
+            budget.check(int((status or {}).get("downloaded_bytes") or 0))
 
 
-def _params(settings, **extra):
+def _params(settings, budget: _Budget | None = None, **extra):
     params = {
         "quiet": True,
         "no_warnings": True,
@@ -310,11 +315,12 @@ def _params(settings, **extra):
         "trim_file_name": 60,
         "noplaylist": False,
         "ignoreerrors": False,
-        "progress_hooks": [_progress_hook],
+        # الهوك بياخد ميزانية الطلب اللي جوه الـclosure: مفيش متغير عام.
+        "progress_hooks": [(lambda status: _progress_hook(status, budget))],
         # اختيار الجودة صريح: أعلى فيديو + أعلى صوت، مدموجين. مفيش أي default منخفض يتحسب.
         "format": "bv*+ba/b",
     }
-    left = _budget_left()
+    left = budget.left() if budget is not None else None
     if left is not None:
         # yt-dlp بيرفض يبدأ ملف أكبر من الباقي من السقف (لما الحجم معروف قبل التنزيل)،
         # فمش بنكتب ملف كبير على القرص عشان نمسحه بعدين.
@@ -360,8 +366,8 @@ def download(url: str, settings, mode: str = "auto",
     """
     audio_only = mode == "audio"
     _set_deadline(deadline_seconds)
-    # ميزانية الطلب كله: بتتحسب لكل المسارات (yt-dlp، الملف المباشر، وصفحة الميديا).
-    _budget_start(int(getattr(settings, "max_total_bytes", 0) or 0))
+    # ميزانية الطلب: كائن جديد لكل طلب، بيتنقل للهوك وللتنزيل — مفيش حالة مشتركة.
+    budget = _Budget(int(getattr(settings, "max_total_bytes", 0) or 0))
     check_url(url)   # أي لينك داخلي أو سكيم غريب بيترفض قبل أي محاولة
     platform = detect(url)
     info = None
@@ -404,26 +410,34 @@ def download(url: str, settings, mode: str = "auto",
     items: list[Item] = []
     total = 0
     stopped = False
+    stop_reason = ""
     for entry in entries:
         _guard_entry(entry)
-        # السقف الكلي بيتقسّم على الملفات: كل ملف بياخد الباقي بس، فمفيش ملف
+        # سقف الطلب بيتقسّم على الملفات: كل ملف بياخد الباقي بس، فمفيش ملف
         # بيتنزّل بحجمه الكامل وهو أصغر من إنه يدخل السقف أصلًا.
         per = settings
-        left = _budget_left()
+        left = budget.left()
         if left is not None:
             if left <= 0:
-                stopped = True
+                stopped, stop_reason = True, "cap"
                 break
             per = replace(settings, max_bytes=min(settings.max_bytes, left))
         try:
-            got = _download_entry(entry, per, platform, mode, url)
-        except _BudgetHit:
-            stopped = True
+            got = _download_entry(entry, per, platform, mode, url, budget)
+        except _BudgetHit as hit:
+            if not items:
+                # ملف واحد أكبر من سقف الطلب كله: رسالة الحجم الحقيقية، مش
+                # «مش قادر أنزّل أي حاجة» من غير زرار محاولة.
+                raise TooLarge(hit.written, budget.cap, url,
+                               is_local=settings.is_local) from hit
+            stopped, stop_reason = True, "cap"
             break
         except TooLarge:
             if not items:
-                raise          # أول ملف أكبر من السقف: نفس رسالة الحجم الواضحة
-            stopped = True     # الباقي مش داخل السقف: بنسلّم اللي دخل
+                raise          # أول ملف أكبر من حد الإرسال: رسالة الحجم الواضحة
+            # السبب الحقيقي: حد الملف هو اللي وقفنا، ولا الباقي من سقف الطلب؟
+            stop_reason = "file" if per.max_bytes >= settings.max_bytes else "cap"
+            stopped = True
             break
         except MediaError:
             if len(entries) == 1:
@@ -431,13 +445,16 @@ def download(url: str, settings, mode: str = "auto",
             continue
         items.extend(got)
         total += sum(int(item.size or 0) for item in got)
-        _BUDGET["spent"] = total
+        budget.spent = total
     if not items:
         raise MediaError(MESSAGES["nothing"])
-    cap = _BUDGET["cap"]
-    if stopped and cap and len(items) < len(entries):
-        note = (f"وقفت عند {len(items)} من {len(entries)} ملف ({_mb(total)} ميجا) "
-                f"لأن الطلب كله بيعدي سقف {_mb(cap)} ميجا في المرة")
+    if stopped and len(items) < len(entries):
+        if stop_reason == "file":
+            note = (f"وقفت عند {len(items)} من {len(entries)} ملف: الملف اللي بعده أكبر "
+                    f"من حد الإرسال ({_mb(settings.max_bytes)} ميجا)")
+        else:
+            note = (f"وقفت عند {len(items)} من {len(entries)} ملف ({_mb(total)} ميجا) "
+                    f"لأن الطلب كله بيعدي سقف {_mb(budget.cap)} ميجا في المرة")
         first = items[0]
         first.note = (first.note + " — " + note) if first.note else note
     return _finish(items, mode, settings)
@@ -592,7 +609,8 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
 
 
 # --------------------------------------------------------------------------- التنزيل
-def _run_download(entry: dict, cand: Candidate, settings) -> Path | None:
+def _run_download(entry: dict, cand: Candidate, settings,
+                  budget: _Budget | None = None) -> Path | None:
     """تنزيل نسخة واحدة في مجلد مؤقت خاص بالطلب.
 
     المجلد المشترك كان بيخلّي طلبين لنفس الفيديو يتخانقوا على نفس الاسم: واحد ياخد ملف
@@ -611,7 +629,7 @@ def _run_download(entry: dict, cand: Candidate, settings) -> Path | None:
             if entry.get(key):
                 check_url(entry[key])
     tmp = Path(tempfile.mkdtemp(dir=settings.work_dir, prefix="job-"))
-    params = _params(settings, format=cand.fmt, merge_output_format=cand.merge,
+    params = _params(settings, budget, format=cand.fmt, merge_output_format=cand.merge,
                      outtmpl=str(tmp / "%(id).50s.%(ext)s"))
     try:
         with yt_dlp.YoutubeDL(params) as ydl:
@@ -642,7 +660,7 @@ def _run_download(entry: dict, cand: Candidate, settings) -> Path | None:
 
 
 def _download_entry(entry: dict, settings, platform: Platform, mode: str,
-                    url: str) -> list[Item]:
+                    url: str, budget: _Budget | None = None) -> list[Item]:
     audio_only = mode == "audio"
     title = (entry.get("title") or entry.get("description") or "").strip() or platform.name_ar
 
@@ -668,16 +686,17 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
     smallest: int | None = None
     for index, cand in enumerate(fits[:6]):
         try:
-            path = _run_download(entry, cand, settings)
+            path = _run_download(entry, cand, settings, budget)
         except _BudgetHit:
             raise
         except MediaError:
             raise
         except Exception as error:  # noqa: BLE001
             # yt-dlp بيرمي خطأ لما max_filesize يمنع الملف: ده مش فشل لينك، ده السقف خلص.
-            left = _budget_left()
+            left = budget.left() if budget is not None else None
             if (left is not None and left <= 0) or "max-filesize" in str(error).lower():
-                raise _BudgetHit(_BUDGET["spent"], _BUDGET["cap"]) from error
+                raise _BudgetHit(budget.spent if budget is not None else 0,
+                                 budget.cap if budget is not None else 0) from error
             raise _explain(error, platform, url, settings)
         if path is None:
             continue

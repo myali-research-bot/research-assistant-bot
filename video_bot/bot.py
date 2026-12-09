@@ -129,14 +129,14 @@ _REPORT_HOUR: list[float] = []
 _REPORT_WARNED: dict[int, float] = {}
 # المالك مستني يكتب: owner_id => ("send" | "reply", token)
 _OWNER_PENDING: dict[int, tuple[str, str]] = {}
-MAX_PARALLEL_DOWNLOADS = 4      # نفس عدد عمال _TIMED
-_TIMED = ThreadPoolExecutor(max_workers=MAX_PARALLEL_DOWNLOADS)
-# مش بنستنى دور: لو الأربعة مشغولين، الطلب بيترفض فورًا برسالة مفهومة.
+MAX_PARALLEL_DOWNLOADS = 4      # عدد سلوتات الناس (والسلوت المحجوز للمالك زيادة عليه)
+# عمال التنزيل: واحد أكتر من السلوتات، عشان السلوت المحجوز للمالك يلاقي عامل يشتغل عليه.
+_TIMED = ThreadPoolExecutor(max_workers=MAX_PARALLEL_DOWNLOADS + 1)
+# مش بنستنى دور: لو السلوتات مشغولة، الطلب بيترفض فورًا برسالة مفهومة.
 # قبل كده كان الـfuture بيستنى سلوت فاضي، والمهلة بتتحسب وهو مستني، فيطلع "مهلة" كاذبة.
-# سلوتات الناس: واحد أقل من الإجمالي، وسلوت زيادة محجوز لصاحب البوت.
-# من غير الحجز ده مستخدمين غرباء بيسدّوا كل السلوتات (كل واحد تنزيلين) ويمنعوا
-# صاحب البوت نفسه من إنه ينزّل أي حاجة.
-_BUSY = threading.Semaphore(max(1, MAX_PARALLEL_DOWNLOADS - 1))
+# سعة الناس تفضل ٤ لو مفيش مالك متظبط، والمالك بياخد سلوت محجوز زيادة عليها
+# (_OWNER_BUSY). قبل كده كانت سعة الناس ٣ حتى لو مفيش مالك خالص.
+_BUSY = threading.Semaphore(MAX_PARALLEL_DOWNLOADS)
 _OWNER_BUSY = threading.Semaphore(1)
 # تنزيلات كل مستخدم شغالة دلوقتي: مستخدم واحد ماياخدش كل السلوتات.
 _ACTIVE: dict[int, int] = {}
