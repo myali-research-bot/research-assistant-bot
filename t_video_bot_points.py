@@ -227,7 +227,14 @@ chk("رقم مش مصري بيترفض", vbot._wallet_clean("0551234567") == "",
 
 # ---------------------------------------------------------------- ٧) الطلب بيوصل لمحمد بالأزرار
 fake = FakeBot()
-say(fake, REFERRER, "01012345678")
+_flushed = []
+_saved_flush = users_store.flush
+users_store.flush = lambda settings, force=False: (_flushed.append(bool(force)), True)[1]
+try:
+    say(fake, REFERRER, "01012345678")
+finally:
+    users_store.flush = _saved_flush
+chk("طلب السحب بيتحفظ في الستور فورًا (force)", _flushed == [True], _flushed)
 owner_msgs = [m for m in fake.to(OWNER) if "طلب سحب جديد" in m["text"]]
 chk("محمد استلم رسالة الطلب", len(owner_msgs) == 1, owner_msgs)
 msg = owner_msgs[0]["text"] if owner_msgs else ""

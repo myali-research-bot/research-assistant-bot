@@ -240,6 +240,17 @@ chk("الترحيب مافيهوش لينك إحالة",
 chk("زرار «كسب المال» بيفتح نفس شاشة الإحالة",
     (lambda fb: (say(fb, PEOPLE[1], vbot.BTN_REF), "?start=ref_" in fb.to(PEOPLE[1])[0]["text"])[1])(FakeBot()), "")
 
+# ---------------------------------------------------------------- ٩ب) الربط بيتحفظ فورًا
+reset()
+_flushed = []
+_saved_flush = users_store.flush
+users_store.flush = lambda settings, force=False: (_flushed.append(bool(force)), True)[1]
+try:
+    say(FakeBot(), 6100, "/start ref_" + vbot._fp(SET, OWNER))
+finally:
+    users_store.flush = _saved_flush
+chk("ربط الإحالة بيتحفظ في الستور فورًا (force)", _flushed == [True], _flushed)
+
 # ---------------------------------------------------------------- ١٠) حظر البوت أو مسح الشات
 # رقم تليجرام ثابت، والحظر أو مسح الشات مابيغيّروش الرقم ومابيشيلوش الحساب من الستور
 # (مفيش أي دالة بتحذف مستخدم). فأول ما يرجع، remember() بترجع False و_ref_capture

@@ -918,6 +918,10 @@ def _wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> Non
         bot.send_message(chat_id, WALLET_DUP)
         return
     bot.send_message(chat_id, WALLET_SAVED)
+    try:
+        users_store.flush(settings, force=True)   # الطلب يعيش لو الرن اتقفل
+    except Exception:  # noqa: BLE001
+        log.warning("حفظ طلب السحب فورًا فشل", exc_info=True)
     owner = _owner(settings)
     if not owner:
         return
@@ -966,6 +970,12 @@ def _ref_capture(settings, user_id, is_new, text: str) -> None:
         return
     if users_store.note_ref(settings, user_id, referrer):
         log.info("إحالة: حساب جديد اتربط بصاحب لينك (fp=%s)", _fp(settings, referrer))
+        # كتابة فورية: الربط لازم يعيش لو الرن اتقفل قبل دورة الحفظ (٥ دقايق). من غير
+        # كده حساب جديد يقدر يرجع بعد restart وياخد إحالة تانية.
+        try:
+            users_store.flush(settings, force=True)
+        except Exception:  # noqa: BLE001 - الحفظ عمره ما يوقف رسالة
+            log.warning("حفظ الإحالة فورًا فشل", exc_info=True)
 
 
 def _keyboard(settings, user_id) -> str:
