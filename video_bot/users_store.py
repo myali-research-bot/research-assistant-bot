@@ -239,3 +239,66 @@ def flush(settings, force: bool = False) -> bool:
         return False
     _LAST_FLUSH = now
     return True
+
+
+# --------------------------------------------------------------------- الإحالات
+# محمد عايز مكافأة على المشاركة، والشرط إننا مانكافئش على «المشاركة» نفسها (تليجرام
+# مابيبعتش للبوت عدّاد مشاركات، فالحسابات الوهمية بتاخدها ببلاش)، نكافئ على حسابات
+# جداد دخلوا من لينك حد واستخدموا البوت فعلًا. الطبقة دي مخفية: مفيش زرار ولا بث،
+# والأرقام بتتقرا من أمر /ref بس.
+
+def note_ref(settings, user_id, referrer_id) -> bool:
+    """بيربط حساب جديد بصاحب لينك واحد. True لو الربط اتحفظ.
+
+    الشروط كلها بتمنع الغش بأبسط شكل:
+      - صاحب اللينك لازم يكون في الستور قبل كده.
+      - الحساب ميتحسبش لنفسه.
+      - حساب واحد لصاحب لينك واحد، وأول واحد يفوز (مفيش تبديل بعد كده).
+    """
+    if not user_id or not referrer_id:
+        return False
+    uid, rid = int(user_id), int(referrer_id)
+    if uid == rid:
+        return False
+    now = int(time.time())
+    with _LOCK:
+        if rid not in _USERS:
+            return False
+        entry = _USERS.setdefault(uid, {})
+        if entry.get("ref"):
+            return False
+        entry["ref"] = rid
+        entry["ref_ts"] = now
+        owner = _USERS.setdefault(rid, {})
+        owner["refs_new"] = int(owner.get("refs_new") or 0) + 1
+        snapshot = dict(_USERS)
+    _write_cache(settings, snapshot)
+    return True
+
+
+def note_ref_qualified(settings, user_id) -> bool:
+    """أول تنزيل ناجح لحساب جاي من لينك: الإحالة بتتأهل لصاحب اللينك مرة واحدة بس."""
+    if not user_id:
+        return False
+    uid = int(user_id)
+    now = int(time.time())
+    with _LOCK:
+        entry = _USERS.get(uid) or {}
+        rid = entry.get("ref")
+        if not rid or entry.get("ref_ok"):
+            return False
+        entry["ref_ok"] = now
+        owner = _USERS.setdefault(int(rid), {})
+        owner["refs_ok"] = int(owner.get("refs_ok") or 0) + 1
+        snapshot = dict(_USERS)
+    _write_cache(settings, snapshot)
+    return True
+
+
+def ref_stats(user_id) -> dict:
+    """أرقام الإحالة اللي المستخدم بيشوفها: دخلوا من لينكه، ومنهم كام اتأهل."""
+    with _LOCK:
+        entry = dict(_USERS.get(int(user_id)) or {})
+    return {"new": int(entry.get("refs_new") or 0),
+            "ok": int(entry.get("refs_ok") or 0),
+            "referred": bool(entry.get("ref"))}

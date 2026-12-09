@@ -82,6 +82,14 @@ BTN_STATS = "📊 إحصائيات"
 BTN_SEND = "📣 إرسال رسالة"
 BTN_BC_OK = "✅ ابعت للكل"
 BTN_BC_NO = "❌ إلغاء"
+
+# نظام المشاركة: كل مستخدم ليه لينك دعوة، والحساب الجديد بيتحسب لصاحب اللينك بعد أول
+# تنزيل ناجح. مخفي بالكامل (مفيش زرار في القايمة ولا إعلان ولا بث) لحد ما محمد يوافق.
+REF_PREFIX = "ref_"
+REF_GOAL = 15            # ١٥ حساب مؤهل = هدف المشاركة
+REF_INTRO = ("لينكك الخاص 👇\n"
+             "أي حساب جديد يفتحه ويدخل البوت بيتحسب لك.\n"
+             "الحساب بيتحسب لما ينزّل فيديو واحد بنجاح.")
 BROADCAST_TTL = 600          # ثانية: معاينة البث بتبطل بعد ١٠ دقايق لو محدش أكّد
 CANCEL_WORDS = {"cancel", "الغاء", "إلغاء", "لا", "لأ", "وقف"}
 BTN_REPLY = "↩️ رد على بلاغ"
@@ -619,6 +627,13 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
             users_store.note_bytes(settings, user_id or chat_id, sent_mb)
         except Exception:  # noqa: BLE001 - العدّاد عمره ما يوقف تسليم
             log.warning("تسجيل الميجا فشل", exc_info=True)
+    if sent is not False:
+        # الإحالة بتتأهل بأول تنزيل ناجح فعلًا، مش بمجرد ما الحساب يدخل. مفيش أي
+        # رسالة بتطلع لصاحب اللينك من هنا: النظام مخفي لحد ما محمد يوافق عليه.
+        try:
+            users_store.note_ref_qualified(settings, user_id or chat_id)
+        except Exception:  # noqa: BLE001 - العدّاد عمره ما يوقف تسليم
+            log.warning("تسجيل إحالة مؤهلة فشل", exc_info=True)
     note("تم" if sent is not False else "فشل", "" if sent is not False else "تليجرام رفض الإرسال",
          item=first)
     if first is not None and first.note and first.kind != "photo":
@@ -668,6 +683,58 @@ def _share_link() -> str:
     """رابط المشاركة الرسمي بتاع تليجرام: المستخدم بيبعته لأصحابه بنفسه."""
     target = quote("https://t.me/" + BOT_USERNAME, safe="")
     return "https://t.me/share/url?url=%s&text=%s" % (target, quote(SHARE_TEXT, safe=""))
+
+
+def _ref_link(settings, user_id) -> str:
+    """لينك دعوة خاص بكل مستخدم: t.me/<البوت>?start=ref_<كود>.
+
+    الكود بصمة مش رقم الحساب: اللينك بيتشير بين الناس على واتساب وفي الجروبات،
+    ولو رقم تليجرام كان جواه يبقى رقم حساب حقيقي منتشر. البصمة مش ممكن ترجع للرقم
+    من غير توكن البوت، وهي نفسها اللي بتظهر في التقارير.
+    """
+    return "https://t.me/%s?start=%s%s" % (BOT_USERNAME, REF_PREFIX, _fp(settings, user_id))
+
+
+def _ref_owner(settings, code: str):
+    """صاحب اللينك من الكود، أو None لو الكود مش بتاع حد في الستور."""
+    code = (code or "").strip().lower()
+    if not code:
+        return None
+    for uid in users_store.all_ids():
+        if _fp(settings, uid) == code:
+            return uid
+    return None
+
+
+def _ref_text(settings, user_id) -> str:
+    st = users_store.ref_stats(user_id)
+    lines = [REF_INTRO, "", _ref_link(settings, user_id), "",
+             "المؤهلين: %d من %d" % (st["ok"], REF_GOAL)]
+    waiting = st["new"] - st["ok"]
+    if waiting > 0:
+        lines.append("دخلوا من لينكك ولسه مابدأوش: %d" % waiting)
+    return "\n".join(lines)
+
+
+def _ref_capture(settings, user_id, is_new, text: str) -> None:
+    """لو الرسالة /start جواها كود لينك: بنربط الحساب الجديد بصاحب اللينك.
+
+    الحساب القديم (اللي كان في الستور قبل كده) مابيتحسبش إحالة جديدة: هو مش «حساب
+    جديد دخل من لينك»، ومحمد قال الكلام ده بالنص. عشان كده is_new شرط.
+    """
+    if not is_new:
+        return
+    parts = text.split(None, 1)
+    if len(parts) < 2:
+        return
+    payload = parts[1].strip()
+    if not payload.lower().startswith(REF_PREFIX):
+        return
+    referrer = _ref_owner(settings, payload[len(REF_PREFIX):])
+    if not referrer:
+        return
+    if users_store.note_ref(settings, user_id, referrer):
+        log.info("إحالة: حساب جديد اتربط بصاحب لينك (fp=%s)", _fp(settings, referrer))
 
 
 def _keyboard(settings, user_id) -> str:
@@ -910,7 +977,12 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         except tg.TelegramError as error:
             log.warning("كيبورد الترحيب فشل: %s", error)
     if low.startswith("/start"):
+        _ref_capture(settings, user_id, is_new, text)
         bot.send_message(chat_id, WELCOME, reply_markup=_keyboard(settings, user_id))
+        return
+    if low.startswith("/ref"):
+        # أمر مخفي: مش في قايمة الأوامر ولا في الكيبورد. بيتقرا لما محمد يطلب.
+        bot.send_message(chat_id, _ref_text(settings, user_id))
         return
     if low.startswith("/help"):
         bot.send_message(chat_id, HELP)
