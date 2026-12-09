@@ -257,10 +257,43 @@ def _read_some(response, size: int) -> bytes:
         raise MediaError(MESSAGES["timeout"], f"read timeout: {error}") from error
 
 
+class _BudgetHit(Exception):
+    """الطلب عدّى السقف الكلي وهو بينزّل: بنوقف التنزيل فورًا بدل ما نكمل ونمسح بعدين."""
+
+    def __init__(self, written: int, cap: int):
+        self.written = written
+        self.cap = cap
+        super().__init__(f"budget: wrote {written} of {cap}")
+
+
+# ميزانية القرص للطلب كله. السقف القديم كان بيتطبق بعد ما كل الملفات تتنزّل،
+# فالذروة على القرص كانت عدد الملفات × سقف الملف (صفحة ١٠ لينكات × ٤٠ ميجا = ٤٠٠ ميجا
+# وسقف ٢٠٠). دلوقتي السقف بيتحسب في _progress_hook وقت التنزيل نفسه.
+_BUDGET = {"cap": 0, "spent": 0}
+
+
+def _budget_start(cap: int) -> None:
+    _BUDGET["cap"] = int(cap or 0)
+    _BUDGET["spent"] = 0
+
+
+def _budget_left() -> int | None:
+    """الباقي من السقف الكلي، أو None لو مفيش سقف."""
+    cap = _BUDGET["cap"]
+    if not cap:
+        return None
+    return max(0, cap - _BUDGET["spent"])
+
+
 def _progress_hook(status):
-    """yt-dlp بينده ده كل شوية: لو عدّينا المهلة بنوقف التنزيل ونقفل الاتصال."""
+    """yt-dlp بينده ده كل شوية: لو عدّينا المهلة أو السقف الكلي بنوقف التنزيل فورًا."""
     if (status or {}).get("status") == "downloading":
         _check_deadline()
+        cap = _BUDGET["cap"]
+        if cap:
+            written = _BUDGET["spent"] + int((status or {}).get("downloaded_bytes") or 0)
+            if written > cap:
+                raise _BudgetHit(written, cap)
 
 
 def _params(settings, **extra):
@@ -281,6 +314,11 @@ def _params(settings, **extra):
         # اختيار الجودة صريح: أعلى فيديو + أعلى صوت، مدموجين. مفيش أي default منخفض يتحسب.
         "format": "bv*+ba/b",
     }
+    left = _budget_left()
+    if left is not None:
+        # yt-dlp بيرفض يبدأ ملف أكبر من الباقي من السقف (لما الحجم معروف قبل التنزيل)،
+        # فمش بنكتب ملف كبير على القرص عشان نمسحه بعدين.
+        params["max_filesize"] = left
     if settings.cookies_file:
         params["cookiefile"] = str(settings.cookies_file)
     params.update(extra)
@@ -322,6 +360,8 @@ def download(url: str, settings, mode: str = "auto",
     """
     audio_only = mode == "audio"
     _set_deadline(deadline_seconds)
+    # ميزانية الطلب كله: بتتحسب لكل المسارات (yt-dlp، الملف المباشر، وصفحة الميديا).
+    _budget_start(int(getattr(settings, "max_total_bytes", 0) or 0))
     check_url(url)   # أي لينك داخلي أو سكيم غريب بيترفض قبل أي محاولة
     platform = detect(url)
     info = None
@@ -362,17 +402,44 @@ def download(url: str, settings, mode: str = "auto",
         raise MediaError(MESSAGES["no_media"])
 
     items: list[Item] = []
+    total = 0
+    stopped = False
     for entry in entries:
         _guard_entry(entry)
+        # السقف الكلي بيتقسّم على الملفات: كل ملف بياخد الباقي بس، فمفيش ملف
+        # بيتنزّل بحجمه الكامل وهو أصغر من إنه يدخل السقف أصلًا.
+        per = settings
+        left = _budget_left()
+        if left is not None:
+            if left <= 0:
+                stopped = True
+                break
+            per = replace(settings, max_bytes=min(settings.max_bytes, left))
         try:
-            items.extend(_download_entry(entry, settings, platform, mode, url))
+            got = _download_entry(entry, per, platform, mode, url)
+        except _BudgetHit:
+            stopped = True
+            break
         except TooLarge:
-            raise
+            if not items:
+                raise          # أول ملف أكبر من السقف: نفس رسالة الحجم الواضحة
+            stopped = True     # الباقي مش داخل السقف: بنسلّم اللي دخل
+            break
         except MediaError:
             if len(entries) == 1:
                 raise
+            continue
+        items.extend(got)
+        total += sum(int(item.size or 0) for item in got)
+        _BUDGET["spent"] = total
     if not items:
         raise MediaError(MESSAGES["nothing"])
+    cap = _BUDGET["cap"]
+    if stopped and cap and len(items) < len(entries):
+        note = (f"وقفت عند {len(items)} من {len(entries)} ملف ({_mb(total)} ميجا) "
+                f"لأن الطلب كله بيعدي سقف {_mb(cap)} ميجا في المرة")
+        first = items[0]
+        first.note = (first.note + " — " + note) if first.note else note
     return _finish(items, mode, settings)
 
 
@@ -590,9 +657,15 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
     for index, cand in enumerate(fits[:6]):
         try:
             path = _run_download(entry, cand, settings)
+        except _BudgetHit:
+            raise
         except MediaError:
             raise
         except Exception as error:  # noqa: BLE001
+            # yt-dlp بيرمي خطأ لما max_filesize يمنع الملف: ده مش فشل لينك، ده السقف خلص.
+            left = _budget_left()
+            if (left is not None and left <= 0) or "max-filesize" in str(error).lower():
+                raise _BudgetHit(_BUDGET["spent"], _BUDGET["cap"]) from error
             raise _explain(error, platform, url, settings)
         if path is None:
             continue
@@ -1213,6 +1286,11 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
     النص الحقيقي من المنصة بيتسجل في اللوج، مش بيتقال للعميل.
     """
     text = str(error or "")
+    low = text.lower()
+    # نفس نص "الملف نزل ناقص" وزرار المحاولة اللي على المسار المباشر: السبب واحد،
+    # فمش منطقي إن العميل يشوف "مش عارف أنزّل" من غير زرار على مسار yt-dlp.
+    if any(mark in low for mark in ("incompleteread", "incomplete read", "content too short")):
+        return MediaError(MESSAGES["truncated"], text, retry=True)
     if _is_network(error):
         return MediaError(MESSAGES["blocked"], text)
     if _needs_login(error):
@@ -1221,8 +1299,8 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
             return MediaError(MESSAGES["youtube_blocked"], text)
         return MediaError(MESSAGES["login"], text)
     if page_read or _no_video_formats(error):
-        return MediaError(MESSAGES["no_media_page"], text)
-    return MediaError(MESSAGES["unknown"], text)
+        return MediaError(MESSAGES["no_media_page"], text, retry=True)
+    return MediaError(MESSAGES["unknown"], text, retry=True)
 
 
 # --------------------------------------------------------------------------- تنظيف

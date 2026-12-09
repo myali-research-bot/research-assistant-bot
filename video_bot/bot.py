@@ -133,7 +133,11 @@ MAX_PARALLEL_DOWNLOADS = 4      # نفس عدد عمال _TIMED
 _TIMED = ThreadPoolExecutor(max_workers=MAX_PARALLEL_DOWNLOADS)
 # مش بنستنى دور: لو الأربعة مشغولين، الطلب بيترفض فورًا برسالة مفهومة.
 # قبل كده كان الـfuture بيستنى سلوت فاضي، والمهلة بتتحسب وهو مستني، فيطلع "مهلة" كاذبة.
-_BUSY = threading.Semaphore(MAX_PARALLEL_DOWNLOADS)
+# سلوتات الناس: واحد أقل من الإجمالي، وسلوت زيادة محجوز لصاحب البوت.
+# من غير الحجز ده مستخدمين غرباء بيسدّوا كل السلوتات (كل واحد تنزيلين) ويمنعوا
+# صاحب البوت نفسه من إنه ينزّل أي حاجة.
+_BUSY = threading.Semaphore(max(1, MAX_PARALLEL_DOWNLOADS - 1))
+_OWNER_BUSY = threading.Semaphore(1)
 # تنزيلات كل مستخدم شغالة دلوقتي: مستخدم واحد ماياخدش كل السلوتات.
 _ACTIVE: dict[int, int] = {}
 _ACTIVE_LOCK = threading.Lock()
@@ -394,7 +398,15 @@ def _close_status(bot: tg.Bot, chat_id: int, message_id: int | None, text: str =
 
 
 # --------------------------------------------------------------------------- التنزيل
-def _download_with_timeout(url: str, settings, mode: str):
+def _slot(settings, user_id):
+    """السلوت اللي الطلب ده بيحجز عليه: صاحب البوت عنده سلوت محجوز له لوحده."""
+    owner = _owner(settings)
+    if owner and int(user_id or 0) == owner:
+        return _OWNER_BUSY
+    return _BUSY
+
+
+def _download_with_timeout(url: str, settings, mode: str, user_id=None):
     """تنزيل بمهلة حقيقية.
 
     المهلة بتتحسب جوّه التنزيل نفسه (media.download) وبتوقف الاتصال؛ `future.result`
@@ -405,16 +417,17 @@ def _download_with_timeout(url: str, settings, mode: str):
         call = lambda: download(url, settings, mode, deadline_seconds=deadline)  # noqa: E731
     else:
         call = lambda: download(url, settings, mode)  # noqa: E731
-    if not _BUSY.acquire(blocking=False):
+    busy = _slot(settings, user_id)
+    if not busy.acquire(blocking=False):
         raise MediaError(BUSY)
     try:
         future = _TIMED.submit(call)
     except Exception:
-        _BUSY.release()
+        busy.release()
         raise
     # السلوت بيرجع لما الشغل نفسه يخلص، مش لما المستدعي يبطل يستنى:
     # بعد مهلة الخيط لسه بينزّل، ولو رجّعنا السلوت بدري العدّاد بيفضى والتنزيلات معلّقة.
-    future.add_done_callback(lambda _f: _BUSY.release())
+    future.add_done_callback(lambda _f: busy.release())
     try:
         return future.result(timeout=deadline + _TIMEOUT_SLACK)
     finally:
@@ -424,16 +437,17 @@ def _download_with_timeout(url: str, settings, mode: str):
 AUDIO_TIMEOUT = 300             # ثانية: نفس سقف استخراج الصوت في media
 
 
-def _audio_with_timeout(source, settings):
+def _audio_with_timeout(source, settings, user_id=None):
     """استخراج الصوت بمهلة، على عمال _TIMED — مش على عامل من عمال الاستقبال."""
-    if not _BUSY.acquire(blocking=False):
+    busy = _slot(settings, user_id)
+    if not busy.acquire(blocking=False):
         raise MediaError(BUSY)
     try:
         future = _TIMED.submit(_to_audio, source, settings, True)
     except Exception:
-        _BUSY.release()
+        busy.release()
         raise
-    future.add_done_callback(lambda _f: _BUSY.release())
+    future.add_done_callback(lambda _f: busy.release())
     try:
         return future.result(timeout=AUDIO_TIMEOUT + _TIMEOUT_SLACK)
     except FutureTimeout:
@@ -479,7 +493,7 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
             log.warning("تسجيل التسليم في الستور فشل", exc_info=True)
 
     try:
-        items = _download_with_timeout(url, settings, mode)
+        items = _download_with_timeout(url, settings, mode, user_id)
     except TooLarge as error:
         note("فشل", error.user_message)
         _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
@@ -1000,7 +1014,7 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         bot.send_chat_action(chat_id, "upload_voice")
         try:
             try:
-                audio = _audio_with_timeout(source, settings)
+                audio = _audio_with_timeout(source, settings, user_id)
             except MediaError as error:
                 _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
                 return

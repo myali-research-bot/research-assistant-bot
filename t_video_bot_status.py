@@ -1303,6 +1303,110 @@ vbot.handle(b_53c, st_open2, {"message_id": 103, "chat": {"id": NEW53c},
 chk("أول رسالة لينك من مستخدم جديد: الترحيب لسه بييجي مرة واحدة",
     len([t for t in b_53c.texts() if t.startswith("أهلًا")]) == 1, b_53c.texts())
 
+# -------------------------------------- 54) السقف الكلي على مسار yt-dlp (اللي بيشتغل في الإنتاج)
+MB54 = 1048576
+_real_extract54 = media._extract
+_real_run54 = media._run_download
+_written54 = {"disk": 0, "peak": 0}
+CHUNK54 = 512 * 1024
+
+
+def _many_entries(count=10, size=4 * MB54):
+    def extract(url, st):
+        return {"entries": [
+            {"id": f"v{i}", "title": f"مقطع {i}", "duration": 10,
+             "formats": [{"format_id": "h", "url": f"https://cdn.example.com/v{i}.mp4",
+                          "vcodec": "avc1", "acodec": "aac", "ext": "mp4",
+                          "height": 1080, "filesize": size, "tbr": 800}]}
+            for i in range(count)]}
+    return extract
+
+
+def _fake_run54(entry, cand, st):
+    """بينزّل زي yt-dlp: بيكتب على القرص وbetweenده الهوك الحقيقي مع كل جزء."""
+    path = Path(st.work_dir) / f"dl54-{entry['id']}-{os.urandom(3).hex()}.mp4"
+    size = int((entry.get("formats") or [{}])[0].get("filesize") or 0)
+    written = 0
+    with open(path, "wb") as handle:
+        while written < size:
+            step = min(CHUNK54, size - written)
+            handle.write(b"x" * step)
+            written += step
+            _written54["disk"] += step
+            _written54["peak"] = max(_written54["peak"], _written54["disk"])
+            media._progress_hook({"status": "downloading", "downloaded_bytes": written,
+                                  "total_bytes": size, "filename": str(path)})
+    return path
+
+
+media._extract = _many_entries()
+media._run_download = _fake_run54
+st54 = replace(settings, work_dir=WORK, max_items=10, max_bytes=49 * MB54,
+               max_total_bytes=20 * MB54)
+_written54.update(disk=0, peak=0)
+items54 = media.download(TIKTOK, st54, "auto")
+peak54 = _written54["peak"]
+chk("السقف الكلي بيمسك وقت التنزيل على مسار yt-dlp: الذروة على القرص في حدود السقف",
+    peak54 <= 21 * MB54, f"peak={peak54 / MB54:.1f}MB items={len(items54)}")
+chk("الملفات اللي دخلت السقف هي اللي اتسلّمت بس", 4 <= len(items54) <= 5, len(items54))
+chk("المستخدم عرف ليه وقفنا", any("سقف" in (it.note or "") for it in items54),
+    items54[0].note)
+
+_written54.update(disk=0, peak=0)
+st54b = replace(settings, work_dir=WORK, max_items=10, max_bytes=49 * MB54,
+                max_total_bytes=5 * MB54)
+items54b = media.download(TIKTOK, st54b, "auto")
+peak54b = _written54["peak"]
+chk("سقف ٥ ميجا: ملف واحد بس، والقرص استقبل ٤ مش ٤٠",
+    len(items54b) == 1 and peak54b <= 6 * MB54,
+    f"peak={peak54b / MB54:.1f}MB items={len(items54b)}")
+media._extract = _real_extract54
+media._run_download = _real_run54
+
+# -------------------------------------- 55) سلوت محجوز لصاحب البوت
+_held55 = 0
+while vbot._BUSY.acquire(blocking=False):
+    _held55 += 1
+vbot.download = lambda url, st, mode="auto", **kw: [fake_item("owner55.mp4")]
+b_own55 = FakeBot()
+vbot.handle(b_own55, st_open2, {"message_id": 120, "chat": {"id": OWNER},
+                                "from": {"id": OWNER}, "text": TIKTOK})
+chk("طلب صاحب البوت بيمشي وكل سلوتات الناس مشغولة",
+    not any("مشغول" in t for t in b_own55.texts())
+    and any(m == "send_video" for m in b_own55.methods()), b_own55.calls[:4])
+b_str55 = FakeBot()
+vbot.handle(b_str55, st_open2, {"message_id": 121, "chat": {"id": 700070},
+                                "from": {"id": 700070}, "text": TIKTOK})
+chk("مستخدم عادي في نفس اللحظة بياخد «البوت مشغول»",
+    any("مشغول" in t for t in b_str55.texts()), b_str55.texts())
+for _ in range(_held55):
+    vbot._BUSY.release()
+
+# -------------------------------------- 56) نص القطع وزرار المحاولة على مسار yt-dlp
+_plat56 = media.detect(TIKTOK)
+err_trunc = media._explain(Exception("IncompleteRead(0 bytes read, 4096 more expected)"),
+                           _plat56, TIKTOK, settings)
+chk("خطأ القطع على مسار yt-dlp بيرجّع نفس نص «نزل ناقص»",
+    err_trunc.user_message == media.MESSAGES["truncated"], err_trunc.user_message)
+chk("وفيه زرار محاولة زي المسار المباشر", err_trunc.retry is True, err_trunc.retry)
+err_gen = media._explain(Exception("حاجة غريبة حصلت"), _plat56, TIKTOK, settings)
+chk("الفشل العام بقى معاه زرار محاولة كمان", err_gen.retry is True, err_gen.retry)
+
+_saved56 = vbot._download_with_timeout
+
+
+def _boom56(url, st, mode, user_id=None):
+    raise err_gen
+
+
+vbot._download_with_timeout = _boom56
+b_rt56 = FakeBot()
+vbot.handle(b_rt56, st_open2, {"message_id": 130, "chat": {"id": 700080},
+                               "from": {"id": 700080}, "text": TIKTOK})
+chk("المستخدم شاف زرار «جرّب تاني» على مسار yt-dlp",
+    any(m and "rt:" in m for (_t, m) in b_rt56.markups), b_rt56.markups)
+vbot._download_with_timeout = _saved56
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()
