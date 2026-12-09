@@ -204,8 +204,8 @@ say(fake, PEOPLE[0], "/ref")
 texts = [m["text"] for m in fake.to(PEOPLE[0])]
 chk("/ref ردّت على صاحب اللينك", len(texts) == 1, texts)
 chk("/ref فيها لينكه", "?start=ref_" + vbot._fp(SET, PEOPLE[0]) in texts[0], texts)
-chk("/ref بتقول المؤهل من الهدف",
-    "المؤهلين: 1 من %d" % vbot.REF_GOAL in texts[0], texts)
+chk("/ref بتقول النقط من الهدف",
+    "النقط: " in texts[0] and "من 1000" in texts[0] and "المؤهلين: 1" in texts[0], texts)
 chk("/ref مابتذكرش فلوس ولا مكافأة مالية",
     not any(w in texts[0] for w in ("جنيه", "EGP", "مكافأة", "كاش")), texts)
 chk("/ref مابتذكرش رقم حساب", str(PEOPLE[0]) not in texts[0], texts)

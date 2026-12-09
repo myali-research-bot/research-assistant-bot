@@ -5,11 +5,13 @@
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import hmac
 import inspect
 import json
 import logging
+import re
 import secrets
 import shutil
 import subprocess
@@ -86,10 +88,26 @@ BTN_BC_NO = "❌ إلغاء"
 # نظام المشاركة: كل مستخدم ليه لينك دعوة، والحساب الجديد بيتحسب لصاحب اللينك بعد أول
 # تنزيل ناجح. مخفي بالكامل (مفيش زرار في القايمة ولا إعلان ولا بث) لحد ما محمد يوافق.
 REF_PREFIX = "ref_"
-REF_GOAL = 15            # ١٥ حساب مؤهل = هدف المشاركة
 REF_INTRO = ("لينكك الخاص 👇\n"
              "أي حساب جديد يفتحه ويدخل البوت بيتحسب لك.\n"
              "الحساب بيتحسب لما ينزّل فيديو واحد بنجاح.")
+# النقط والسحب: ١٠٠٠ نقطة = ١٠٠ جنيه. النسب وقاعدة الإقفال في users_store
+# (POINT_PCT / POINT_MIN_REST) عشان تبقى في مكان واحد.
+BTN_PAYOUT = "💰 طلب سحب"
+PAYOUT_RESET = True          # بعد ما صاحب البوت يوافق: النقط تتصفّر ويبدأ من جديد
+WALLET_WAIT = 600            # ثانية: سؤال رقم المحفظة بيبطل بعد ١٠ دقايق
+WALLET_ASK = ("اكتب رقم المحفظة اللي تحب التحويل عليها (فودافون كاش أو إنستاباي).\n"
+              "رقم موبايل مصري ١١ رقم. /cancel للإلغاء.")
+WALLET_BAD = ("الرقم مش مظبوط. اكتب رقم موبايل مصري ١١ رقم يبدأ بـ 010 أو 011 أو 012 أو 015.")
+WALLET_SAVED = "تم. طلبك وصل لصاحب البوت وهيراجعه، وهيجيلك رد هنا."
+WALLET_DUP = "عندك طلب سحب لسه تحت المراجعة. استنى رد صاحب البوت."
+WALLET_RE = re.compile(r"^01[0125]\d{8}$")
+_WALLET_PENDING: dict[int, float] = {}
+try:                          # توقيت القاهرة في التواريخ اللي المستخدم بيشوفها
+    from zoneinfo import ZoneInfo
+    _TZ = ZoneInfo("Africa/Cairo")
+except Exception:             # noqa: BLE001 - لو مفيش tzdata: نفس التوقيت بدون DST
+    _TZ = datetime.timezone(datetime.timedelta(hours=2))
 BROADCAST_TTL = 600          # ثانية: معاينة البث بتبطل بعد ١٠ دقايق لو محدش أكّد
 CANCEL_WORDS = {"cancel", "الغاء", "إلغاء", "لا", "لأ", "وقف"}
 BTN_REPLY = "↩️ رد على بلاغ"
@@ -706,14 +724,121 @@ def _ref_owner(settings, code: str):
     return None
 
 
-def _ref_text(settings, user_id) -> str:
+def _stamp(ts) -> str:
+    """تاريخ مقروء بتوقيت القاهرة، و«—» لو مفيش قيمة."""
+    try:
+        return datetime.datetime.fromtimestamp(int(ts), _TZ).strftime("%Y-%m-%d %H:%M")
+    except Exception:  # noqa: BLE001
+        return "—"
+
+
+def _ref_view(settings, user_id):
+    """نص /ref وزرار طلب السحب (لو النقط وصلت الهدف)، من غير أي إعادة حساب للنقط."""
     st = users_store.ref_stats(user_id)
     lines = [REF_INTRO, "", _ref_link(settings, user_id), "",
-             "المؤهلين: %d من %d" % (st["ok"], REF_GOAL)]
-    waiting = st["new"] - st["ok"]
-    if waiting > 0:
-        lines.append("دخلوا من لينكك ولسه مابدأوش: %d" % waiting)
-    return "\n".join(lines)
+             "النقط: %d من %d" % (st["pts"], st["goal"]),
+             "المؤهلين: %d" % st["ok"]]
+    if st["log"]:
+        lines += ["", "آخر الإحالات:"]
+        for ts, points in reversed(st["log"]):
+            lines.append("• %s — %d نقطة" % (_stamp(ts), int(points)))
+    markup = None
+    if st["pts"] >= st["goal"]:
+        payout = users_store.payout_get(user_id)
+        if payout.get("state") == "pending":
+            lines += ["", "طلب السحب بتاعك تحت المراجعة."]
+        else:
+            markup = json.dumps({"inline_keyboard": [[{"text": BTN_PAYOUT,
+                                                       "callback_data": "wd:req"}]]},
+                                ensure_ascii=False)
+    return "\n".join(lines), markup
+
+
+def _wallet_pending(user_id) -> bool:
+    stamp = _WALLET_PENDING.get(int(user_id))
+    if not stamp:
+        return False
+    if time.time() - stamp > WALLET_WAIT:
+        _WALLET_PENDING.pop(int(user_id), None)
+        return False
+    return True
+
+
+def _wallet_clean(text: str) -> str:
+    """رقم المحفظة زي ما المستخدم كتبه: مسافات وشرطات و+20 بتتشال، والباقي 11 رقم."""
+    digits = re.sub(r"[^\d]", "", text or "")
+    if digits.startswith("0020"):
+        digits = digits[4:]
+    elif digits.startswith("20") and len(digits) == 12:
+        digits = digits[2:]
+    if len(digits) == 10 and digits.startswith("1"):
+        digits = "0" + digits
+    return digits if WALLET_RE.match(digits) else ""
+
+
+def _payout_owner_text(user_id) -> str:
+    """رسالة المالك: تفاصيل الطلب بس، ومن غير أي رقم حساب — البصمة بتظهر في التقارير."""
+    st = users_store.ref_stats(user_id)
+    who = users_store.profile(user_id)
+    payout = users_store.payout_get(user_id)
+    username = ("@" + who["username"]) if who.get("username") else "مفيش"
+    return ("💰 طلب سحب جديد\n"
+            "الاسم: %s\n"
+            "اليوزرنيم: %s\n"
+            "عدد المؤهلين: %d\n"
+            "أول إحالة: %s\n"
+            "آخر إحالة: %s\n"
+            "إجمالي النقط: %d من %d\n"
+            "المحفظة: %s\n"
+            "وقت الطلب: %s"
+            % (who["name"] or "مفيش", username, st["ok"], _stamp(st["first_ts"]),
+               _stamp(st["last_ts"]), int(payout.get("pts") or st["pts"]), st["goal"],
+               payout.get("wallet") or "—", _stamp(payout.get("ts"))))
+
+
+def _wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
+    """اللي بعد زرار طلب السحب: رقم المحفظة، وبعده رسالة للمالك بالأزرار."""
+    if (text or "").strip().lower() in CANCEL_WORDS:
+        _WALLET_PENDING.pop(int(user_id), None)
+        bot.send_message(chat_id, "تمام، طلب السحب اتلغى.")
+        return
+    wallet = _wallet_clean(text)
+    if not wallet:
+        # رقم غلط: السؤال بيفضل مفتوح لحد ما يكتب رقم صح أو يلغي — بدل ما يضطر
+        # يدوس الزرار من الأول كل مرة.
+        _WALLET_PENDING[int(user_id)] = time.time()
+        bot.send_message(chat_id, WALLET_BAD)
+        return
+    _WALLET_PENDING.pop(int(user_id), None)
+    token = users_store.request_payout(settings, user_id, wallet)
+    if not token:
+        bot.send_message(chat_id, WALLET_DUP)
+        return
+    bot.send_message(chat_id, WALLET_SAVED)
+    owner = _owner(settings)
+    if not owner:
+        return
+    markup = json.dumps({"inline_keyboard": [[
+        {"text": "✅ موافقة", "callback_data": "wd:ok:" + token},
+        {"text": "❌ رفض", "callback_data": "wd:no:" + token}]]}, ensure_ascii=False)
+    try:
+        bot.send_message(owner, _payout_owner_text(user_id), reply_markup=markup)
+    except tg.TelegramError as error:
+        log.warning("رسالة طلب السحب للمالك فشلت: %s", error)
+
+
+def _payout_tell_user(bot: tg.Bot, settings, user_id, approved: bool) -> None:
+    """رد للمستخدم على قرار المالك. مفيش تحويل تلقائي: الموافقة رسالة، والفلوس بيده."""
+    if approved:
+        text = "✅ تمت الموافقة على طلب السحب، والتحويل جاي خلال يومين."
+        if PAYOUT_RESET:
+            text += "\nالنقط اتصفّرت وممكن تبدأ من جديد."
+    else:
+        text = "طلب السحب اتراجع دلوقتي. نقطك زي ما هي، وتقدر تطلب تاني بعدين."
+    try:
+        bot.send_message(int(user_id), text)
+    except tg.TelegramError as error:
+        log.warning("رسالة قرار السحب للمستخدم فشلت (fp=%s): %s", _fp(settings, user_id), error)
 
 
 def _ref_capture(settings, user_id, is_new, text: str) -> None:
@@ -982,7 +1107,8 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         return
     if low.startswith("/ref"):
         # أمر مخفي: مش في قايمة الأوامر ولا في الكيبورد. بيتقرا لما محمد يطلب.
-        bot.send_message(chat_id, _ref_text(settings, user_id))
+        text_out, markup = _ref_view(settings, user_id)
+        bot.send_message(chat_id, text_out, reply_markup=markup)
         return
     if low.startswith("/help"):
         bot.send_message(chat_id, HELP)
@@ -994,7 +1120,8 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         had_report = bool(_REPORT_PENDING.pop(user_id, None))
         had_owner = bool(_OWNER_PENDING.pop(user_id, None))
         had_broadcast = bool(_BROADCAST_PENDING.pop(user_id, None))
-        if had_report or had_owner or had_broadcast:
+        had_wallet = bool(_WALLET_PENDING.pop(user_id, None))
+        if had_report or had_owner or had_broadcast or had_wallet:
             bot.send_message(chat_id, "تمام، لغيت اللي كان معلّق.")
         else:
             bot.send_message(chat_id, "مفيش حاجة معلّقة تلغيها.")
@@ -1029,6 +1156,10 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
     if _report_pending(user_id):
         # اللي بعد زر البلاغ هو البلاغ نفسه — حتى لو فيه لينك جواه.
         _send_report(bot, settings, chat_id, user_id, message, status_id)
+        return
+    if _wallet_pending(user_id):
+        # اللي بعد زرار طلب السحب هو رقم المحفظة: مش لينك، ومش بلاغ.
+        _wallet_take(bot, settings, chat_id, user_id, text)
         return
 
     # زراير الكيبورد الثابت: الضغط بيبعت نص، وبنترجمه لنفس الوظيفة
@@ -1159,6 +1290,36 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
     if data == "report":
         _REPORT_PENDING[user_id] = time.time()
         bot.send_message(chat_id, REPORT_ASK)
+        return
+    if data == "wd:req":
+        st = users_store.ref_stats(user_id)
+        if st["pts"] < st["goal"]:
+            bot.send_message(chat_id, "لسه مكملتش الهدف. لما توصل %d نقطة هيظهرلك الزرار ده."
+                             % st["goal"])
+            return
+        if users_store.payout_get(user_id).get("state") == "pending":
+            bot.send_message(chat_id, WALLET_DUP)
+            return
+        _WALLET_PENDING[int(user_id)] = time.time()
+        bot.send_message(chat_id, WALLET_ASK)
+        return
+    if data.startswith("wd:ok:") or data.startswith("wd:no:"):
+        # زراير الموافقة والرفض لمحمد بس: مفيش فلوس بتتحرك من غير قراره.
+        if not (_owner(settings) and user_id == _owner(settings)):
+            bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
+            return
+        approved = data.startswith("wd:ok:")
+        token = data.split(":", 2)[2] if data.count(":") >= 2 else ""
+        target = users_store.payout_find(token)
+        if not target:
+            bot.send_message(chat_id, "الطلب ده مش موجود أو اتقفل خلاص.")
+            return
+        if not users_store.payout_close(settings, target, "paid" if approved else "rejected",
+                                        reset=PAYOUT_RESET):
+            bot.send_message(chat_id, "الطلب ده اتقفل قبل كده.")
+            return
+        _payout_tell_user(bot, settings, target, approved)
+        bot.send_message(chat_id, "تم. المستخدم اتبعتله رسالة بالقرار.")
         return
     if data in ("bc:ok", "bc:no"):
         if not (_owner(settings) and user_id == _owner(settings)):

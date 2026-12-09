@@ -12,12 +12,23 @@ from __future__ import annotations
 import base64
 import json
 import os
+import random
+import secrets
 import threading
 import time
 import urllib.request
 from pathlib import Path
 
 PATH = "state/video-bot-users.json"
+
+# ---------------------------------------------------------------- النقط
+# محمد عايز الوصول لـ١٠٠٠ نقطة (١٠٠ جنيه) بحوالي ٣٠ شخص مؤهل. المحاكاة على القاعدة
+# اللي تحت (نسبة من الباقي + إقفال لما الباقي يقل عن ٣٠) طلعت متوسط ٣١.٨ إحالة بنسبة
+# ١٠٪-١٢٪، فالنسبة دي هي المعتمدة.
+POINT_GOAL = 1000
+POINT_PCT = (0.10, 0.12)     # نسبة عشوائية من الباقي مع كل إحالة مؤهلة
+POINT_MIN_REST = 30          # الباقي الأقل من كده بيتاخد كله وبيقفل الهدف
+RNG = random.Random()
 FLUSH_EVERY = 300.0      # ثانية: مش بنكتب في الستور مع كل رسالة
 
 _LOCK = threading.Lock()
@@ -276,29 +287,140 @@ def note_ref(settings, user_id, referrer_id) -> bool:
     return True
 
 
-def note_ref_qualified(settings, user_id) -> bool:
-    """أول تنزيل ناجح لحساب جاي من لينك: الإحالة بتتأهل لصاحب اللينك مرة واحدة بس."""
+def _points_award(remaining: int) -> int:
+    """نقط الإحالة: نسبة عشوائية من الباقي، والباقي الصغير بيتاخد كله فيقفل الهدف.
+
+    المجموع عمره ما يعدّي الهدف: النقط دايمًا min(محسوب، الباقي).
+    """
+    remaining = int(remaining)
+    if remaining <= 0:
+        return 0
+    if remaining < POINT_MIN_REST:
+        return remaining
+    points = int(round(remaining * RNG.uniform(POINT_PCT[0], POINT_PCT[1])))
+    return max(1, min(points, remaining))
+
+
+def note_ref_qualified(settings, user_id) -> int:
+    """أول تنزيل ناجح لحساب جاي من لينك: الإحالة بتتأهل لصاحب اللينك مرة واحدة بس.
+
+    النقط بتتحسب هنا مرة واحدة وبتتخزن مع الإحالة (وقت + عدد نقط). ممنوع تتحسب تاني
+    لما حد يفتح /ref: العدد اللي المستخدم شافه لازم يفضل هو هو.
+    """
     if not user_id:
-        return False
+        return 0
     uid = int(user_id)
     now = int(time.time())
     with _LOCK:
         entry = _USERS.get(uid) or {}
         rid = entry.get("ref")
         if not rid or entry.get("ref_ok"):
-            return False
+            return 0
         entry["ref_ok"] = now
         owner = _USERS.setdefault(int(rid), {})
         owner["refs_ok"] = int(owner.get("refs_ok") or 0) + 1
+        points = _points_award(POINT_GOAL - int(owner.get("pts") or 0))
+        owner["pts"] = int(owner.get("pts") or 0) + points
+        log_rows = [r for r in (owner.get("ref_log") or []) if isinstance(r, list)]
+        log_rows.append([now, points])
+        owner["ref_log"] = log_rows[-50:]
+        owner.setdefault("ref_first_ts", now)
+        owner["ref_last_ts"] = now
+        snapshot = dict(_USERS)
+    _write_cache(settings, snapshot)
+    return points
+
+
+def request_payout(settings, user_id, wallet: str):
+    """طلب سحب واحد بس في نفس الوقت. بيرجع توكن الطلب، أو None لو مش مسموح.
+
+    مفيش أي تحويل تلقائي: الطلب بيقف «مستني» لحد ما صاحب البوت يوافق أو يرفض.
+    """
+    if not user_id:
+        return None
+    uid = int(user_id)
+    now = int(time.time())
+    with _LOCK:
+        entry = _USERS.get(uid) or {}
+        if (entry.get("payout") or {}).get("state") == "pending":
+            return None
+        points = int(entry.get("pts") or 0)
+        if points < POINT_GOAL:
+            return None
+        req_token = secrets.token_hex(4)
+        entry["payout"] = {"id": req_token, "ts": now, "wallet": wallet,
+                           "pts": points, "state": "pending"}
+        snapshot = dict(_USERS)
+    _write_cache(settings, snapshot)
+    return req_token
+
+
+def payout_get(user_id) -> dict:
+    with _LOCK:
+        return dict((_USERS.get(int(user_id)) or {}).get("payout") or {})
+
+
+def payout_find(req_token: str):
+    """صاحب الطلب من التوكن: المالك بيرد على الطلب من غير ما يشوف رقم حساب."""
+    req_token = (req_token or "").strip()
+    if not req_token:
+        return None
+    with _LOCK:
+        for uid, entry in _USERS.items():
+            if (entry.get("payout") or {}).get("id") == req_token:
+                return int(uid)
+    return None
+
+
+def payout_close(settings, user_id, state: str, reset: bool = False) -> bool:
+    """يقفل الطلب: مدفوع أو مرفوض. reset=True مع الدفع بيصفّر النقط ويبدأ دورة جديدة."""
+    if not user_id:
+        return False
+    uid = int(user_id)
+    now = int(time.time())
+    with _LOCK:
+        entry = _USERS.get(uid)
+        if not entry:
+            return False
+        payout = dict(entry.get("payout") or {})
+        if payout.get("state") != "pending":
+            return False
+        payout["state"] = state
+        payout["closed_ts"] = now
+        entry["payout"] = payout
+        if state == "paid" and reset:
+            entry["pts"] = 0
+            entry["refs_ok"] = 0
+            entry["ref_log"] = []
+            entry.pop("ref_first_ts", None)
+            entry.pop("ref_last_ts", None)
+            entry["cycle"] = int(entry.get("cycle") or 0) + 1
         snapshot = dict(_USERS)
     _write_cache(settings, snapshot)
     return True
 
 
-def ref_stats(user_id) -> dict:
-    """أرقام الإحالة اللي المستخدم بيشوفها: دخلوا من لينكه، ومنهم كام اتأهل."""
+def profile(user_id) -> dict:
+    """الاسم واليوزرنيم وتواريخ النشاط: لرسالة المالك بس، مش للعرض العام."""
     with _LOCK:
         entry = dict(_USERS.get(int(user_id)) or {})
+    return {"name": entry.get("name") or "",
+            "username": entry.get("username") or "",
+            "first": entry.get("first"),
+            "last": entry.get("last")}
+
+
+def ref_stats(user_id) -> dict:
+    """أرقام الإحالة اللي المستخدم بيشوفها: النقط، المؤهلين، وآخر ٥ إحالات."""
+    with _LOCK:
+        entry = dict(_USERS.get(int(user_id)) or {})
+    rows = [list(r) for r in (entry.get("ref_log") or [])
+            if isinstance(r, list) and len(r) == 2]
     return {"new": int(entry.get("refs_new") or 0),
             "ok": int(entry.get("refs_ok") or 0),
+            "pts": int(entry.get("pts") or 0),
+            "goal": POINT_GOAL,
+            "log": rows[-5:],
+            "first_ts": entry.get("ref_first_ts"),
+            "last_ts": entry.get("ref_last_ts"),
             "referred": bool(entry.get("ref"))}
