@@ -265,7 +265,11 @@ class _Resp:
         return False
 
 
+_AUTHS = []
+
+
 def _fake_urlopen(req, timeout=None):
+    _AUTHS.append(req.get_header("Authorization") or "")
     if req.get_method() == "GET":
         return _Resp({"sha": "sha-%d" % len(_puts)})
     _puts.append(_json.loads(req.data.decode()))
@@ -276,7 +280,7 @@ def _fake_urlopen(req, timeout=None):
 
 _real_open = _rs.urllib.request.urlopen
 _rs.urllib.request.urlopen = _fake_urlopen
-_os_env = dict(os.environ, STORE_TOKEN="x", OWNER_ID="100000001", BOT_TOKEN="123:abc",
+_os_env = dict(os.environ, STORE_TOKEN="store-token-x", OWNER_ID="100000001", BOT_TOKEN="123:abc",
                GITHUB_SHA="deadbeefcafe", GITHUB_RUN_ID="1")
 _saved_env = dict(os.environ)
 os.environ.clear()
@@ -290,6 +294,8 @@ finally:
 
 chk("لو الكتابة في الستور اتخانقت على الsha بيعيد المحاولة ويكتب", _rc == 0 and len(_puts) >= 2, _puts)
 chk("والمحاولة التانية بتحمل الsha الجديد", len(_puts) >= 2 and _puts[-1].get("sha") != _puts[0].get("sha"), _puts)
+chk("والكتابة بتروح بـSTORE_TOKEN مش بتوكن تيليجرام",
+    _AUTHS and all(a == "Bearer store-token-x" for a in _AUTHS), _AUTHS)
 
 print()
 print("checks: %d, failed: 0" % n)

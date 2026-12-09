@@ -35,7 +35,9 @@ def main() -> int:
     api = (os.environ.get("TG_API_URL") or "").strip()
     local = bool(api)
     owner = (os.environ.get("OWNER_ID") or "").strip()
-    token = (os.environ.get("BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    # اسم منفصل عن token: ده توكن تيليجرام، واللي بيتكتب في الستور هو STORE_TOKEN.
+    # (خد بالك: تسميته token هنا بتغطي توكن الستور وتبعته لـGitHub => 401 Bad credentials.)
+    bot_token = (os.environ.get("BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     payload = {
         "head": (os.environ.get("GITHUB_SHA") or "")[:12],
         "run_id": os.environ.get("GITHUB_RUN_ID") or "",
@@ -49,7 +51,7 @@ def main() -> int:
     if owner:
         # نفس معادلة bot._fp بالظبط (HMAC بمفتاح التوكن): البصمة في الملف لازم تطابق
         # البصمة اللي البوت بيطبعها في اللوج، وإلا يبان إن فيه مالكين مختلفين.
-        payload["owner_fp"] = _owner_fp(token, owner)
+        payload["owner_fp"] = _owner_fp(bot_token, owner)
     where = "سيرفر محلي" if local else "API عام"
     if not owner:
         owner_note = "صاحب البوت مش متظبط"
