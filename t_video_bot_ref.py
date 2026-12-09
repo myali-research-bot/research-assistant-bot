@@ -240,4 +240,32 @@ chk("الترحيب مافيهوش لينك إحالة",
 chk("زرار «كسب المال» بيفتح نفس شاشة الإحالة",
     (lambda fb: (say(fb, PEOPLE[1], vbot.BTN_REF), "?start=ref_" in fb.to(PEOPLE[1])[0]["text"])[1])(FakeBot()), "")
 
+# ---------------------------------------------------------------- ١٠) حظر البوت أو مسح الشات
+# رقم تليجرام ثابت، والحظر أو مسح الشات مابيغيّروش الرقم ومابيشيلوش الحساب من الستور
+# (مفيش أي دالة بتحذف مستخدم). فأول ما يرجع، remember() بترجع False و_ref_capture
+# مابتربطش حاجة.
+reset()
+users_store.remember(SET, PEOPLE[1], "قديم")
+fake = FakeBot()
+say(fake, PEOPLE[1], "/start ref_" + vbot._fp(SET, OWNER))
+chk("حساب قديم حظر البوت ورجع مابيتحسبش إحالة جديدة",
+    not entry(PEOPLE[1]).get("ref"), entry(PEOPLE[1]))
+chk("وعدّاد صاحب اللينك فضل صفر", _ref_stats(OWNER)["new"] == 0, _ref_stats(OWNER))
+chk("ومفيش أي دالة بتحذف مستخدم من الستور",
+    not any(name in dir(users_store) for name in ("forget", "remove", "delete_user")), "")
+
+# ---------------------------------------------------------------- ١١) بعد التأهيل كمان
+reset()
+late = 6001
+say(FakeBot(), late, "/start ref_" + vbot._fp(SET, OWNER))
+users_store.note_ref_qualified(SET, late)
+points_first = _ref_stats(OWNER)["pts"]
+say(FakeBot(), late, "/start ref_" + vbot._fp(SET, PEOPLE[1]))
+chk("حساب اتأهل خلاص مابيتحسبش لصاحب لينك تاني", entry(late).get("ref") == OWNER,
+    entry(late))
+chk("وصاحب اللينك التاني ماخدش عدّاد ولا نقط",
+    _ref_stats(PEOPLE[1])["new"] == 0 and _ref_stats(PEOPLE[1])["ok"] == 0,
+    _ref_stats(PEOPLE[1]))
+chk("ونقط الأول زي ما هي", _ref_stats(OWNER)["pts"] == points_first, _ref_stats(OWNER)["pts"])
+
 print("\n%d checks passed" % n)
