@@ -239,6 +239,58 @@ chk("من غير OWNER_ID: البوت مايقولش إن كل حاجة تمام
     "OWNER_ID مش متظبط" in _out_noowner and "صاحب البوت معروف" not in _out_noowner,
     _out_noowner[-400:])
 
+# ------------------------------------------------ إعادة المحاولة لو الـPUT اتخانق على الsha
+import importlib.util as _ilu  # noqa: E402
+import json as _json  # noqa: E402
+import urllib.error as _uerr  # noqa: E402
+
+_spec = _ilu.spec_from_file_location("record_start_t", os.path.join(HERE, "video_bot", "record_start.py"))
+_rs = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_rs)
+
+_puts = []
+
+
+class _Resp:
+    def __init__(self, payload):
+        self._b = _json.dumps(payload).encode()
+
+    def read(self):
+        return self._b
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _fake_urlopen(req, timeout=None):
+    if req.get_method() == "GET":
+        return _Resp({"sha": "sha-%d" % len(_puts)})
+    _puts.append(_json.loads(req.data.decode()))
+    if len(_puts) == 1:
+        raise _uerr.HTTPError(req.full_url, 409, "conflict", {}, None)
+    return _Resp({})
+
+
+_real_open = _rs.urllib.request.urlopen
+_rs.urllib.request.urlopen = _fake_urlopen
+_os_env = dict(os.environ, STORE_TOKEN="x", OWNER_ID="100000001", BOT_TOKEN="123:abc",
+               GITHUB_SHA="deadbeefcafe", GITHUB_RUN_ID="1")
+_saved_env = dict(os.environ)
+os.environ.clear()
+os.environ.update(_os_env)
+try:
+    _rc = _rs.main()
+finally:
+    _rs.urllib.request.urlopen = _real_open
+    os.environ.clear()
+    os.environ.update(_saved_env)
+
+chk("لو الكتابة في الستور اتخانقت على الsha بيعيد المحاولة ويكتب", _rc == 0 and len(_puts) >= 2, _puts)
+chk("والمحاولة التانية بتحمل الsha الجديد", len(_puts) >= 2 and _puts[-1].get("sha") != _puts[0].get("sha"), _puts)
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()

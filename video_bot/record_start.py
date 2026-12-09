@@ -82,10 +82,25 @@ def main() -> int:
             "content": base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode()}
     if sha:
         body["sha"] = sha
-    try:
-        call("PUT", body)
-    except Exception as error:  # noqa: BLE001 - عمره ما يوقف البوت
-        print("::warning::تسجيل سطر التشغيل في الستور فشل: %s" % error, flush=True)
+    # الـPUT بيفشل بـ409 لو حد تاني كتب الملف بين القراءة والكتابة (رن قديم بيتلغي
+    # ورن جديد بيقوم في نفس اللحظة). من غير إعادة محاولة السطر بيضيع بصمت والدليل
+    # الحي يفضل على الـrun_id القديم — حصل فعلاً في 48224674279.
+    for attempt in range(3):
+        try:
+            call("PUT", body)
+            return 0
+        except Exception as error:  # noqa: BLE001 - عمره ما يوقف البوت
+            reason = getattr(error, "code", None) or error
+            print("::warning::محاولة %d: تسجيل سطر التشغيل فشل: %s" % (attempt + 1, reason), flush=True)
+            try:
+                fresh = call("GET").get("sha")
+            except Exception:  # noqa: BLE001
+                fresh = None
+            if not fresh:
+                break
+            body["sha"] = fresh
+            time.sleep(1)
+    print("::warning::سطر التشغيل ماتسجلش في الستور بعد ٣ محاولات", flush=True)
     return 0
 
 
