@@ -506,6 +506,18 @@ def _size_of(fmt: dict, duration: float) -> int | None:
     return int(size) if size else None
 
 
+def _entry_size(entry: dict, duration: float) -> int | None:
+    """حجم الملف لما الصفحة بترجّع ملف واحد من غير formats.
+
+    من غير الرقم ده السقف بيتأخر: الملف بيتحاول يتنزّل، yt-dlp بيرفضه بـmax_filesize،
+    والبوت بيكمّل على الملفات الباقية كلها من غير ما يقول للمستخدم إنهم اتسابوا.
+    """
+    size = entry.get("filesize") or entry.get("filesize_approx")
+    if not size and entry.get("tbr") and duration:
+        size = entry["tbr"] * 1000 / 8 * duration
+    return int(size) if size else None
+
+
 def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
     formats = entry.get("formats") or []
     duration = float(entry.get("duration") or 0)
@@ -520,7 +532,7 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
     if audio_only:
         if not formats:
             # ملف واحد جاهز (mp4/webm مباشر): الصوت بيتستخرج منه بـffmpeg.
-            return [Candidate("best", entry.get("height"), entry.get("ext"), None, 0, "mp4")]
+            return [Candidate("best", entry.get("height"), entry.get("ext"), _entry_size(entry, duration), 0, "mp4")]
         if best_audio:
             return [Candidate(best_audio["format_id"], None, best_audio.get("ext"),
                               _size_of(best_audio, duration), best_audio.get("tbr") or 0, "mp4")]
@@ -536,7 +548,7 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
         if all(f.get("vcodec") is None and f.get("acodec") is None for f in formats):
             # ملف مباشر (mp4 حقيقي) yt-dlp بيرجّع كوديك مش معروف: مش معنى كده إنه مفيهوش صوت.
             # بنتعامل معاه كملف واحد والصوت بيتستخرج بـffmpeg.
-            return [Candidate("best", entry.get("height"), entry.get("ext"), None, 0, "mp4")]
+            return [Candidate("best", entry.get("height"), entry.get("ext"), _entry_size(entry, duration), 0, "mp4")]
         raise MediaError(MESSAGES["no_audio_track"])
 
     videos = [
@@ -565,7 +577,7 @@ def _candidates(entry: dict, audio_only: bool) -> list[Candidate]:
 
     if not out:
         # مواقع بترجع ملف واحد جاهز من غير قائمة formats
-        out = [Candidate("best", entry.get("height"), entry.get("ext"), None, 0, "mp4")]
+        out = [Candidate("best", entry.get("height"), entry.get("ext"), _entry_size(entry, duration), 0, "mp4")]
 
     out.sort(key=lambda c: (c.height or 0, 1 if c.ext == "mp4" else 0, c.tbr), reverse=True)
 

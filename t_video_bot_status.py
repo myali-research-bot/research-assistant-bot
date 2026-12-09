@@ -1407,6 +1407,47 @@ chk("المستخدم شاف زرار «جرّب تاني» على مسار yt-d
     any(m and "rt:" in m for (_t, m) in b_rt56.markups), b_rt56.markups)
 vbot._download_with_timeout = _saved56
 
+# -------------------------------------- 57) سقف مش مضاعف: المستخدم لازم يعرف إن ملفات اتسابت
+_calls57 = {"n": 0}
+
+
+def _many_direct57(count=10, size=4 * MB54):
+    """صفحة بيرجّع فيها yt-dlp ملف واحد جاهز لكل لينك، من غير formats (زي إنستجرام/تيك توك)."""
+    def extract(url, st):
+        return {"entries": [
+            {"id": f"d{i}", "title": f"ملف {i}", "duration": 10, "ext": "mp4",
+             "url": f"https://cdn.example.com/d{i}.mp4", "filesize": size}
+            for i in range(count)]}
+    return extract
+
+
+def _fake_run57(entry, cand, st):
+    """نفس اللي yt-dlp بيعمله مع max_filesize: بيرفض الملف من غير ما يكتب حاجة."""
+    _calls57["n"] += 1
+    size = int(entry.get("filesize") or 0)
+    if st.max_bytes and size > st.max_bytes:
+        return None
+    path = Path(st.work_dir) / f"dl57-{entry['id']}-{os.urandom(3).hex()}.mp4"
+    with open(path, "wb") as handle:
+        handle.write(b"x" * size)
+    return path
+
+
+_real_extract57 = media._extract
+_real_run57 = media._run_download
+media._extract = _many_direct57()
+media._run_download = _fake_run57
+st57 = replace(settings, work_dir=WORK, max_items=10, max_bytes=49 * MB54,
+               max_total_bytes=int(19.6 * MB54))
+items57 = media.download(TIKTOK, st57, "auto")
+_note57 = items57[0].note if items57 else ""
+chk("سقف ١٩.٦ ميجا: سلّم ٤ ملفات بس", len(items57) == 4, len(items57))
+chk("والمستخدم اتقاله إن ٦ ملفات اتسابوا (مش سكوت)",
+    "سقف" in _note57 and "6" in _note57, repr(_note57))
+chk("ومفيش محاولات تنزيل زيادة على السيرفر", _calls57["n"] == 4, _calls57["n"])
+media._extract = _real_extract57
+media._run_download = _real_run57
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()
