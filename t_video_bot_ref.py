@@ -204,12 +204,14 @@ say(fake, OWNER, "/ref")
 texts = [m["text"] for m in fake.to(OWNER)]
 chk("/ref ردّت على صاحب اللينك", len(texts) == 1, texts)
 chk("/ref فيها لينكه", "?start=ref_" + vbot._fp(SET, OWNER) in texts[0], texts)
-chk("/ref بتقول النقط من الهدف",
-    "النقط: " in texts[0] and "من 1000" in texts[0] and "المؤهلين: 1" in texts[0], texts)
-chk("/ref بتقول إن 1000 نقطة تعادل 100 جنيه",
+chk("/ref بتقول الرصيد من الهدف",
+    "رصيدك: " in texts[0] and "من 1000 نقطة" in texts[0] and "المؤهلون: 1" in texts[0], texts)
+chk("/ref فيها سطر «لينكك الخاص:» فوق اللينك",
+    "لينكك الخاص:" in texts[0], texts)
+chk("/ref بتقول إن 1000 نقطة تعادل 500 جنيه",
     "1000 نقطة تعادل 500 جنيه" in texts[0] and "اكسب 500 جنيه" in texts[0], texts)
 chk("/ref بتشرح شرط الحساب الجديد صراحة",
-    "حساب جديد" in texts[0] and "ولم يستخدم البوت من قبل" in texts[0], texts)
+    "أن يكون الحساب جديدًا ولم يستخدم البوت من قبل" in texts[0], texts)
 chk("/ref بتقول إن التحصيل مش بمجرد الدخول",
     "فيديو واحد بنجاح" in texts[0], texts)
 import re as _re
@@ -223,7 +225,7 @@ say(fake, PEOPLE[0], "/ref")
 outs = [m["text"] for m in fake.to(PEOPLE[0])]
 chk("أي مستخدم بياخد شاشة الإحالة", len(outs) == 1 and "اكسب 500 جنيه" in outs[0], outs)
 chk("وفيها لينكه هو", "?start=ref_" + vbot._fp(SET, PEOPLE[0]) in outs[0], outs)
-chk("وشاشته بتوري نقطه هو (صفر)", "النقط: 0 من 1000" in outs[0], outs)
+chk("وشاشته بتوري رصيده هو (صفر)", "رصيدك: 0 من 1000 نقطة" in outs[0], outs)
 
 # ---------------------------------------------------------------- ٩) مخفي: مفيش زرار ولا بث
 kb = json.loads(vbot._keyboard(SET, PEOPLE[1]))

@@ -117,7 +117,7 @@ say(fake, USER, "/ref")
 outs = [m["text"] for m in fake.to(USER)]
 chk("غير المالك بياخد شاشة الإحالة الحقيقية (الإطلاق حصل)",
     len(outs) == 1 and "اكسب 500 جنيه" in outs[0], outs)
-chk("وشاشته حقيقية مش تجربة", "🧪" not in outs[0] and "النقط: 0 من 1000" in outs[0], outs)
+chk("وشاشته حقيقية مش تجربة", "🧪" not in outs[0] and "رصيدك: 0 من 1000 نقطة" in outs[0], outs)
 chk("ومافيش أي حالة تجربة اتفتحت", not vbot._DEMO, vbot._DEMO)
 
 fake = FakeBot()
@@ -138,9 +138,9 @@ chk("وفيها زرار إحالة تجريبية", "dm:ref" in (view["markup"]
 presses = fill_demo(fake)
 demo = vbot._DEMO[OWNER]
 chk("النقط وصلت الهدف بالظبط", demo["pts"] == users_store.POINT_GOAL, demo["pts"])
-chk("وعدد الإحالات الوهمية معقول (٢٠-٤٥)", 20 <= presses <= 45, presses)
-chk("وكل إحالة خدت نسبة ١٠٪-١٢٪ من الباقي",
-    all(p <= 120 for _, p in demo["log"][:3]) and all(p >= 100 for _, p in demo["log"][:1]),
+chk("وعدد الإحالات الوهمية معقول (٥٠-٦٠)", 50 <= presses <= 60, presses)
+chk("وكل إحالة خدت نسبة ٥.٩٪-٦.٩٪ من الباقي",
+    all(p <= 69 for _, p in demo["log"][:3]) and all(p >= 59 for _, p in demo["log"][:1]),
     demo["log"][:3])
 chk("وآخر واحدة خدت الباقي الصغير", demo["log"][-1][1] < users_store.POINT_MIN_REST,
     demo["log"][-1])
@@ -225,6 +225,6 @@ fake = FakeBot()
 say(fake, OWNER, "/ref")
 real = fake.to(OWNER)[-1]["text"]
 chk("‏/ref الحقيقية لسه على أرقامها (مفيش تسريب من التجربة)",
-    "النقط: 0 من 1000" in real and "آخر الإحالات" not in real, real)
+    "رصيدك: 0 من 1000 نقطة" in real and "آخر الإحالات" not in real, real)
 
 print("\n%d checks passed" % n)

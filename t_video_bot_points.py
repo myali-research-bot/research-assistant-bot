@@ -126,14 +126,14 @@ def say(fake, uid, text):
 # ---------------------------------------------------------------- ١) معادلة النقط
 chk("الهدف ١٠٠٠ نقطة", getattr(users_store, "POINT_GOAL", None) == 1000,
     getattr(users_store, "POINT_GOAL", None))
-chk("النسبة ١٠٪-١٢٪ من الباقي", getattr(users_store, "POINT_PCT", None) == (0.10, 0.12),
+chk("النسبة ٥.٩٪-٦.٩٪ من الباقي", getattr(users_store, "POINT_PCT", None) == (0.059, 0.069),
     getattr(users_store, "POINT_PCT", None))
 
 reset()
 users_store.RNG.seed(5)
 first = qualify(next_uid())
-expect = max(1, min(int(round(1000 * random.Random(5).uniform(0.10, 0.12))), 1000))
-chk("أول إحالة = نسبة من ١٠٠٠ (١٠٠-١٢٠ نقطة)", first == expect and 100 <= first <= 120,
+expect = max(1, min(int(round(1000 * random.Random(5).uniform(*users_store.POINT_PCT))), 1000))
+chk("أول إحالة = نسبة من ١٠٠٠ (٥٩-٦٩ نقطة)", first == expect and 59 <= first <= 69,
     (first, expect))
 chk("النقط اتخزنت على صاحب اللينك", users_store.ref_stats(REFERRER)["pts"] == first,
     users_store.ref_stats(REFERRER))
@@ -145,7 +145,7 @@ reset()
 used = fill_to_goal()
 chk("المجموع وقف على ١٠٠٠ بالظبط", users_store.ref_stats(REFERRER)["pts"] == 1000,
     users_store.ref_stats(REFERRER)["pts"])
-chk("عدد الإحالات للوصول للهدف بين ٢٠ و٤٥", 20 <= used <= 45, used)
+chk("عدد الإحالات للوصول للهدف بين ٥٠ و٦٠", 50 <= used <= 60, used)
 chk("آخر إحالة خدت الباقي الصغير بس", users_store.ref_stats(REFERRER)["log"][-1][1]
     < users_store.POINT_MIN_REST, users_store.ref_stats(REFERRER)["log"][-1])
 chk("مفيش إحالة خدت أكتر من الباقي",
@@ -165,7 +165,7 @@ for _ in range(300):
             remaining -= max(1, min(points, remaining))
     sim.append(steps)
 mean = statistics.mean(sim)
-chk("المتوسط المتوقع ~٣٠ إحالة (٢٥-٣٥)", 25 <= mean <= 35, round(mean, 1))
+chk("المتوسط المتوقع ~٥٥ إحالة (٥٠-٦٠)", 50 <= mean <= 60, round(mean, 1))
 
 # ---------------------------------------------------------------- ٣) النقط ماب تتعدّدش
 reset()
@@ -187,8 +187,8 @@ fake = FakeBot()
 say(fake, REFERRER, "/ref")
 body = fake.to(REFERRER)[0]["text"]
 chk("/ref فيها اللينك", "?start=ref_" in body, body)
-chk("/ref فيها إجمالي النقط من الهدف", "النقط:" in body and "من 1000" in body, body)
-chk("/ref فيها عدد المؤهلين", "المؤهلين: 7" in body, body)
+chk("/ref فيها الرصيد من الهدف", "رصيدك:" in body and "من 1000 نقطة" in body, body)
+chk("/ref فيها عدد المؤهلين", "المؤهلون: 7" in body, body)
 chk("/ref بتوري آخر ٥ إحالات بس",
     len([ln for ln in body.splitlines() if ln.startswith("• ")]) == 5, body)
 chk("/ref فيها تاريخ ونقط كل إحالة",
