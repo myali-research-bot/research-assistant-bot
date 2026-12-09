@@ -91,7 +91,15 @@ def main() -> int:
             return 0
         except Exception as error:  # noqa: BLE001 - عمره ما يوقف البوت
             reason = getattr(error, "code", None) or error
-            print("::warning::محاولة %d: تسجيل سطر التشغيل فشل: %s" % (attempt + 1, reason), flush=True)
+            detail = ""
+            try:
+                raw = error.read().decode("utf-8", "replace")[:300]
+                rid = (error.headers or {}).get("x-github-request-id", "")
+                detail = " · رد GitHub: %s · request-id: %s" % (raw, rid)
+            except Exception:  # noqa: BLE001 - التشخيص عمره ما يوقف البوت
+                pass
+            print("::warning::محاولة %d: تسجيل سطر التشغيل فشل: %s%s" % (attempt + 1, reason, detail),
+                  flush=True)
             try:
                 fresh = call("GET").get("sha")
             except Exception:  # noqa: BLE001
