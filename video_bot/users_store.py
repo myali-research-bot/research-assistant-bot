@@ -134,6 +134,32 @@ def note_download(settings, user_id) -> None:
     _write_cache(settings, snapshot)
 
 
+def note_bytes(settings, user_id, megabytes: float) -> None:
+    """بيسجّل ميجا التنزيل: (وقت، ميجا) بس — مفيش اسم ملف ولا لينك ولا محتوى."""
+    if not user_id or megabytes <= 0:
+        return
+    now = time.time()
+    with _LOCK:
+        entry = _USERS.setdefault(int(user_id), {})
+        rows = [r for r in (entry.get("bytes") or [])
+                if isinstance(r, list) and len(r) == 2 and now - r[0] < 86400]
+        rows.append([now, round(float(megabytes), 2)])
+        entry["bytes"] = rows[-200:]
+        snapshot = dict(_USERS)
+    _write_cache(settings, snapshot)
+
+
+def bytes_today(user_id) -> tuple[float, float]:
+    """(مجموع الميجا في آخر ٢٤ ساعة، ثواني لحد ما أقدم تنزيل يخرج من النافذة)."""
+    now = time.time()
+    with _LOCK:
+        raw = list((_USERS.get(int(user_id)) or {}).get("bytes") or [])
+    rows = [r for r in raw if isinstance(r, list) and len(r) == 2 and now - r[0] < 86400]
+    total = sum(float(r[1]) for r in rows)
+    back = 86400 - (now - min(r[0] for r in rows)) if rows else 0.0
+    return total, back
+
+
 def window(user_id) -> tuple[int, int, dict]:
     """(عدد آخر ساعة، عدد آخر ٢٤ ساعة، ثواني لحد ما أقدم طلب يخرج من النافذة)."""
     now = time.time()

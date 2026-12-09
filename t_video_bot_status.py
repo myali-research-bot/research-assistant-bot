@@ -1383,10 +1383,14 @@ chk("طلب صاحب البوت بيمشي وكل سلوتات الناس مشغ
     not any("مشغول" in t for t in b_own55.texts())
     and any(m == "send_video" for m in b_own55.methods()), b_own55.calls[:4])
 b_str55 = FakeBot()
-vbot.handle(b_str55, st_open2, {"message_id": 121, "chat": {"id": 700070},
-                                "from": {"id": 700070}, "text": TIKTOK})
-chk("مستخدم عادي في نفس اللحظة بياخد «البوت مشغول»",
-    any("مشغول" in t for t in b_str55.texts()), b_str55.texts())
+# من غير طابور (queue_wait=0): كل السلوتات محجوزة، فالرسالة لازم تكون واضحة ومفيش ملف.
+# إن المستخدم يستنى دوره وياخد ملفه لما سلوت يفضى متغطي في t_public_queue.py.
+vbot.handle(b_str55, replace(st_open2, queue_wait=0.0),
+            {"message_id": 121, "chat": {"id": 700070},
+             "from": {"id": 700070}, "text": TIKTOK})
+chk("مستخدم عادي وكل السلوتات محجوزة: رسالة واضحة ومفيش ملف",
+    any("مشغول" in t for t in b_str55.texts())
+    and not any(m == "send_video" for m in b_str55.methods()), b_str55.texts())
 for _ in range(_held55):
     vbot._BUSY.release()
 
@@ -1403,7 +1407,7 @@ chk("الفشل العام بقى معاه زرار محاولة كمان", err_
 _saved56 = vbot._download_with_timeout
 
 
-def _boom56(url, st, mode, user_id=None):
+def _boom56(url, st, mode, user_id=None, **kw):   # **kw: on_start/on_wait
     raise err_gen
 
 

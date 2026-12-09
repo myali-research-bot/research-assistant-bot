@@ -124,10 +124,15 @@ class TestHdButtonOwner(unittest.TestCase):
 
 
 class TestBusySlots(unittest.TestCase):
-    def test_busy_refuses_instead_of_false_timeout(self):
-        """٤ تنزيلات شغالة → الخامس يترفض فورًا، مش يستنى سلوت وياخد مهلة كاذبة."""
+    def test_busy_waits_queue_then_refuses(self):
+        """٤ تنزيلات شغالة → الخامس يستنى مهلة الطابور بس، وبعدها رسالة «مشغول».
+
+        قبل كده كان بيترفض فورًا: البوت مفتوح للناس، والخامس اللي بعت في نفس الثانية
+        مع أربعة تانيين مالوش ذنب. الطابور بيديه فرصة يدخل، والمهلة بتخليه مايستناش
+        مهلة التنزيل كلها وياخد «مهلة» كاذبة.
+        """
         st = replace(vs.load_settings(require_token=False),
-                     work_dir=Path(tempfile.mkdtemp()))
+                     work_dir=Path(tempfile.mkdtemp()), queue_wait=0.3)
         held = [vbot._BUSY.acquire(blocking=False)
                 for _ in range(vbot.MAX_PARALLEL_DOWNLOADS)]
         try:
@@ -140,7 +145,30 @@ class TestBusySlots(unittest.TestCase):
                 vbot._BUSY.release()
 
         self.assertIn("مشغول", caught.exception.user_message)
-        self.assertLess(elapsed, 2.0, "الطلب استنى بدل ما يترفض فورًا")
+        self.assertGreaterEqual(elapsed, 0.25, "الطلب ماشتريش مهلة الطابور خالص")
+        self.assertLess(elapsed, 2.0, "الطلب استنى مهلة التنزيل كلها بدل مهلة الطابور")
+
+    def test_queue_runs_when_a_slot_frees(self):
+        """سلوت فضى والطلب في الطابور → التنزيل بيمشي، مش بيترفض."""
+        st = replace(vs.load_settings(require_token=False),
+                     work_dir=Path(tempfile.mkdtemp()), queue_wait=10.0)
+        held = [vbot._BUSY.acquire(blocking=False)
+                for _ in range(vbot.MAX_PARALLEL_DOWNLOADS)]
+        item = media.Item(path=Path(st.work_dir) / "q.mp4", kind="video", title="t",
+                          platform="generic", size=1024)
+        original = vbot.download
+        vbot.download = lambda *a, **k: [item]
+        try:
+            threading.Timer(0.3, lambda: vbot._BUSY.release()).start()
+            items = vbot._download_with_timeout("https://site.test/v.mp4", st, "auto")
+        finally:
+            vbot.download = original
+            for _ in held[vbot.MAX_PARALLEL_DOWNLOADS - 1:]:
+                pass
+            while vbot._BUSY._value < vbot.MAX_PARALLEL_DOWNLOADS:
+                vbot._BUSY.release()
+
+        self.assertEqual([item], items)
 
 
 class TestSlotReleasedByWorker(unittest.TestCase):

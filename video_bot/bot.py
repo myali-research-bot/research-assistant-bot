@@ -143,6 +143,7 @@ _ACTIVE: dict[int, int] = {}
 _ACTIVE_LOCK = threading.Lock()
 USER_BUSY = "⏳ عندك تنزيلين شغالين بالفعل. استنى واحد يخلص وجرّب تاني."
 BUSY = "⏳ البوت مشغول دلوقتي (فيه تنزيلات شغالة). جرّب تاني بعد شوية."
+QUEUE = "⏳ في الطابور — فيه تنزيلات شغالة قدامك، هستنى دورك…"
 
 
 # --------------------------------------------------------------------------- الحدود
@@ -180,6 +181,44 @@ def rate_note(settings, user_id) -> None:
     if not user_id:
         return
     users_store.note_download(settings, user_id)
+
+
+def quota_hit(settings, user_id) -> str | None:
+    """رسالة سقف الميجا اليومي، أو None لو المستخدم لسه في حده.
+
+    السقف ده مش حد لينكات: ده حد حجم. حد اللينكات بيمنع السبام، والسقف ده بيمنع
+    حساب واحد يسحب ٢٠ جيجا في الساعة من سيرفر واحد (١٠ طلبات × ٢ جيجا).
+    """
+    cap = int(getattr(settings, "max_mb_per_day", 0) or 0)
+    if not cap or not user_id:
+        return None
+    owner = _owner(settings)
+    if owner and int(user_id) == owner:
+        return None          # صاحب البوت مش محجوز على نفسه
+    used, back = users_store.bytes_today(user_id)
+    if used < cap:
+        return None
+    return (f"وصلت لحد {cap} ميجا في اليوم 🙂 — نزّلت النهارده {used:.0f} ميجا. "
+            f"تقدر ترجع بعد {_when(back)}.")
+
+
+def _queue_note(bot: tg.Bot, chat_id: int, status_id: int | None) -> None:
+    """يقول للمستخدم إنه في الطابور: تعديل رسالة الحالة لو فيه، أو رسالة لوحده."""
+    try:
+        if status_id:
+            _close_status(bot, chat_id, status_id, QUEUE)
+        else:
+            bot.send_message(chat_id, QUEUE)
+    except Exception:  # noqa: BLE001 - إشعار الطابور مش بيوقف الطلب
+        pass
+
+
+def _warn_text(text: str) -> str:
+    """علامة تحذير واحدة بس: الرسالة اللي جاية بعلمها مش محتاجة ⚠️ زيادة."""
+    text = (text or "").strip()
+    if not text:
+        return "⚠️ حصل خطأ."
+    return text if text.startswith(("⚠️", "⏳", "🎵")) else "⚠️ " + text
 
 
 def _user_slot(user_id) -> bool:
@@ -406,7 +445,8 @@ def _slot(settings, user_id):
     return _BUSY
 
 
-def _download_with_timeout(url: str, settings, mode: str, user_id=None):
+def _download_with_timeout(url: str, settings, mode: str, user_id=None,
+                           on_start=None, on_wait=None):
     """تنزيل بمهلة حقيقية.
 
     المهلة بتتحسب جوّه التنزيل نفسه (media.download) وبتوقف الاتصال؛ `future.result`
@@ -419,7 +459,21 @@ def _download_with_timeout(url: str, settings, mode: str, user_id=None):
         call = lambda: download(url, settings, mode)  # noqa: E731
     busy = _slot(settings, user_id)
     if not busy.acquire(blocking=False):
-        raise MediaError(BUSY)
+        # مفيش سلوت فاضي: بنستنى دور بدل ما نقول «مشغول» في وش المستخدم على طول.
+        if on_wait is not None:
+            try:
+                on_wait()
+            except Exception:  # noqa: BLE001 - إشعار الطابور مش بيوقف الطلب
+                pass
+        wait = float(getattr(settings, "queue_wait", 0) or 0)
+        if wait <= 0 or not busy.acquire(timeout=wait):
+            raise MediaError(BUSY)
+    if on_start is not None:
+        # الحد بيتحسب لما التنزيل يبدأ فعلًا: الطلب اللي اترفض مالوش دعوة ياكل من رصيد المستخدم.
+        try:
+            on_start()
+        except Exception:  # noqa: BLE001
+            log.warning("on_start فشل", exc_info=True)
     try:
         future = _TIMED.submit(call)
     except Exception:
@@ -437,11 +491,23 @@ def _download_with_timeout(url: str, settings, mode: str, user_id=None):
 AUDIO_TIMEOUT = 300             # ثانية: نفس سقف استخراج الصوت في media
 
 
-def _audio_with_timeout(source, settings, user_id=None):
+def _audio_with_timeout(source, settings, user_id=None, on_start=None, on_wait=None):
     """استخراج الصوت بمهلة، على عمال _TIMED — مش على عامل من عمال الاستقبال."""
     busy = _slot(settings, user_id)
     if not busy.acquire(blocking=False):
-        raise MediaError(BUSY)
+        if on_wait is not None:
+            try:
+                on_wait()
+            except Exception:  # noqa: BLE001
+                pass
+        wait = float(getattr(settings, "queue_wait", 0) or 0)
+        if wait <= 0 or not busy.acquire(timeout=wait):
+            raise MediaError(BUSY)
+    if on_start is not None:
+        try:
+            on_start()
+        except Exception:  # noqa: BLE001
+            log.warning("on_start فشل", exc_info=True)
     try:
         future = _TIMED.submit(_to_audio, source, settings, True)
     except Exception:
@@ -469,7 +535,7 @@ def _is_better(item, old: tuple[int, int]) -> bool:
 
 def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
             better_than: tuple[int, int] | None = None, status_id: int | None = None,
-            user_id: int | None = None) -> None:
+            user_id: int | None = None, on_start=None, on_wait=None) -> None:
     platform = detect(url)
     if status_id is None:
         # مفيش إقرار اتقال قبل الطابور: نقوله هنا (المسار القديم والزراير).
@@ -493,10 +559,11 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
             log.warning("تسجيل التسليم في الستور فشل", exc_info=True)
 
     try:
-        items = _download_with_timeout(url, settings, mode, user_id)
+        items = _download_with_timeout(url, settings, mode, user_id,
+                                       on_start=on_start, on_wait=on_wait)
     except TooLarge as error:
         note("فشل", error.user_message)
-        _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
+        _close_status(bot, chat_id, status_id, _warn_text(error.user_message))
         return
     except MediaError as error:
         log.warning("فشل %s (fp=%s): %s", url, fp, error.detail)
@@ -507,7 +574,7 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
             token = remember(url, False, None, settings, user_id)
             bot.send_message(chat_id, f"⚠️ {error.user_message}", reply_markup=retry_keyboard(token))
             return
-        _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
+        _close_status(bot, chat_id, status_id, _warn_text(error.user_message))
         return
     except FutureTimeout:
         log.warning("التنزيل عدّى المهلة (%ss): %s", DOWNLOAD_TIMEOUT, url)
@@ -541,6 +608,13 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
         return
     token = remember(url, bool(first and first.highest), first, settings, user_id)
     sent = send_items(bot, chat_id, items, token)
+    if sent is not False:
+        # سقف الميجا اليومي بيتحسب من الحجم اللي اتبعت فعلًا، مش من عدد الطلبات.
+        sent_mb = sum(int(getattr(item, "size", 0) or 0) for item in items) / 1048576.0
+        try:
+            users_store.note_bytes(settings, user_id or chat_id, sent_mb)
+        except Exception:  # noqa: BLE001 - العدّاد عمره ما يوقف تسليم
+            log.warning("تسجيل الميجا فشل", exc_info=True)
     note("تم" if sent is not False else "فشل", "" if sent is not False else "تليجرام رفض الإرسال",
          item=first)
     if first is not None and first.note and first.kind != "photo":
@@ -903,15 +977,23 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         else:
             bot.send_message(chat_id, limited)
         return
+    over = quota_hit(settings, user_id)
+    if over:
+        if status_id:
+            _close_status(bot, chat_id, status_id, over)
+        else:
+            bot.send_message(chat_id, over)
+        return
     if not _user_slot(user_id):
         if status_id:
             _close_status(bot, chat_id, status_id, USER_BUSY)
         else:
             bot.send_message(chat_id, USER_BUSY)
         return
-    rate_note(settings, user_id)
     try:
-        deliver(bot, settings, chat_id, url, mode, status_id=status_id, user_id=user_id)
+        deliver(bot, settings, chat_id, url, mode, status_id=status_id, user_id=user_id,
+                on_start=lambda: rate_note(settings, user_id),
+                on_wait=lambda: _queue_note(bot, chat_id, status_id))
     finally:
         _user_slot_free(user_id)
 
@@ -978,12 +1060,16 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         if limited:
             bot.send_message(chat_id, limited)
             return
+        over = quota_hit(settings, user_id)
+        if over:
+            bot.send_message(chat_id, over)
+            return
         if not _user_slot(user_id):
             bot.send_message(chat_id, USER_BUSY)
             return
-        rate_note(settings, user_id)
         try:
-            deliver(bot, settings, chat_id, job["url"], "auto", user_id=user_id)
+            deliver(bot, settings, chat_id, job["url"], "auto", user_id=user_id,
+                    on_start=lambda: rate_note(settings, user_id))
         finally:
             _user_slot_free(user_id)
         return
@@ -1000,10 +1086,13 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         if limited:
             bot.send_message(chat_id, limited)
             return
+        over = quota_hit(settings, user_id)
+        if over:
+            bot.send_message(chat_id, over)
+            return
         if not _user_slot(user_id):
             bot.send_message(chat_id, USER_BUSY)
             return
-        rate_note(settings, user_id)
         source = Item(path=Path(stored), kind=job.get("kind") or "video",
                             title=job.get("title") or "", platform=job.get("platform") or "",
                             size=int(job.get("size") or 0), duration=job.get("duration"))
@@ -1014,7 +1103,10 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         bot.send_chat_action(chat_id, "upload_voice")
         try:
             try:
-                audio = _audio_with_timeout(source, settings, user_id)
+                audio = _audio_with_timeout(
+                    source, settings, user_id,
+                    on_start=lambda: rate_note(settings, user_id),
+                    on_wait=lambda: _close_status(bot, chat_id, status_id, QUEUE))
             except MediaError as error:
                 _close_status(bot, chat_id, status_id, f"⚠️ {error.user_message}")
                 return
@@ -1032,13 +1124,16 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         return
     # user_id لازم يتبعت هنا كمان: من غيره التوكن بيتسجل بـNone، وفحص الصاحب
     # في _handle_callback بيتخطاه، فأي حساب تاني يقدر يضغط الزرار وياخد ملف الأول.
+    over = quota_hit(settings, user_id)
+    if over:
+        bot.send_message(chat_id, over)
+        return
     if not _user_slot(user_id):
         bot.send_message(chat_id, USER_BUSY)
         return
-    rate_note(settings, user_id)
     try:
         deliver(bot, settings, chat_id, job["url"], "hd" if action == "hd" else "audio",
-                user_id=user_id,
+                user_id=user_id, on_start=lambda: rate_note(settings, user_id),
                 better_than=((int(job.get("height") or 0), int(job.get("size") or 0))
                              if action == "hd" else None))
     finally:

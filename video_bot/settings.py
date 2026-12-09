@@ -9,6 +9,8 @@ from pathlib import Path
 # api.telegram.org بيسمح للبوت بـ50 ميجا. السيرفر المحلي (telegram-bot-api --local)
 # بيسمح بـ2000 ميجا، حسب توثيق تليجرام الرسمي.
 PUBLIC_UPLOAD_LIMIT_MB = 50
+DEFAULT_MB_PER_DAY = 3000     # ٣ جيجا في اليوم لكل مستخدم: كفاية لاستخدام عادي، وتمنع السحب الجماعي
+DEFAULT_QUEUE_WAIT = 45.0     # ثانية: المستخدم يستنى دوره بدل ما يترفض فورًا
 LOCAL_UPLOAD_LIMIT_MB = 2000
 DEFAULT_API_URL = "https://api.telegram.org"
 BASE_DIR = Path(__file__).resolve().parent
@@ -41,6 +43,8 @@ class Settings:
     max_total_bytes: int = 0     # سقف لكل الطلب (مش للملف الواحد)
     owner_id: int = 0            # صاحب البوت: البلاغات والبث بيروحوا له هو بس
     open_to_all: bool = False    # مفتوح للعامة: أي حد يكتب للبوت يتقبل
+    max_mb_per_day: int = 0      # سقف الميجا في اليوم لكل مستخدم (0 = مفيش سقف)
+    queue_wait: float = 0.0      # ثواني يستنى المستخدم سلوت فاضي قبل ما نقوله مشغول
 
 
 def load_settings(require_token: bool = True) -> Settings:
@@ -86,6 +90,21 @@ def load_settings(require_token: bool = True) -> Settings:
     except ValueError:
         owner_id = 0
     open_to_all = (os.environ.get("OPEN_TO_ALL") or "").strip().lower() in {"1", "true", "yes"}
+
+    # سقف الميجا في اليوم لكل مستخدم: البوت مفتوح للناس، ومن غير سقف حساب واحد
+    # يقدر يسحب ١٠ طلبات × ٢ جيجا = ٢٠ جيجا في الساعة على نفس السيرفر.
+    try:
+        per_day = int(os.environ.get("MAX_MB_PER_DAY") or DEFAULT_MB_PER_DAY)
+    except ValueError:
+        per_day = DEFAULT_MB_PER_DAY
+    per_day = max(0, per_day)
+
+    # الطابور: المستخدم بيستنى سلوت فاضي بدل ما ياخد «مشغول» في وشه على طول.
+    try:
+        queue_wait = float(os.environ.get("QUEUE_WAIT") or DEFAULT_QUEUE_WAIT)
+    except ValueError:
+        queue_wait = DEFAULT_QUEUE_WAIT
+    queue_wait = max(0.0, min(queue_wait, 300.0))
     if not owner_id and len(allowed) == 1:
         owner_id = next(iter(allowed))
 
@@ -102,4 +121,6 @@ def load_settings(require_token: bool = True) -> Settings:
         max_total_bytes=total_mb * 1048576,
         owner_id=owner_id,
         open_to_all=open_to_all,
+        max_mb_per_day=per_day,
+        queue_wait=queue_wait,
     )
