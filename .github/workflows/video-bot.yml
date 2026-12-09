@@ -127,7 +127,7 @@ jobs:
           STORE_REPO: ${{ secrets.STORE_REPO }}
           TG_API_URL: ${{ steps.api.outputs.url }}
           # نفس اللي خطوة البوت بتاخده، عشان الملف يقول بالحقيقة إن صاحب البوت متظبط.
-          OWNER_ID: "5550669288"
+          OWNER_ID: ${{ secrets.OWNER_ID }}
         run: |
           python video_bot/record_start.py || echo "::warning::تسجيل سطر التشغيل فشل (الرن مكمل)"
 
@@ -139,7 +139,7 @@ jobs:
           # البوت مفتوح للناس كلها. من غير OPEN_TO_ALL القايمة الفاضية بتقفل البوت.
           OPEN_TO_ALL: "1"
           # صاحب البوت: البلاغات والبث بيروحوا له هو بس.
-          OWNER_ID: "5550669288"
+          OWNER_ID: ${{ secrets.OWNER_ID }}
           STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
           STORE_REPO: ${{ secrets.STORE_REPO }}
           WORK_DIR: ${{ github.workspace }}/video_bot/downloads

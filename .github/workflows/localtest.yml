@@ -56,7 +56,7 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TEST_TG_TOKEN3 }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          OWNER_ID: "5550669288"
+          OWNER_ID: ${{ secrets.OWNER_ID }}
           BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
           TG_BASE: http://localhost:8081
           TG_LOCAL: "1"

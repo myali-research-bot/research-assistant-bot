@@ -5,8 +5,12 @@ from academic import flag as engine_flag
 import commerce_ui as CU
 import crm as CRM
 import ui_theme as UI
-TOKEN = os.environ["TELEGRAM_TOKEN"].strip(); OWNER = int(os.environ.get("OWNER_ID", "5550669288").strip())
-if not os.environ.get("OWNER_ID", "").strip(): print("[warn] OWNER_ID not set: falling back to the built-in default owner id", flush=True)
+TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
+# مفيش رقم مدفون هنا: المالك بييجي من السيكرت بس. لو مش متظبط بيبقى 0 (مفيش مالك)،
+# والوركفلو بيحذّر بصوت عالي بدل ما البوت يشتغل على رقم قديم متسرب في الريبو العام.
+_OWNER_RAW = (os.environ.get("OWNER_ID") or "").strip()
+OWNER = int(_OWNER_RAW) if _OWNER_RAW.isdigit() else 0
+if not OWNER: print("[warn] OWNER_ID not set: owner-only buttons and reports are off until it is set", flush=True)
 BASE = (os.environ.get("TG_BASE") or "https://api.telegram.org").strip().rstrip("/")
 LOCAL_API = bool(os.environ.get("TG_LOCAL", "").strip())            # self-hosted Bot API server: no 20 MB download limit
 TG_MAX_MB = int(os.environ.get("TG_MAX_MB", "").strip() or (200 if LOCAL_API else 20))

@@ -146,7 +146,7 @@ run("study questions", t_quiz)
 
 def t_history():
     sp = os.path.join(OUT, "jobs.json")
-    st = D.JobStore(sp, owner="5550669288")
+    st = D.JobStore(sp, owner="100000001")
     st.add({"kind": "research", "title": "أثر التعلم الإلكتروني", "topic": "التعلم", "pages": 5, "ts": "2026-12-01 17:00"})
     st.add({"kind": "thesis", "title": "الذكاء الاصطناعي في التعليم", "topic": "ذكاء اصطناعي", "pages": 12, "ts": "2026-12-01 18:00"})
     txt = D.history_text(st)

@@ -9,7 +9,7 @@ waits behind it, and the job really runs when its time comes.
 import os, sys, json, types, time, threading
 
 os.environ.setdefault("TELEGRAM_TOKEN", "123:abc")
-os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("OWNER_ID", "100000001")
 
 SENT = []
 

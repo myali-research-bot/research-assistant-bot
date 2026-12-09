@@ -11,7 +11,7 @@ Two cases, both driven through the real queue in bot.py with a mocked store/Tele
 import os, sys, json, types, time
 
 os.environ.setdefault("TELEGRAM_TOKEN", "123:abc")
-os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("OWNER_ID", "100000001")
 
 SENT = []
 

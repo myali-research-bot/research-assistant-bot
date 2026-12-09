@@ -8,7 +8,7 @@ DB = os.environ.get("STORE_SQLITE") or os.path.join(tempfile.mkdtemp(), "state.d
 os.environ["STORE_SQLITE"] = DB
 os.environ["STORE_BACKEND"] = "sqlite"
 os.environ.setdefault("TELEGRAM_TOKEN", "1:x")
-os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("OWNER_ID", "100000001")
 os.environ.setdefault("NO_SELF_UPDATE", "1")
 
 if MODE == "child_put":

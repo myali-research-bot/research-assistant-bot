@@ -90,6 +90,24 @@ class TooLarge(MediaError):
         super().__init__(message)
 
 
+class TooLargeUnknown(TooLarge):
+    """رفض الحجم من غير رقم مفبرك: yt-dlp عرف إن الملف عدّى الباقي من السقف ووقف،
+
+    ومقالناش الحجم قبل التنزيل. قبل كده كنا بنبعت max_bytes + 1 كأنه حجم الملف،
+    فالمستخدم كان بيقرا «الملف حجمه 50.0 ميجا وتيليجرام بيسمح بـ50.0 ميجا» —
+    رقم مخترع، والسبب الحقيقي إن الملف عدّى سقف الطلب.
+    """
+
+    def __init__(self, cap_bytes: int, url: str = ""):
+        super().__init__(int(cap_bytes) + 1, int(cap_bytes), url)
+        self.size = None
+        self.user_message = (
+            f"الملف لوحده أكبر من سقف الطلب ({_mb(cap_bytes)} ميجا)، ومقدرتش أعرف حجمه "
+            f"قبل التنزيل. جرّب اللينك لوحده أو من غير الألبوم كله."
+        )
+        self.args = (self.user_message,)     # str(error) واللوج: الرسالة الصح مش القديمة
+
+
 def _mb(num: float) -> str:
     return f"{num / 1048576:.1f}"
 
@@ -708,9 +726,8 @@ def _download_entry(entry: dict, settings, platform: Platform, mode: str,
             if budget is not None and budget.left() is not None:
                 if budget.spent > 0:
                     raise _BudgetHit(budget.spent, budget.cap)
-                # أول ملف وأكبر من السقف كله: رسالة حجم وزرار محاولة، مش «مفيش ملف».
-                raise TooLarge(settings.max_bytes + 1, settings.max_bytes,
-                               url, is_local=settings.is_local)
+                # أول ملف وأكبر من السقف كله: رسالة بتقول السبب الحقيقي، من غير رقم مفبرك.
+                raise TooLargeUnknown(budget.cap, url)
             raise MediaError(MESSAGES["no_file"])
         size = path.stat().st_size
         if size <= settings.max_bytes:

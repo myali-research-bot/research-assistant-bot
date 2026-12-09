@@ -3,7 +3,7 @@
 import os, sys, json, types, time, threading
 
 os.environ.setdefault("TELEGRAM_TOKEN", "123:abc")
-os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("OWNER_ID", "100000001")
 
 SENT = []
 def tg(method, **kw):
@@ -25,7 +25,7 @@ import bot
 bot.tg = tg
 bot.send_banner = lambda cid, caption="": False   # offline suite: never upload a photo here
 
-CID = 5550669288
+CID = 100000001
 FAILS = []
 def check(ok, msg):
     print(("PASS " if ok else "FAIL ") + msg)

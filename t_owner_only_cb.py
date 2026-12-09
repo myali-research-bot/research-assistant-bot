@@ -2,7 +2,7 @@
 (a forwarded message keeps its buttons, and a stale screen keeps its callback data).
 Live path: bot.dispatch."""
 import os, sys, json, types, time, shutil
-os.environ.setdefault("TELEGRAM_TOKEN", "123:abc"); os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("TELEGRAM_TOKEN", "123:abc"); os.environ.setdefault("OWNER_ID", "100000001")
 os.environ["NO_SELF_UPDATE"] = "1"; os.environ["STORE_TOKEN"] = ""; os.environ["STORE_REPO"] = ""
 os.environ["STORE_LOCAL_DIR"] = "/tmp/store_owneronly"
 shutil.rmtree("/tmp/store_owneronly", ignore_errors=True)

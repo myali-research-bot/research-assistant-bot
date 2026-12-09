@@ -2,7 +2,7 @@
 import os, sys, json, types, time
 
 os.environ.setdefault("TELEGRAM_TOKEN", "123:abc")
-os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("OWNER_ID", "100000001")
 sent, files = [], []
 
 RAW_EDU = "بكالوريوس محاسبة جامعة القاهرة 2024"
@@ -48,7 +48,7 @@ bot.send = lambda cid, t, **k: sent.append(("send", str(t)))
 bot.ask = lambda cid, t, rows, **k: sent.append(("ask", str(t), rows))
 bot.sendfile = lambda cid, p, c="": files.append(p)
 
-CID = 5550669288
+CID = 100000001
 ok = 0
 def check(c, msg):
     global ok

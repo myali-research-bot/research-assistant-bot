@@ -120,7 +120,11 @@ try:
     media.download("https://example.com/watch", replace(BASE, max_total_bytes=30 * MB), "auto")
     chk("ملف واحد أكبر من السقف: لازم يترفض", False, "عدّى من غير رفض")
 except media.TooLarge as error:
-    chk("ملف واحد أكبر من السقف: رفض برسالة حجم، مش «مفيش ملف»", "ميجا" in str(error), str(error))
+    msg = str(error)
+    chk("ملف واحد أكبر من السقف: رفض بيقول السبب (سقف الطلب) مش «مفيش ملف»",
+        "سقف الطلب" in msg and "30.0" in msg, msg)
+    chk("ومن غير رقم حجم مفبرك (مفيش «الملف حجمه 30.0 ميجا»)",
+        "الملف حجمه" not in msg and "حجمه 30.0" not in msg, msg)
 except media.MediaError as error:
     chk("ملف واحد أكبر من السقف: رفض برسالة حجم، مش «مفيش ملف»", False, str(error))
 chk("ومحاولش الملف ده ٦ مرات", ATTEMPTS.count("f") <= 1, ATTEMPTS)

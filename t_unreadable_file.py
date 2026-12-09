@@ -2,7 +2,7 @@
 Live path: bot._prep_translate (the function every file service calls before pricing), real filetr, real store.
 Fixtures are built here so the test does not depend on /tmp/files."""
 import os, sys, json, types, shutil
-os.environ.setdefault("TELEGRAM_TOKEN", "123:abc"); os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("TELEGRAM_TOKEN", "123:abc"); os.environ.setdefault("OWNER_ID", "100000001")
 os.environ["NO_SELF_UPDATE"] = "1"; os.environ["STORE_TOKEN"] = ""; os.environ["STORE_REPO"] = ""
 os.environ["STORE_LOCAL_DIR"] = "/tmp/store_unread"
 shutil.rmtree("/tmp/store_unread", ignore_errors=True)

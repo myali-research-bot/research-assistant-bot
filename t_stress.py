@@ -4,7 +4,7 @@ Prints one line per case: PASS/FAIL | feature | input | result."""
 import os, sys, json, types, time, threading, tempfile
 
 os.environ.setdefault("TELEGRAM_TOKEN", "123:abc")
-os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("OWNER_ID", "100000001")
 sent, files, edits = [], [], []
 
 llm = types.ModuleType("llm")
@@ -61,7 +61,7 @@ bot.ask = lambda cid, t, rows, **k: sent.append(("ask", str(t), rows))
 bot.sendfile = lambda cid, p, c="": files.append(p)
 _orig_download = bot.download
 
-CID = 5550669288
+CID = 100000001
 ok = fails = 0
 results = []
 def check(c, feature, inp, note=""):

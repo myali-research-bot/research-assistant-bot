@@ -11,7 +11,7 @@ What it measures (and what breaks first):
 import os, sys, json, types, time, threading
 
 os.environ.setdefault("TELEGRAM_TOKEN", "123:abc")
-os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("OWNER_ID", "100000001")
 
 # ---------------------------------------------------------------- the store, with the private repo's real budget
 QUOTA = 5000                       # GitHub: 5000 authenticated requests per hour

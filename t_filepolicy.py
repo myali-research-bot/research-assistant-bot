@@ -17,7 +17,7 @@ No network, no keys: every request is captured by a fake transport.
 import ast, io, os, sys, json, types
 
 os.environ.setdefault("TELEGRAM_TOKEN", "123:abc")
-os.environ.setdefault("OWNER_ID", "5550669288")
+os.environ.setdefault("OWNER_ID", "100000001")
 
 FAILS = []
 
