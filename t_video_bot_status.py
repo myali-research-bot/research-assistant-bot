@@ -980,15 +980,24 @@ vbot.handle(b_bc0, settings, message("/broadcast رسالة"))
 chk("البث مرفوض لمستخدم عادي",
     "لصاحب البوت بس" in " ".join(b_bc0.texts()) and len(b_bc0.sent) == 1, b_bc0.sent)
 
-# -------------------------------------- 34) /broadcast من صاحب البوت
+# -------------------------------------- 34) /broadcast من صاحب البوت: معاينة، وبعدها تأكيد
 b_bc = FakeBot()
 vbot.handle(b_bc, settings,
             {"message_id": 11, "chat": {"id": OWNER}, "from": {"id": OWNER, "first_name": "صاحب"},
              "text": "/broadcast البوت اتظبط"})
-_got = [(cid, t) for (cid, t) in b_bc.sent if "البوت اتظبط" in t]
-_summary = [t for (cid, t) in b_bc.sent if "البث خلص" in t]
-chk("البث وصل للمستخدمين المسموحين بس",
-    [cid for cid, t in _got] == [USER], b_bc.sent)
+_preview = [t for (_c, t) in b_bc.sent if "معاينة" in t]
+chk("البث بيعرض معاينة قبل الإرسال ومفيش رسالة طلعت لحد",
+    bool(_preview) and not [(cid, t) for (cid, t) in b_bc.sent if t == "البوت اتظبط"],
+    b_bc.sent)
+# التأكيد من صاحب البوت بس (السويتة الكاملة في t_video_bot_bcast.py).
+b_bc2 = FakeBot()
+vbot.handle_callback(b_bc2, settings,
+                     {"id": "cb-bc", "data": "bc:ok", "from": {"id": OWNER},
+                      "message": {"message_id": 11, "chat": {"id": OWNER}}})
+_got = [(cid, t) for (cid, t) in b_bc2.sent if "البوت اتظبط" in t]
+_summary = [t for (cid, t) in b_bc2.sent if "البث خلص" in t]
+chk("بعد التأكيد البث وصل للمستخدمين المسموحين بس",
+    [cid for cid, t in _got] == [USER], b_bc2.sent)
 chk("البث بيرد على صاحب البوت بعدّاد", bool(_summary) and "فشل" in _summary[0], _summary)
 chk("رد البث مفيهوش رقم أي مستخدم",
     bool(_summary) and str(USER) not in _summary[0] and "700002" not in _summary[0], _summary)
@@ -1134,7 +1143,11 @@ b_bc2 = FakeBot()
 vbot.handle(b_bc2, st_open,          # البوت مفتوح: أي حساب مسموح، فالاختبار أقوى
             {"message_id": 40, "chat": {"id": OWNER}, "from": {"id": OWNER},
              "text": "/broadcast تمام"})
-_targets = {cid for cid, t in b_bc2.sent if t == "تمام"}
+b_bc3 = FakeBot()                    # البث بقى محتاج تأكيد: بنأكّد وبعدين نشوف المستلمين
+vbot.handle_callback(b_bc3, st_open,
+                     {"id": "cb-bc2", "data": "bc:ok", "from": {"id": OWNER},
+                      "message": {"message_id": 40, "chat": {"id": OWNER}}})
+_targets = {cid for cid, t in b_bc3.sent if t == "تمام"}
 chk("البث بيروح بس للي استخدم البوت فعلًا",
     _targets and _targets <= set(vbot.users_store.all_ids()), (_targets, vbot.users_store.all_ids()))
 chk("حساب عمره ما كلم البوت مابيوصلهوش حاجة", 700099 not in _targets, _targets)

@@ -80,6 +80,10 @@ BTN_REPORT = "🛠 الإبلاغ عن مشكلة"
 BTN_SHARE = "📤 شارك البوت"
 BTN_STATS = "📊 إحصائيات"
 BTN_SEND = "📣 إرسال رسالة"
+BTN_BC_OK = "✅ ابعت للكل"
+BTN_BC_NO = "❌ إلغاء"
+BROADCAST_TTL = 600          # ثانية: معاينة البث بتبطل بعد ١٠ دقايق لو محدش أكّد
+CANCEL_WORDS = {"cancel", "الغاء", "إلغاء", "لا", "لأ", "وقف"}
 BTN_REPLY = "↩️ رد على بلاغ"
 # اسم البوت الرسمي: بيتحدّث من getMe مع كل تشغيل، والثابت ده بديل لو النداء فشل.
 BOT_USERNAME = "nazzel_vid_bot"
@@ -791,18 +795,63 @@ def _send_report(bot: tg.Bot, settings, chat_id: int, user_id, message: dict,
     _reply_status(bot, chat_id, status_id, REPORT_SENT)
 
 
+# بث مستني تأكيد صاحب البوت: owner_id => {text, targets, ts}
+_BROADCAST_PENDING: dict[int, dict] = {}
+
+
+def _broadcast_targets(settings, user_id) -> list[int]:
+    """اللي البث هيروحلهم: المسموحين بس، من غير صاحب البوت نفسه."""
+    # المسموحين بس: اللستة فيها ناس اتشالت من ALLOWED_USERS، والبوت بيرفضهم دلوقتي.
+    return [uid for uid in users_store.all_ids()
+            if uid != user_id and _allowed(settings, uid)]
+
+
 def _broadcast(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
-    """/broadcast <الرسالة>: لصاحب البوت بس، لكل اللي استخدموا البوت قبل كده."""
+    """/broadcast <الرسالة>: معاينة وتأكيد — مش بيبعت حاجة لوحده.
+
+    محمد طلب إن البث مايتبعتش بمجرد ما يكتب الرسالة: لازم يشوف النص وعدد اللي
+    هيوصلهم ويأكّد بنفسه. مفيش رسالة بتطلع لحد قبل ضغطة التأكيد.
+    """
     if not _owner(settings) or user_id != _owner(settings):
         bot.send_message(chat_id, "الأمر ده لصاحب البوت بس.")
         return
-    body = text[len("/broadcast"):].strip()
+    body = text[len("/broadcast"):].strip() if text.lower().startswith("/broadcast") else text.strip()
     if not body:
         bot.send_message(chat_id, "اكتب: /broadcast <الرسالة>")
         return
-    # المسموحين بس: اللستة فيها ناس اتشالت من ALLOWED_USERS، والبوت بيرفضهم دلوقتي.
-    targets = [uid for uid in users_store.all_ids()
-               if uid != user_id and _allowed(settings, uid)]
+    targets = _broadcast_targets(settings, user_id)
+    _BROADCAST_PENDING[user_id] = {"text": body, "targets": targets, "ts": time.time()}
+    markup = json.dumps({"inline_keyboard": [[
+        {"text": BTN_BC_OK, "callback_data": "bc:ok"},
+        {"text": BTN_BC_NO, "callback_data": "bc:no"}]]}, ensure_ascii=False)
+    bot.send_message(
+        chat_id,
+        "📣 معاينة البث — هيتبعت لـ%d حساب:\n\n%s\n\n"
+        "مفيش حاجة اتبعتت. «%s» يبعته، و«%s» يلغيه." % (len(targets), body, BTN_BC_OK, BTN_BC_NO),
+        reply_markup=markup)
+    log.info("بث: معاينة لـ%d حساب — مستني تأكيد صاحب البوت", len(targets))
+
+
+def _broadcast_cancel(bot: tg.Bot, chat_id: int, user_id) -> bool:
+    """بيلغي البث المعلّق لو فيه. بيرجع True لو كان فيه حاجة اتلغت."""
+    if _BROADCAST_PENDING.pop(user_id, None) is None:
+        return False
+    bot.send_message(chat_id, "تمام، مفيش حاجة اتبعتت.")
+    return True
+
+
+def _broadcast_send(bot: tg.Bot, settings, chat_id: int, user_id) -> None:
+    """التأكيد نفسه: هنا بس الرسالة بتطلع للناس."""
+    pending = _BROADCAST_PENDING.pop(user_id, None)
+    if not pending:
+        bot.send_message(chat_id, "مفيش بث مستني تأكيد. اكتب الرسالة من الأول.")
+        return
+    if time.time() - float(pending.get("ts") or 0) > BROADCAST_TTL:
+        bot.send_message(chat_id, "المعاينة دي قعدت أكتر من %d دقايق، فمش هبعت حاجة. "
+                                  "اكتب الرسالة من الأول." % (BROADCAST_TTL // 60))
+        return
+    body = pending.get("text") or ""
+    targets = [uid for uid in (pending.get("targets") or []) if _allowed(settings, uid)]
     ok = fail = 0
     for target in targets:
         try:
@@ -872,13 +921,18 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
     if low.startswith("/cancel"):
         had_report = bool(_REPORT_PENDING.pop(user_id, None))
         had_owner = bool(_OWNER_PENDING.pop(user_id, None))
-        if had_report or had_owner:
+        had_broadcast = bool(_BROADCAST_PENDING.pop(user_id, None))
+        if had_report or had_owner or had_broadcast:
             bot.send_message(chat_id, "تمام، لغيت اللي كان معلّق.")
         else:
             bot.send_message(chat_id, "مفيش حاجة معلّقة تلغيها.")
         return
     if low.startswith("/broadcast"):
         _broadcast(bot, settings, chat_id, user_id, text)
+        return
+    # كلمة إلغاء وأنا مستني تأكيد بث: مفيش حاجة تتبعت.
+    if _BROADCAST_PENDING.get(user_id) and low.strip() in CANCEL_WORDS:
+        _broadcast_cancel(bot, chat_id, user_id)
         return
     # المالك مستني يكتب: رسالة بث، أو رد على بلاغ
     owner_waiting = _OWNER_PENDING.get(user_id)
@@ -895,6 +949,9 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
                 _send_owner_reply(bot, chat_id, token, text)
                 return
             if kind == "send":
+                if text.strip().lower() in CANCEL_WORDS:
+                    bot.send_message(chat_id, "تمام، مفيش حاجة اتبعتت.")
+                    return
                 _broadcast(bot, settings, chat_id, user_id, "/broadcast " + text)
                 return
     if _report_pending(user_id):
@@ -1030,6 +1087,16 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
     if data == "report":
         _REPORT_PENDING[user_id] = time.time()
         bot.send_message(chat_id, REPORT_ASK)
+        return
+    if data in ("bc:ok", "bc:no"):
+        if not (_owner(settings) and user_id == _owner(settings)):
+            bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
+            return
+        if data == "bc:no":
+            if not _broadcast_cancel(bot, chat_id, user_id):
+                bot.send_message(chat_id, "مفيش بث مستني تأكيد.")
+            return
+        _broadcast_send(bot, settings, chat_id, user_id)
         return
 
     action, _, token = data.partition(":")
