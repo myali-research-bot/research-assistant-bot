@@ -32,7 +32,7 @@ import settings as vs       # noqa: E402
 import users_store          # noqa: E402
 
 OWNER = 1000
-REFERRER = 2001
+REFERRER = 1000          # /ref بقت للمالك بس، فصاحب النقط في السويتة هو المالك
 OTHER = 2002
 SET = replace(vs.load_settings(require_token=False), work_dir=WORK, open_to_all=True,
               owner_id=OWNER, keep_files=True)
@@ -228,7 +228,7 @@ chk("رقم مش مصري بيترفض", vbot._wallet_clean("0551234567") == "",
 # ---------------------------------------------------------------- ٧) الطلب بيوصل لمحمد بالأزرار
 fake = FakeBot()
 say(fake, REFERRER, "01012345678")
-owner_msgs = fake.to(OWNER)
+owner_msgs = [m for m in fake.to(OWNER) if "طلب سحب جديد" in m["text"]]
 chk("محمد استلم رسالة الطلب", len(owner_msgs) == 1, owner_msgs)
 msg = owner_msgs[0]["text"] if owner_msgs else ""
 chk("الرسالة فيها الاسم", "الاسم:" in msg and msg.splitlines()[1].strip() != "الاسم:", msg)
@@ -248,7 +248,8 @@ fake = FakeBot()
 press(fake, REFERRER, "wd:req")
 chk("طلب تاني وهو معلق بيترفض",
     any(m["text"] == vbot.WALLET_DUP for m in fake.to(REFERRER)), fake.to(REFERRER))
-chk("ومفيش رسالة تانية لمحمد", fake.to(OWNER) == [], fake.to(OWNER))
+chk("ومفيش رسالة طلب تانية لمحمد",
+    not [m for m in fake.sent if "طلب سحب جديد" in m["text"]], fake.sent)
 
 # ---------------------------------------------------------------- ٩) الأزرار لمحمد بس
 token = users_store.payout_get(REFERRER)["id"]
@@ -275,7 +276,7 @@ chk("والمؤهلين اتصفّروا كمان", users_store.ref_stats(REFERR
 chk("والسجل اتصفّر", users_store.ref_stats(REFERRER)["log"] == [],
     users_store.ref_stats(REFERRER)["log"])
 chk("مفيش أي رسالة اتبعتت لحد تاني",
-    sorted({m["to"] for m in fake.sent}) == sorted([OWNER, REFERRER]), fake.sent)
+    {m["to"] for m in fake.sent} == {OWNER}, fake.sent)
 
 fake = FakeBot()
 press(fake, OWNER, "wd:ok:" + token)

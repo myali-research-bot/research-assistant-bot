@@ -177,38 +177,48 @@ chk("صاحب لينك مش مسجّل في الستور مابيتحسبش", no
 # ---------------------------------------------------------------- ٧) التأهيل بأول تنزيل ناجح
 reset()
 fake = FakeBot()
-say(fake, NEWCOMER, "/start ref_" + vbot._fp(SET, PEOPLE[0]))
-chk("قبل التنزيل: صفر مؤهل", _ref_stats(PEOPLE[0])["ok"] == 0,
-    _ref_stats(PEOPLE[0]))
+say(fake, NEWCOMER, "/start ref_" + vbot._fp(SET, OWNER))
+chk("قبل التنزيل: صفر مؤهل", _ref_stats(OWNER)["ok"] == 0,
+    _ref_stats(OWNER))
 fake = FakeBot()
 deliver_ok(NEWCOMER)
-chk("بعد أول تنزيل ناجح: واحد مؤهل", _ref_stats(PEOPLE[0])["ok"] == 1,
-    _ref_stats(PEOPLE[0]))
+chk("بعد أول تنزيل ناجح: واحد مؤهل", _ref_stats(OWNER)["ok"] == 1,
+    _ref_stats(OWNER))
 chk("والتأهيل اتسجّل على الحساب نفسه", bool(entry(NEWCOMER).get("ref_ok")), entry(NEWCOMER))
 fake = FakeBot()
 deliver_ok(NEWCOMER)
-chk("تنزيل تاني مابيزوّدش العدّاد", _ref_stats(PEOPLE[0])["ok"] == 1,
-    _ref_stats(PEOPLE[0]))
-chk("ومفيش رسالة اتبعتت لصاحب اللينك بعد التأهيل", fake.to(PEOPLE[0]) == [],
-    fake.to(PEOPLE[0]))
+chk("تنزيل تاني مابيزوّدش العدّاد", _ref_stats(OWNER)["ok"] == 1,
+    _ref_stats(OWNER))
+chk("ومفيش رسالة اتبعتت لصاحب اللينك بعد التأهيل", fake.to(OWNER) == [],
+    fake.to(OWNER))
 
 fake = FakeBot()
 deliver_ok(PEOPLE[2])
 chk("تنزيل حساب مش جاي من لينك مابيتحسبش لأي حد",
-    all(_ref_stats(uid)["ok"] == 0 for uid in PEOPLE[1:]),
+    all(_ref_stats(uid)["ok"] == 0 for uid in PEOPLE),
     [_ref_stats(uid) for uid in PEOPLE])
 
 # ---------------------------------------------------------------- ٨) /ref بتوري التقدم
 fake = FakeBot()
-say(fake, PEOPLE[0], "/ref")
-texts = [m["text"] for m in fake.to(PEOPLE[0])]
+say(fake, OWNER, "/ref")
+texts = [m["text"] for m in fake.to(OWNER)]
 chk("/ref ردّت على صاحب اللينك", len(texts) == 1, texts)
-chk("/ref فيها لينكه", "?start=ref_" + vbot._fp(SET, PEOPLE[0]) in texts[0], texts)
+chk("/ref فيها لينكه", "?start=ref_" + vbot._fp(SET, OWNER) in texts[0], texts)
 chk("/ref بتقول النقط من الهدف",
     "النقط: " in texts[0] and "من 1000" in texts[0] and "المؤهلين: 1" in texts[0], texts)
 chk("/ref مابتذكرش فلوس ولا مكافأة مالية",
     not any(w in texts[0] for w in ("جنيه", "EGP", "مكافأة", "كاش")), texts)
-chk("/ref مابتذكرش رقم حساب", str(PEOPLE[0]) not in texts[0], texts)
+_link_part = texts[0].split("النقط:")[0]
+chk("/ref مابتذكرش رقم حساب في اللينك", str(OWNER) not in _link_part
+    and "ref_" + vbot._fp(SET, OWNER) in _link_part, _link_part)
+
+# ---------------------------------------------------------------- ٩) /ref مخفي عن أي حد غير المالك
+fake = FakeBot()
+say(fake, PEOPLE[0], "/ref")
+outs = [m["text"] for m in fake.to(PEOPLE[0])]
+chk("غير المالك بياخد رسالة عادية زي إن الأمر مش موجود", outs == [vbot.NO_LINK], outs)
+chk("والرسالة مابتقولش أي حاجة عن إحالة أو نقط",
+    not any(w in outs[0] for w in ("إحالة", "نقط", "لينكك", "ref_")), outs)
 
 # ---------------------------------------------------------------- ٩) مخفي: مفيش زرار ولا بث
 kb = json.loads(vbot._keyboard(SET, PEOPLE[1]))

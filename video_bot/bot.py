@@ -102,6 +102,17 @@ WALLET_BAD = ("الرقم مش مظبوط. اكتب رقم موبايل مصري
 WALLET_SAVED = "تم. طلبك وصل لصاحب البوت وهيراجعه، وهيجيلك رد هنا."
 WALLET_DUP = "عندك طلب سحب لسه تحت المراجعة. استنى رد صاحب البوت."
 WALLET_RE = re.compile(r"^01[0125]\d{8}$")
+# وضع التجربة (لصاحب البوت بس): نفس شاشة /ref والدورة كاملة بأرقام وهمية، من غير
+# ما يلمس الستور. الحالة في ذاكرة الرنة، فبتتمسح مع أول رن جديد.
+DEMO_INTRO = ("🧪 وضع تجربة — الأرقام هنا وهمية.\n"
+              "مفيش أي نقط ولا طلبات بتتسجل في الستور، ومفيش حد غيرك بيشوف ده.")
+DEMO_REF_BTN = "➕ إحالة تجريبية"
+DEMO_WALLET_ASK = ("(تجربة) اكتب رقم محفظة تجريبي — أي رقم موبايل مصري شكله صح.\n"
+                   "/cancel للإلغاء.")
+DEMO_SAVED = "تم. (تجربة) الطلب وصل، ورسالة الموافقة هتوصلك زي الحقيقي بالظبط."
+DEMO_MARK = "🧪 تجربة — دي نفس رسالة الطلب الحقيقية بالظبط، بس بأرقام وهمية."
+_DEMO: dict[int, dict] = {}
+_DEMO_WALLET: dict[int, float] = {}
 _WALLET_PENDING: dict[int, float] = {}
 try:                          # توقيت القاهرة في التواريخ اللي المستخدم بيشوفها
     from zoneinfo import ZoneInfo
@@ -114,6 +125,9 @@ BTN_REPLY = "↩️ رد على بلاغ"
 # اسم البوت الرسمي: بيتحدّث من getMe مع كل تشغيل، والثابت ده بديل لو النداء فشل.
 BOT_USERNAME = "nazzel_vid_bot"
 SHARE_TEXT = "بوت ينزّل أي فيديو أو صوت من لينك 👇"
+# رسالة «مفيش لينك»: نفس النص بيتقال لأي حد يكتب أمر مش موجود (زي /ref لحساب
+# مش صاحب البوت)، عشان مايبانش إن فيه نظام إحالة أصلًا.
+NO_LINK = "مفيش لينك في الرسالة. ابعت اللينك لوحده."
 REPORT_ASK = ("اكتب مشكلتك في رسالة واحدة وأنا هوصلها لصاحب البوت.\n"
               "لو غيّرت رأيك اكتب /cancel.")
 REPORT_SENT = "وصل، هنبص عليه. شكرًا 🙏"
@@ -776,12 +790,9 @@ def _wallet_clean(text: str) -> str:
     return digits if WALLET_RE.match(digits) else ""
 
 
-def _payout_owner_text(user_id) -> str:
-    """رسالة المالك: تفاصيل الطلب بس، ومن غير أي رقم حساب — البصمة بتظهر في التقارير."""
-    st = users_store.ref_stats(user_id)
-    who = users_store.profile(user_id)
-    payout = users_store.payout_get(user_id)
-    username = ("@" + who["username"]) if who.get("username") else "مفيش"
+def _payout_message(name, username, ok_count, first_ts, last_ts, points, goal, wallet,
+                    ts) -> str:
+    """شكل رسالة الطلب: نفس الشكل للحقيقي والتجربة، عشان اللي يشوف التجربة يشوف الحقيقي."""
     return ("💰 طلب سحب جديد\n"
             "الاسم: %s\n"
             "اليوزرنيم: %s\n"
@@ -791,9 +802,96 @@ def _payout_owner_text(user_id) -> str:
             "إجمالي النقط: %d من %d\n"
             "المحفظة: %s\n"
             "وقت الطلب: %s"
-            % (who["name"] or "مفيش", username, st["ok"], _stamp(st["first_ts"]),
-               _stamp(st["last_ts"]), int(payout.get("pts") or st["pts"]), st["goal"],
-               payout.get("wallet") or "—", _stamp(payout.get("ts"))))
+            % (name or "مفيش", username, ok_count, _stamp(first_ts), _stamp(last_ts),
+               points, goal, wallet or "—", _stamp(ts)))
+
+
+def _payout_owner_text(user_id) -> str:
+    """رسالة المالك: تفاصيل الطلب بس، ومن غير أي رقم حساب — البصمة بتظهر في التقارير."""
+    st = users_store.ref_stats(user_id)
+    who = users_store.profile(user_id)
+    payout = users_store.payout_get(user_id)
+    username = ("@" + who["username"]) if who.get("username") else "مفيش"
+    return _payout_message(who["name"], username, st["ok"], st["first_ts"], st["last_ts"],
+                           int(payout.get("pts") or st["pts"]), st["goal"],
+                           payout.get("wallet"), payout.get("ts"))
+
+
+def _demo_start(user_id) -> dict:
+    """بداية جلسة تجربة للمالك: الحالة في الذاكرة بس، مفيش أي كتابة في الستور."""
+    demo = {"pts": 0, "ok": 0, "log": [], "payout": None}
+    _DEMO[int(user_id)] = demo
+    return demo
+
+
+def _demo_view(user_id):
+    demo = _DEMO.get(int(user_id)) or _demo_start(user_id)
+    lines = [DEMO_INTRO, "",
+             "النقط: %d من %d" % (demo["pts"], users_store.POINT_GOAL),
+             "المؤهلين: %d" % demo["ok"]]
+    if demo["log"]:
+        lines += ["", "آخر الإحالات:"]
+        for ts, points in reversed(demo["log"][-5:]):
+            lines.append("• %s — %d نقطة" % (_stamp(ts), int(points)))
+    rows = []
+    if demo["pts"] < users_store.POINT_GOAL:
+        rows = [[{"text": DEMO_REF_BTN, "callback_data": "dm:ref"}]]
+    elif (demo.get("payout") or {}).get("state") == "pending":
+        lines += ["", "طلب السحب (تجربة) تحت المراجعة."]
+    else:
+        rows = [[{"text": BTN_PAYOUT, "callback_data": "dm:req"}]]
+    markup = json.dumps({"inline_keyboard": rows}, ensure_ascii=False) if rows else None
+    return "\n".join(lines), markup
+
+
+def _demo_referral(user_id) -> None:
+    """إحالة وهمية بنفس معادلة النقط الحقيقية: نفس النسبة ونفس قاعدة الإقفال."""
+    demo = _DEMO.get(int(user_id)) or _demo_start(user_id)
+    points = users_store._points_award(users_store.POINT_GOAL - demo["pts"])
+    demo["pts"] += points
+    demo["ok"] += 1
+    demo["log"].append([int(time.time()), points])
+
+
+def _demo_wallet_pending(user_id) -> bool:
+    stamp = _DEMO_WALLET.get(int(user_id))
+    if not stamp:
+        return False
+    if time.time() - stamp > WALLET_WAIT:
+        _DEMO_WALLET.pop(int(user_id), None)
+        return False
+    return True
+
+
+def _demo_wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
+    if (text or "").strip().lower() in CANCEL_WORDS:
+        _DEMO_WALLET.pop(int(user_id), None)
+        bot.send_message(chat_id, "تمام، طلب السحب (تجربة) اتلغى.")
+        return
+    wallet = _wallet_clean(text)
+    if not wallet:
+        _DEMO_WALLET[int(user_id)] = time.time()
+        bot.send_message(chat_id, WALLET_BAD)
+        return
+    _DEMO_WALLET.pop(int(user_id), None)
+    demo = _DEMO.get(int(user_id)) or _demo_start(user_id)
+    demo["payout"] = {"id": "demo", "ts": int(time.time()), "wallet": wallet,
+                      "pts": demo["pts"], "state": "pending"}
+    bot.send_message(chat_id, DEMO_SAVED)
+    owner = _owner(settings)
+    if not owner:
+        return
+    log = demo.get("log") or []
+    who = users_store.profile(user_id)
+    username = ("@" + who["username"]) if who.get("username") else "مفيش"
+    body = _payout_message(who["name"], username, demo["ok"],
+                           log[0][0] if log else None, log[-1][0] if log else None,
+                           demo["payout"]["pts"], users_store.POINT_GOAL,
+                           wallet, demo["payout"]["ts"])
+    markup = json.dumps({"inline_keyboard": [[
+        {"text": "✅ موافقة", "callback_data": "dm:ok"},
+        {"text": "❌ رفض", "callback_data": "dm:no"}]]}, ensure_ascii=False)
+    bot.send_message(owner, DEMO_MARK + "\n\n" + body, reply_markup=markup)
 
 
 def _wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
@@ -827,7 +925,8 @@ def _wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> Non
         log.warning("رسالة طلب السحب للمالك فشلت: %s", error)
 
 
-def _payout_tell_user(bot: tg.Bot, settings, user_id, approved: bool) -> None:
+def _payout_tell_user(bot: tg.Bot, settings, user_id, approved: bool,
+                      demo: bool = False) -> None:
     """رد للمستخدم على قرار المالك. مفيش تحويل تلقائي: الموافقة رسالة، والفلوس بيده."""
     if approved:
         text = "✅ تمت الموافقة على طلب السحب، والتحويل جاي خلال يومين."
@@ -835,6 +934,8 @@ def _payout_tell_user(bot: tg.Bot, settings, user_id, approved: bool) -> None:
             text += "\nالنقط اتصفّرت وممكن تبدأ من جديد."
     else:
         text = "طلب السحب اتراجع دلوقتي. نقطك زي ما هي، وتقدر تطلب تاني بعدين."
+    if demo:
+        text = "🧪 تجربة: " + text
     try:
         bot.send_message(int(user_id), text)
     except tg.TelegramError as error:
@@ -1106,8 +1207,21 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         bot.send_message(chat_id, WELCOME, reply_markup=_keyboard(settings, user_id))
         return
     if low.startswith("/ref"):
-        # أمر مخفي: مش في قايمة الأوامر ولا في الكيبورد. بيتقرا لما محمد يطلب.
+        # أمر مخفي، ولصاحب البوت بس لحد الإطلاق. أي حد تاني بياخد رسالة عادية زي
+        # إن الأمر مش موجود، فمايعرفش إن فيه نظام إحالة أصلًا.
+        if not (_owner(settings) and user_id == _owner(settings)):
+            bot.send_message(chat_id, NO_LINK)
+            return
         text_out, markup = _ref_view(settings, user_id)
+        bot.send_message(chat_id, text_out, reply_markup=markup)
+        return
+    if low.startswith("/demo"):
+        # وضع التجربة: لصاحب البوت بس، وحالته في الذاكرة مش في الستور.
+        if not (_owner(settings) and user_id == _owner(settings)):
+            bot.send_message(chat_id, NO_LINK)
+            return
+        _demo_start(user_id)
+        text_out, markup = _demo_view(user_id)
         bot.send_message(chat_id, text_out, reply_markup=markup)
         return
     if low.startswith("/help"):
@@ -1160,6 +1274,9 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
     if _wallet_pending(user_id):
         # اللي بعد زرار طلب السحب هو رقم المحفظة: مش لينك، ومش بلاغ.
         _wallet_take(bot, settings, chat_id, user_id, text)
+        return
+    if _demo_wallet_pending(user_id):
+        _demo_wallet_take(bot, settings, chat_id, user_id, text)
         return
 
     # زراير الكيبورد الثابت: الضغط بيبعت نص، وبنترجمه لنفس الوظيفة
@@ -1217,7 +1334,7 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
 
     url = extract_url(body)
     if not url:
-        bot.send_message(chat_id, "مفيش لينك في الرسالة. ابعت اللينك لوحده.")
+        bot.send_message(chat_id, NO_LINK)
         return
 
     # يوتيوب متوقف مؤقتًا: بنقولها من أول لحظة بدل ما نجرّب yt-dlp ونقع في bot-check
@@ -1290,6 +1407,37 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
     if data == "report":
         _REPORT_PENDING[user_id] = time.time()
         bot.send_message(chat_id, REPORT_ASK)
+        return
+    if data in ("dm:ref", "dm:req", "dm:ok", "dm:no"):
+        if not (_owner(settings) and user_id == _owner(settings)):
+            bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
+            return
+        if data == "dm:ref":
+            _demo_referral(user_id)
+            text_out, markup = _demo_view(user_id)
+            bot.send_message(chat_id, text_out, reply_markup=markup)
+            return
+        demo = _DEMO.get(int(user_id)) or {}
+        if data == "dm:req":
+            if int(demo.get("pts") or 0) < users_store.POINT_GOAL:
+                bot.send_message(chat_id, "لسه مكملتش الهدف (تجربة).")
+                return
+            _DEMO_WALLET[int(user_id)] = time.time()
+            bot.send_message(chat_id, DEMO_WALLET_ASK)
+            return
+        payout = demo.get("payout") or {}
+        if payout.get("state") != "pending":
+            bot.send_message(chat_id, "مفيش طلب سحب (تجربة) مستني قرار.")
+            return
+        approved = data == "dm:ok"
+        payout["state"] = "paid" if approved else "rejected"
+        demo["payout"] = payout
+        _payout_tell_user(bot, settings, user_id, approved, demo=True)
+        if approved:
+            demo.update({"pts": 0, "ok": 0, "log": []})
+            bot.send_message(chat_id, "تم. (تجربة) النقط اتصفّرت زي الحقيقي بالظبط.")
+        else:
+            bot.send_message(chat_id, "تم. (تجربة) النقط فضلت زي ما هي.")
         return
     if data == "wd:req":
         st = users_store.ref_stats(user_id)
