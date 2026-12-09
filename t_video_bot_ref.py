@@ -206,10 +206,10 @@ chk("/ref ردّت على صاحب اللينك", len(texts) == 1, texts)
 chk("/ref فيها لينكه", "?start=ref_" + vbot._fp(SET, OWNER) in texts[0], texts)
 chk("/ref بتقول النقط من الهدف",
     "النقط: " in texts[0] and "من 1000" in texts[0] and "المؤهلين: 1" in texts[0], texts)
-chk("/ref بتقول إن 1000 نقطة = 100 جنيه",
-    "1000 نقطة = 100 جنيه" in texts[0] and "اكسب 100 جنيه" in texts[0], texts)
+chk("/ref بتقول إن 1000 نقطة تعادل 100 جنيه",
+    "1000 نقطة تعادل 100 جنيه" in texts[0] and "اكسب 100 جنيه" in texts[0], texts)
 chk("/ref بتشرح شرط الحساب الجديد صراحة",
-    "حساب" in texts[0] and "جديد" in texts[0] and "لسه منزّلش" in texts[0], texts)
+    "حساب جديد" in texts[0] and "ولم يستخدم البوت من قبل" in texts[0], texts)
 chk("/ref بتقول إن التحصيل مش بمجرد الدخول",
     "فيديو واحد بنجاح" in texts[0], texts)
 import re as _re

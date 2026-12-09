@@ -194,7 +194,7 @@ chk("/ref بتوري آخر ٥ إحالات بس",
 chk("/ref فيها تاريخ ونقط كل إحالة",
     all("نقطة" in ln and ln.count("-") >= 2 for ln in body.splitlines() if ln.startswith("• ")),
     body)
-chk("/ref بتقول الهدف بالجنيه", "1000 نقطة = 100 جنيه" in body, body)
+chk("/ref بتقول الهدف بالجنيه", "1000 نقطة تعادل 100 جنيه" in body, body)
 chk("تحت الهدف: مفيش زرار طلب سحب", fake.to(REFERRER)[0]["markup"] is None,
     fake.to(REFERRER)[0]["markup"])
 
