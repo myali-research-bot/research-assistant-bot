@@ -1070,7 +1070,17 @@ def _ack_first(bot: tg.Bot, settings, message: dict) -> int | None:
 
 def main() -> None:
     settings = load_settings()
-    if not settings.allowed_users:
+    # السطر القديم كان بيكدب: مع OPEN_TO_ALL=1 القائمة فاضية والبوت مفتوح للناس،
+    # وكان بيطبع «البوت مقفول» وهو بيخدم. دلوقتي بنقول الحقيقة في الحالتين،
+    # وبنقول صريح لو صاحب البوت مش متظبط (البلاغات بتتضيع وزرايره مابتشتغلش).
+    if settings.open_to_all:
+        if settings.owner_id:
+            log.info("البوت مفتوح للناس كلها · صاحب البوت معروف (fp=%s) · سلوت محجوز له",
+                     _fp(settings, settings.owner_id))
+        else:
+            log.warning("البوت مفتوح للناس كلها بس OWNER_ID مش متظبط: البلاغات هتضيع "
+                        "وزراير المالك مش هتشتغل. ظبط OWNER_ID.")
+    elif not settings.allowed_users:
         log.error("ALLOWED_USERS فاضي: البوت مقفول ومش هيرد على أي حد. "
                   "حط رقم الحساب المسموح في ALLOWED_USERS.")
     bot = tg.Bot(settings.token, api_url=settings.api_url)

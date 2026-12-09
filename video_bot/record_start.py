@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import sys
@@ -24,6 +25,7 @@ def main() -> int:
     repo = (os.environ.get("STORE_REPO") or "myali-research-bot/research-bot-store").strip()
     api = (os.environ.get("TG_API_URL") or "").strip()
     local = bool(api)
+    owner = (os.environ.get("OWNER_ID") or "").strip()
     payload = {
         "head": (os.environ.get("GITHUB_SHA") or "")[:12],
         "run_id": os.environ.get("GITHUB_RUN_ID") or "",
@@ -31,11 +33,17 @@ def main() -> int:
         "local": local,
         "max_mb": 2000 if local else 50,
         "ts": int(time.time()),
+        # دليل حي على إن صاحب البوت متظبط في العملية اللي بتشتغل، من غير رقمه.
+        "owner_set": bool(owner),
     }
+    if owner:
+        payload["owner_fp"] = hashlib.sha256(
+            ("video-bot-owner:" + owner).encode("utf-8")).hexdigest()[:12]
     where = "سيرفر محلي" if local else "API عام"
+    owner_note = ("صاحب البوت معروف (fp=%s)" % payload["owner_fp"]) if owner else "صاحب البوت مش متظبط"
     # السطر ده هو الدليل: بيتطبع في اللوج كـnotice، وبيتكتب في الستور في نفس اللحظة.
-    print("::notice::شغال عبر %s — %s، حد الإرسال %d ميجا (head %s)" % (
-        payload["api_url"], where, payload["max_mb"], payload["head"]), flush=True)
+    print("::notice::شغال عبر %s — %s، حد الإرسال %d ميجا · %s (head %s)" % (
+        payload["api_url"], where, payload["max_mb"], owner_note, payload["head"]), flush=True)
     if not token:
         print("::warning::مفيش STORE_TOKEN: مفيش تسجيل في الستور", flush=True)
         return 0

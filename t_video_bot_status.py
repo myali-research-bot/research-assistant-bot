@@ -1622,6 +1622,19 @@ chk("ومفيش سلوت زيادة مهدور لمستخدم عادي",
 chk("وصاحب البوت عنده سلوت لوحده",
     vbot._slot(settings, OWNER) is vbot._OWNER_BUSY, "owner slot")
 
+# -------------------------------------- 62) OPEN_TO_ALL + OWNER_ID: المالك معروف والبلاغ بيوصله
+st62 = replace(settings, open_to_all=True, allowed_users=frozenset(), owner_id=777001)
+chk("OPEN_TO_ALL مع ALLOWED_USERS فاضية وOWNER_ID: صاحب البوت معروف",
+    vbot._owner(st62) == 777001, vbot._owner(st62))
+chk("والسلوت المحجوز بيتفعّل له", vbot._slot(st62, 777001) is vbot._OWNER_BUSY, "slot")
+b62 = FakeBot()
+vbot.handle(b62, st62, {"message_id": 140, "chat": {"id": 777002},
+                        "from": {"id": 777002}, "text": vbot.BTN_REPORT})
+vbot.handle(b62, st62, {"message_id": 141, "chat": {"id": 777002},
+                        "from": {"id": 777002}, "text": "الملف نزل ناقص"})
+chk("والبلاغ وصل لصاحب البوت مش ضاع",
+    any(cid == 777001 and "بلاغ جديد" in t for (cid, t) in b62.sent), b62.sent[-3:])
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()

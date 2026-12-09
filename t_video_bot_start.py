@@ -192,6 +192,46 @@ _out_pub = _sp.run([sys.executable, "video_bot/record_start.py"], cwd=HERE, env=
 chk("وبيقول API عام وحد 50 لما مفيش عنوان محلي",
     "API عام" in _out_pub and "50" in _out_pub, _out_pub[:300])
 
+_env_own = dict(_env_local, OWNER_ID=str(CHAT))
+_out_own = _sp.run([sys.executable, "video_bot/record_start.py"], cwd=HERE, env=_env_own,
+                   capture_output=True, text=True).stdout
+_fp = __import__("hashlib").sha256(("video-bot-owner:%d" % CHAT).encode()).hexdigest()[:12]
+chk("سطر التشغيل بيقول إن صاحب البوت معروف ببصمة مش برقمه",
+    "صاحب البوت معروف" in _out_own and _fp in _out_own and str(CHAT) not in _out_own,
+    _out_own[:300])
+_env_none = dict(_env_local)
+_env_none.pop("OWNER_ID", None)
+_out_none = _sp.run([sys.executable, "video_bot/record_start.py"], cwd=HERE, env=_env_none,
+                    capture_output=True, text=True).stdout
+chk("ومن غير OWNER_ID سطر التشغيل بيقول إنه مش متظبط",
+    "صاحب البوت مش متظبط" in _out_none and "معروف" not in _out_none, _out_none[:300])
+
+# ------------------------------------------------ OPEN_TO_ALL: مفيش سطر كدّاب، والمالك معروف
+def _run_bot(extra, seconds=8):
+    e = dict(env)
+    e.update(extra)
+    proc = subprocess.Popen([sys.executable, "video_bot/bot.py"], cwd=HERE, env=e,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    time.sleep(seconds)
+    proc.terminate()
+    try:
+        return proc.communicate(timeout=10)[0] or ""
+    except Exception:  # noqa: BLE001
+        proc.kill()
+        return proc.communicate()[0] or ""
+
+
+_out_open = _run_bot({"OPEN_TO_ALL": "1", "OWNER_ID": str(CHAT), "ALLOWED_USERS": ""})
+chk("OPEN_TO_ALL: مفيش سطر كدّاب إن البوت مقفول",
+    "البوت مقفول" not in _out_open, _out_open[-400:])
+chk("OPEN_TO_ALL + OWNER_ID: اللوج بيقول إن صاحب البوت معروف",
+    "صاحب البوت معروف" in _out_open, _out_open[-400:])
+
+_out_noowner = _run_bot({"OPEN_TO_ALL": "1", "OWNER_ID": "", "ALLOWED_USERS": ""})
+chk("من غير OWNER_ID: البوت مايقولش إن كل حاجة تمام",
+    "OWNER_ID مش متظبط" in _out_noowner and "صاحب البوت معروف" not in _out_noowner,
+    _out_noowner[-400:])
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()
