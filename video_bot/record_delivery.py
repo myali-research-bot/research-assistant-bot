@@ -20,9 +20,9 @@ PATH = "state/video-bot-last-delivery.json"
 
 def record(payload: dict) -> bool:
     """بيكتب آخر تسليم في الستور. بيرجع True لو اتحفظ فعلًا."""
-    token = (os.environ.get("STORE_TOKEN") or "").strip()
+    store_token = (os.environ.get("STORE_TOKEN") or "").strip()
     repo = (os.environ.get("STORE_REPO") or "myali-research-bot/research-bot-store").strip()
-    if not token:
+    if not store_token:
         return False
     body_json = dict(payload)
     body_json["ts"] = int(time.time())
@@ -33,7 +33,7 @@ def record(payload: dict) -> bool:
         request = urllib.request.Request(
             url, method=method,
             data=json.dumps(data).encode() if data else None,
-            headers={"Authorization": "Bearer " + token,
+            headers={"Authorization": "Bearer " + store_token,
                      "Accept": "application/vnd.github+json"})
         with urllib.request.urlopen(request, timeout=15) as response:
             return json.load(response)

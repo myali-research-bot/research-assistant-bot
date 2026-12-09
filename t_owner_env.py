@@ -60,6 +60,20 @@ chk("والوركفلوح بتمرّر OWNER_ID من السيكرت",
         for p in (os.path.join(HERE, ".github", "workflows", n2) for n2 in ("bot.yml", "video-bot.yml"))),
     "سيكرت ناقص")
 
+# ---------------------------------------- مفيش متغير عام اسمه token بيتستخدم في أكتر من غرض
+import re as _re  # noqa: E402
+
+_bad = []
+for _path in ("bot.py", os.path.join("video_bot", "record_start.py"),
+              os.path.join("video_bot", "users_store.py"),
+              os.path.join("video_bot", "record_delivery.py")):
+    _src = open(os.path.join(HERE, _path), encoding="utf-8").read()
+    for _i, _line in enumerate(_src.splitlines(), 1):
+        if _re.match(r"\s+(self\.)?token\s*=", _line):
+            _bad.append((_path, _i, _line.strip()[:60]))
+chk("مفيش متغير اسمه token في مسار الكتابة على الستور (أسماء صريحة: store_token/bot_token)",
+    not _bad, _bad)
+
 print()
 print("checks: %d, failed: 0" % n)
 sys.stdout.flush()

@@ -30,13 +30,13 @@ def _owner_fp(token: str, owner: str) -> str | None:
 
 
 def main() -> int:
-    token = (os.environ.get("STORE_TOKEN") or "").strip()
+    store_token = (os.environ.get("STORE_TOKEN") or "").strip()
     repo = (os.environ.get("STORE_REPO") or "myali-research-bot/research-bot-store").strip()
     api = (os.environ.get("TG_API_URL") or "").strip()
     local = bool(api)
     owner = (os.environ.get("OWNER_ID") or "").strip()
-    # اسم منفصل عن token: ده توكن تيليجرام، واللي بيتكتب في الستور هو STORE_TOKEN.
-    # (خد بالك: تسميته token هنا بتغطي توكن الستور وتبعته لـGitHub => 401 Bad credentials.)
+    # أسماء صريحة: store_token للكتابة في الستور، bot_token لحساب البصمة بس.
+    # (غلطة قبل كده: متغير اسمه token اتعاد استخدامه، فتوكن تيليجرام اتبعت لـGitHub => 401.)
     bot_token = (os.environ.get("BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     payload = {
         "head": (os.environ.get("GITHUB_SHA") or "")[:12],
@@ -62,7 +62,7 @@ def main() -> int:
     # السطر ده هو الدليل: بيتطبع في اللوج كـnotice، وبيتكتب في الستور في نفس اللحظة.
     print("::notice::شغال عبر %s — %s، حد الإرسال %d ميجا · %s (head %s)" % (
         payload["api_url"], where, payload["max_mb"], owner_note, payload["head"]), flush=True)
-    if not token:
+    if not store_token:
         print("::warning::مفيش STORE_TOKEN: مفيش تسجيل في الستور", flush=True)
         return 0
     url = "https://api.github.com/repos/%s/contents/%s" % (repo, PATH)
@@ -71,7 +71,7 @@ def main() -> int:
         request = urllib.request.Request(
             url, method=method,
             data=json.dumps(data).encode() if data else None,
-            headers={"Authorization": "Bearer " + token,
+            headers={"Authorization": "Bearer " + store_token,
                      "Accept": "application/vnd.github+json"})
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
