@@ -207,7 +207,7 @@ chk("/ref فيها لينكه", "?start=ref_" + vbot._fp(SET, OWNER) in texts[0]
 chk("/ref بتقول النقط من الهدف",
     "النقط: " in texts[0] and "من 1000" in texts[0] and "المؤهلين: 1" in texts[0], texts)
 chk("/ref بتقول إن 1000 نقطة تعادل 100 جنيه",
-    "1000 نقطة تعادل 100 جنيه" in texts[0] and "اكسب 100 جنيه" in texts[0], texts)
+    "1000 نقطة تعادل 500 جنيه" in texts[0] and "اكسب 500 جنيه" in texts[0], texts)
 chk("/ref بتشرح شرط الحساب الجديد صراحة",
     "حساب جديد" in texts[0] and "ولم يستخدم البوت من قبل" in texts[0], texts)
 chk("/ref بتقول إن التحصيل مش بمجرد الدخول",
@@ -221,7 +221,7 @@ chk("/ref مابتذكرش رقم حساب في اللينك", str(OWNER) not in
 fake = FakeBot()
 say(fake, PEOPLE[0], "/ref")
 outs = [m["text"] for m in fake.to(PEOPLE[0])]
-chk("أي مستخدم بياخد شاشة الإحالة", len(outs) == 1 and "اكسب 100 جنيه" in outs[0], outs)
+chk("أي مستخدم بياخد شاشة الإحالة", len(outs) == 1 and "اكسب 500 جنيه" in outs[0], outs)
 chk("وفيها لينكه هو", "?start=ref_" + vbot._fp(SET, PEOPLE[0]) in outs[0], outs)
 chk("وشاشته بتوري نقطه هو (صفر)", "النقط: 0 من 1000" in outs[0], outs)
 
@@ -280,3 +280,15 @@ chk("وصاحب اللينك التاني ماخدش عدّاد ولا نقط",
 chk("ونقط الأول زي ما هي", _ref_stats(OWNER)["pts"] == points_first, _ref_stats(OWNER)["pts"])
 
 print("\n%d checks passed" % n)
+
+# ------------------------------------- المكافأة ٥٠٠ جنيه في كل مكان ظاهر
+import pathlib as _pl
+_src = _pl.Path(__file__).with_name("video_bot").joinpath("bot.py").read_text(encoding="utf-8")
+chk("مفيش «100 جنيه» في أي نص ظاهر في الكود",
+    "100 جنيه" not in _src, [l for l in _src.splitlines() if "100 جنيه" in l])
+chk("REWARD_EGP = 500",
+    "REWARD_EGP = 500" in _src, "")
+chk("رسالة طلب السحب فيها المبلغ ٥٠٠ جنيه",
+    "المبلغ: 500 جنيه" in vbot._payout_message("اسم", "@u", 2, None, None, 1000, 1000,
+                                               "01012345678", None),
+    vbot._payout_message("اسم", "@u", 2, None, None, 1000, 1000, "01012345678", None))
