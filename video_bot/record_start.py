@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import sys
@@ -20,12 +21,21 @@ import urllib.request
 PATH = "state/video-bot-start.json"
 
 
+def _owner_fp(token: str, owner: str) -> str | None:
+    """بصمة صاحب البوت بنفس معادلة bot._fp — من غير التوكن مفيش بصمة خالص."""
+    if not token:
+        return None
+    key = ("video-bot-fp:" + token).encode("utf-8")
+    return hmac.new(key, owner.encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+
+
 def main() -> int:
     token = (os.environ.get("STORE_TOKEN") or "").strip()
     repo = (os.environ.get("STORE_REPO") or "myali-research-bot/research-bot-store").strip()
     api = (os.environ.get("TG_API_URL") or "").strip()
     local = bool(api)
     owner = (os.environ.get("OWNER_ID") or "").strip()
+    token = (os.environ.get("BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     payload = {
         "head": (os.environ.get("GITHUB_SHA") or "")[:12],
         "run_id": os.environ.get("GITHUB_RUN_ID") or "",
@@ -37,10 +47,16 @@ def main() -> int:
         "owner_set": bool(owner),
     }
     if owner:
-        payload["owner_fp"] = hashlib.sha256(
-            ("video-bot-owner:" + owner).encode("utf-8")).hexdigest()[:12]
+        # نفس معادلة bot._fp بالظبط (HMAC بمفتاح التوكن): البصمة في الملف لازم تطابق
+        # البصمة اللي البوت بيطبعها في اللوج، وإلا يبان إن فيه مالكين مختلفين.
+        payload["owner_fp"] = _owner_fp(token, owner)
     where = "سيرفر محلي" if local else "API عام"
-    owner_note = ("صاحب البوت معروف (fp=%s)" % payload["owner_fp"]) if owner else "صاحب البوت مش متظبط"
+    if not owner:
+        owner_note = "صاحب البوت مش متظبط"
+    elif payload.get("owner_fp"):
+        owner_note = "صاحب البوت معروف (fp=%s)" % payload["owner_fp"]
+    else:
+        owner_note = "صاحب البوت معروف (البصمة مش متاحة: BOT_TOKEN مش متمرر للخطوة دي)"
     # السطر ده هو الدليل: بيتطبع في اللوج كـnotice، وبيتكتب في الستور في نفس اللحظة.
     print("::notice::شغال عبر %s — %s، حد الإرسال %d ميجا · %s (head %s)" % (
         payload["api_url"], where, payload["max_mb"], owner_note, payload["head"]), flush=True)

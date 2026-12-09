@@ -128,6 +128,8 @@ jobs:
           TG_API_URL: ${{ steps.api.outputs.url }}
           # نفس اللي خطوة البوت بتاخده، عشان الملف يقول بالحقيقة إن صاحب البوت متظبط.
           OWNER_ID: ${{ secrets.OWNER_ID }}
+          # البصمة بتتحسب HMAC بمفتاح التوكن (نفس معادلة البوت) فالسطرين يتطابقوا.
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
         run: |
           python video_bot/record_start.py || echo "::warning::تسجيل سطر التشغيل فشل (الرن مكمل)"
 

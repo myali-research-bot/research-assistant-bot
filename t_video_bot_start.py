@@ -192,10 +192,12 @@ _out_pub = _sp.run([sys.executable, "video_bot/record_start.py"], cwd=HERE, env=
 chk("وبيقول API عام وحد 50 لما مفيش عنوان محلي",
     "API عام" in _out_pub and "50" in _out_pub, _out_pub[:300])
 
-_env_own = dict(_env_local, OWNER_ID=str(CHAT))
+_env_own = dict(_env_local, OWNER_ID=str(CHAT), BOT_TOKEN=env.get("TELEGRAM_BOT_TOKEN") or "123:abc")
 _out_own = _sp.run([sys.executable, "video_bot/record_start.py"], cwd=HERE, env=_env_own,
                    capture_output=True, text=True).stdout
-_fp = __import__("hashlib").sha256(("video-bot-owner:%d" % CHAT).encode()).hexdigest()[:12]
+import hmac as _hmac  # noqa: E402
+_fp = _hmac.new(("video-bot-fp:" + _env_own["BOT_TOKEN"]).encode(),
+                str(CHAT).encode(), __import__("hashlib").sha256).hexdigest()[:12]
 chk("سطر التشغيل بيقول إن صاحب البوت معروف ببصمة مش برقمه",
     "صاحب البوت معروف" in _out_own and _fp in _out_own and str(CHAT) not in _out_own,
     _out_own[:300])
@@ -203,6 +205,11 @@ _env_none = dict(_env_local)
 _env_none.pop("OWNER_ID", None)
 _out_none = _sp.run([sys.executable, "video_bot/record_start.py"], cwd=HERE, env=_env_none,
                     capture_output=True, text=True).stdout
+_bot_src = open(os.path.join(HERE, "video_bot", "bot.py"), encoding="utf-8").read()
+_rec_src = open(os.path.join(HERE, "video_bot", "record_start.py"), encoding="utf-8").read()
+chk("البصمة في سطر التشغيل بنفس معادلة البوت (نفس مفتاح الـHMAC) فالرقمين يتطابقوا",
+    '"video-bot-fp:"' in _bot_src and '"video-bot-fp:"' in _rec_src, "مفتاحين مختلفين")
+
 chk("ومن غير OWNER_ID سطر التشغيل بيقول إنه مش متظبط",
     "صاحب البوت مش متظبط" in _out_none and "معروف" not in _out_none, _out_none[:300])
 
