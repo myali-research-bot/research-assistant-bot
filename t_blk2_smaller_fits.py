@@ -40,7 +40,7 @@ def cand(fmt, height, mb):
 MADE = []
 REAL = {}          # مقاسات حقيقية لما التقدير بيغلط أو مش موجود
 
-def fake_run(entry, c, settings):
+def fake_run(entry, c, settings, budget=None):
     p = settings.work_dir / ("f-%s.mp4" % c.fmt)
     size = REAL.get(c.fmt, c.est if c.est is not None else 0)
     p.write_bytes(b"x" * int(size))
