@@ -325,12 +325,10 @@ chk("بعد تأكيد التحويل الطلب بيقفل مدفوع",
     users_store.payout_get(REFERRER)["state"] == "paid", users_store.payout_get(REFERRER))
 chk("وساعتها بس النقط تتصفّر", users_store.ref_stats(REFERRER)["pts"] == 0,
     users_store.ref_stats(REFERRER))
-chk("والمؤهلين اتصفّروا كمان", users_store.ref_stats(REFERRER)["ok"] == 0,
-    users_store.ref_stats(REFERRER))
-chk("والسجل اتصفّر", users_store.ref_stats(REFERRER)["log"] == [],
-    users_store.ref_stats(REFERRER)["log"])
-chk("المستخدم اتبعتله إن الفلوس اتحوّلت",
-    any("تم تحويل الفلوس" in m["text"] for m in fake.to(REFERRER)), fake.to(REFERRER))
+chk("والمؤهلين فضلوا في السجل زي ما هما (تاريخ مش رصيد)",
+    users_store.ref_stats(REFERRER)["ok"] > 0, users_store.ref_stats(REFERRER)["ok"])
+chk("المستخدم اتبعتله مبلغ التحويل",
+    any("تم تحويل 1000 جنيه" in m["text"] for m in fake.to(REFERRER)), fake.to(REFERRER))
 
 fake = FakeBot()
 press(fake, OWNER, "wd:ok:" + token)
@@ -478,5 +476,51 @@ chk("المبلغ في الرسالة = عدد النقط بالجنيه",
     len(_omsg) == 1 and ("المبلغ: %d جنيه" % _after) in _omsg[0]["text"], _omsg)
 chk("والمخزن سجّل نفس الرصيد في الطلب",
     users_store.payout_get(REFERRER).get("pts") == _after, users_store.payout_get(REFERRER))
+
+
+# ---------------------------------------------------------------- ١٦) محاسبة التحويل
+reset()
+with users_store._LOCK:
+    e = users_store._USERS[int(REFERRER)]
+    e["pts"] = 1000
+    e["refs_ok"] = 55
+fake = FakeBot()
+press(fake, REFERRER, "wd:req")
+say(fake, REFERRER, "https://www.facebook.com/share/p/acc1")
+press(fake, REFERRER, "wd:m:vcash")
+fake2 = FakeBot()
+say(fake2, REFERRER, "01012345678")
+_msg = [m for m in fake2.to(OWNER) if "طلب سحب جديد" in m["text"]]
+chk("الطلب اتعمل على ١٠٠٠ بالظبط", bool(_msg) and "المبلغ: 1000 جنيه" in _msg[0]["text"], _msg)
+_tok = users_store.payout_get(REFERRER)["id"]
+
+_gain = qualify(next_uid())
+chk("إحالة بعد الطلب بتزود الرصيد فوق ال١٠٠٠",
+    users_store.ref_stats(REFERRER)["pts"] == 1000 + _gain, users_store.ref_stats(REFERRER))
+
+fake = FakeBot()
+press(fake, OWNER, "wd:ok:" + _tok)
+chk("الموافقة سابت الطلب مستني تحويل",
+    users_store.payout_get(REFERRER)["state"] == "approved", users_store.payout_get(REFERRER))
+
+fake = FakeBot()
+press(fake, REFERRER, "wd:req")
+chk("طلب جديد بيترفض والطلب موافق عليه ولسه ما اتحولش",
+    any(getattr(vbot, "PAYOUT_APPROVED_WAIT", "(مفيش)") == m["text"] for m in fake.to(REFERRER)),
+    [m["text"] for m in fake.to(REFERRER)])
+chk("والطلب الموافق عليه ما اتغيّرش ولا اتشال",
+    users_store.payout_get(REFERRER)["id"] == _tok
+    and users_store.payout_get(REFERRER)["state"] == "approved"
+    and users_store.payout_find(_tok) == REFERRER, users_store.payout_get(REFERRER))
+
+fake = FakeBot()
+press(fake, OWNER, "wd:paid:" + _tok)
+chk("التحويل خصم المبلغ المتحوّل بس والباقي فضل",
+    users_store.ref_stats(REFERRER)["pts"] == _gain, users_store.ref_stats(REFERRER))
+chk("والمستخدم عرف المبلغ المتحوّل والرصيد الباقي",
+    any("تم تحويل 1000 جنيه" in m["text"] and ("%d جنيه" % _gain) in m["text"]
+        for m in fake.to(REFERRER)), [m["text"] for m in fake.to(REFERRER)])
+chk("والطلب اتقفل مدفوع",
+    users_store.payout_get(REFERRER)["state"] == "paid", users_store.payout_get(REFERRER))
 
 print("\n%d checks passed" % n)

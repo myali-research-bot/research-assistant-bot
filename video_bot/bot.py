@@ -128,6 +128,8 @@ REJECT_CAN_RESEND = "\nلو السبب إن المشاركة مش موجودة �
 SHARE_URL = re.compile(r"^https?://[^\s/]+\.[^\s]+$", re.I)
 WALLET_SAVED = "تم. طلبك وصل لصاحب البوت وهيراجعه، وهيجيلك رد هنا."
 WALLET_DUP = "عندك طلب سحب لسه تحت المراجعة. استنى رد صاحب البوت."
+PAYOUT_APPROVED_WAIT = ("عندك طلب اتوافق عليه ولسه ما اتحولش. استنى التحويل،\n"
+                        "وبعد ما توصلك الفلوس تقدر تطلب تاني.")
 WALLET_RE = re.compile(r"^01[0125]\d{8}$")
 INSTAPAY_RE = re.compile(r"^[\w.\-]{2,64}@instapay(\.eg)?$", re.I)
 # وضع التجربة (لصاحب البوت بس): نفس شاشة /ref والدورة كاملة بأرقام وهمية، من غير
@@ -1053,9 +1055,14 @@ def _payout_tell_user(bot: tg.Bot, settings, user_id, approved: bool,
         log.warning("رسالة قرار السحب للمستخدم فشلت (fp=%s): %s", _fp(settings, user_id), error)
 
 
-def _payout_tell_paid(bot: tg.Bot, settings, user_id, demo: bool = False) -> None:
-    """بعد التحويل الفعلي بس: النقط تتصفّر ويبدأ دورة جديدة."""
-    text = "✅ تم تحويل الفلوس. النقط اتصفّرت وممكن تبدأ تجمع من جديد."
+def _payout_tell_paid(bot: tg.Bot, settings, user_id, paid: int = 0, left: int = 0,
+                      demo: bool = False) -> None:
+    """بعد التحويل الفعلي بس: المبلغ المتحوّل بيتخصم، والباقي بيفضل في الرصيد."""
+    text = "✅ تم تحويل %d جنيه." % int(paid)
+    if int(left) > 0:
+        text += "\nرصيدك المتبقي: %d نقطة = %d جنيه." % (int(left), int(left))
+    else:
+        text += "\nرصيدك بقى صفر، وممكن تبدأ تجمع من جديد."
     if demo:
         text = "🧪 تجربة: " + text
     try:
@@ -1645,11 +1652,14 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
             if payout.get("state") != "approved":
                 bot.send_message(chat_id, "مفيش طلب موافق عليه مستني تحويل (تجربة).")
                 return
+            paid = int(payout.get("pts") or 0)
+            left = max(0, int(demo.get("pts") or 0) - paid)
             payout["state"] = "paid"
             demo["payout"] = payout
-            demo.update({"pts": 0, "ok": 0, "log": []})
-            _payout_tell_paid(bot, settings, user_id, demo=True)
-            bot.send_message(chat_id, "تم. (تجربة) النقط اتصفّرت زي الحقيقي بالظبط.")
+            demo["pts"] = left
+            _payout_tell_paid(bot, settings, user_id, paid, left, demo=True)
+            bot.send_message(chat_id, "تم. (تجربة) اتخصم %d والباقي %d زي الحقيقي بالظبط."
+                             % (paid, left))
             return
         if payout.get("state") != "pending":
             bot.send_message(chat_id, "مفيش طلب سحب (تجربة) مستني قرار.")
@@ -1672,8 +1682,12 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
             bot.send_message(chat_id, "لسه مكملتش الهدف. لما توصل %d نقطة هيظهرلك الزرار ده."
                              % st["goal"])
             return
-        if users_store.payout_get(user_id).get("state") == "pending":
+        state = users_store.payout_get(user_id).get("state")
+        if state == "pending":
             bot.send_message(chat_id, WALLET_DUP)
+            return
+        if state == "approved":
+            bot.send_message(chat_id, PAYOUT_APPROVED_WAIT)
             return
         _SHARE_LINK.pop(int(user_id), None)
         _SHARE_PENDING[int(user_id)] = time.time()
@@ -1723,12 +1737,14 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         if not target:
             bot.send_message(chat_id, "الطلب ده مش موجود أو اتقفل خلاص.")
             return
+        paid = int(users_store.payout_get(target).get("pts") or 0)
         if not users_store.payout_close(settings, target, "paid", reset=PAYOUT_RESET,
                                         allow_from=("pending", "approved")):
             bot.send_message(chat_id, "الطلب ده اتقفل قبل كده.")
             return
-        _payout_tell_paid(bot, settings, target)
-        bot.send_message(chat_id, "تم. الطلب اتقفل مدفوع والنقط اتصفّرت.")
+        left = users_store.ref_stats(target)["pts"]
+        _payout_tell_paid(bot, settings, target, paid, left)
+        bot.send_message(chat_id, "تم. اتخصم %d جنيه من رصيده، والباقي %d جنيه." % (paid, left))
         return
     if data in ("bc:ok", "bc:no"):
         if not (_owner(settings) and user_id == _owner(settings)):

@@ -423,7 +423,9 @@ def request_payout(settings, user_id, wallet: str, share: str = "", method: str 
     now = int(time.time())
     with _LOCK:
         entry = _USERS.get(uid) or {}
-        if (entry.get("payout") or {}).get("state") == "pending":
+        # طلب واحد بس في الدورة: معلّق أو موافق عليه ولسه ما اتحولش. من غير كده
+        # طلب جديد كان بيمسح الطلب الموافق عليه والتوكن بتاعه.
+        if (entry.get("payout") or {}).get("state") in ("pending", "approved"):
             return None
         points = int(entry.get("pts") or 0)
         if points < POINT_GOAL:
@@ -476,11 +478,8 @@ def payout_close(settings, user_id, state: str, reset: bool = False,
         payout["closed_ts"] = now
         entry["payout"] = payout
         if state == "paid" and reset:
-            entry["pts"] = 0
-            entry["refs_ok"] = 0
-            entry["ref_log"] = []
-            entry.pop("ref_first_ts", None)
-            entry.pop("ref_last_ts", None)
+            # بيتخصم المبلغ اللي اتحوّل بس: أي نقط كسبها بعد الطلب بتفضل معاه.
+            entry["pts"] = max(0, int(entry.get("pts") or 0) - int(payout.get("pts") or 0))
             entry["cycle"] = int(entry.get("cycle") or 0) + 1
         snapshot = dict(_USERS)
     _write_cache(settings, snapshot)
