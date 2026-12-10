@@ -368,7 +368,6 @@ chk("مفيش بث اتبعت", not (getattr(vbot, "_BROADCAST_PENDING", {}) or 
 chk("مفيش أي دالة تحويل فلوس في البوت",
     not any(name in dir(vbot) for name in ("pay", "transfer", "send_money")), dir(vbot)[:0])
 
-print("\n%d checks passed" % n)
 
 # ---------------------------------------------------------------- ١٠) الرفض: يقدر يبعت لينك تاني
 reset()
@@ -444,3 +443,40 @@ _src_store = open(os.path.join(VB, "users_store.py"), encoding="utf-8").read()
 chk("مفيش أي سقف شهري/كلي في كود الستور",
     not any(k in _src_store for k in ("MONTHLY_CAP", "TOTAL_CAP", "MAX_PAYOUT", "POINTS_EXPIRE")),
     "")
+
+# ---------------------------------------------------------------- ١٥) كل نقطة = جنيه بعد الهدف
+chk("شاشة كسب المال بتقول كل نقطة = جنيه",
+    "كل نقطة = جنيه" in vbot.REF_INTRO, vbot.REF_INTRO)
+chk("وبتقول إن النقط بتكمل تزيد بعد الـ1000",
+    "بتكمل تزيد بعد الـ1000" in vbot.REF_INTRO, vbot.REF_INTRO)
+chk("/help بيقول كل نقطة = جنيه",
+    "كل نقطة = جنيه" in vbot.HELP, vbot.HELP)
+
+reset()
+fill_to_goal()
+_before = users_store.ref_stats(REFERRER)["pts"]
+_gain = qualify(next_uid())
+_after = users_store.ref_stats(REFERRER)["pts"]
+chk("إحالة بعد الهدف بتزود النقط مش بتضيع",
+    _gain > 0 and _after == _before + _gain, (_before, _gain, _after))
+chk("والزيادة بنفس نسبة الإحالة من الهدف", 55 <= _gain <= 75, _gain)
+
+fake = FakeBot()
+say(fake, REFERRER, "/ref")
+_body = fake.to(REFERRER)[0]["text"]
+chk("شاشة كسب المال بتوري الرصيد بالجنيه بعد الهدف",
+    ("%d نقطة = %d جنيه" % (_after, _after)) in _body, _body[:300])
+
+fake = FakeBot()
+press(fake, REFERRER, "wd:req")
+say(fake, REFERRER, "https://www.facebook.com/share/p/pp1")
+press(fake, REFERRER, "wd:m:vcash")
+fake2 = FakeBot()
+say(fake2, REFERRER, "01012345678")
+_omsg = [m for m in fake2.to(OWNER) if "طلب سحب جديد" in m["text"]]
+chk("المبلغ في الرسالة = عدد النقط بالجنيه",
+    len(_omsg) == 1 and ("المبلغ: %d جنيه" % _after) in _omsg[0]["text"], _omsg)
+chk("والمخزن سجّل نفس الرصيد في الطلب",
+    users_store.payout_get(REFERRER).get("pts") == _after, users_store.payout_get(REFERRER))
+
+print("\n%d checks passed" % n)

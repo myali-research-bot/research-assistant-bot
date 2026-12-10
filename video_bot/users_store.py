@@ -369,11 +369,13 @@ def note_ref(settings, user_id, referrer_id) -> bool:
 def _points_award(remaining: int) -> int:
     """نقط الإحالة: نسبة عشوائية من الباقي، والباقي الصغير بيتاخد كله فيقفل الهدف.
 
-    المجموع عمره ما يعدّي الهدف: النقط دايمًا min(محسوب، الباقي).
+    تحت الهدف: النقط دايمًا min(محسوب، الباقي) عشان أول دورة تقفل على ١٠٠٠ بالظبط.
+    بعد الهدف (قرار محمد ١٠ ديسمبر): النقط بتكمل تزيد بنفس نسبة الإحالة من الهدف،
+    وكل نقطة = جنيه، فالمبلغ بيكبر مع النقط.
     """
     remaining = int(remaining)
     if remaining <= 0:
-        return 0
+        return max(1, int(round(POINT_GOAL * RNG.uniform(POINT_PCT[0], POINT_PCT[1]))))
     if remaining < POINT_MIN_REST:
         return remaining
     points = int(round(remaining * RNG.uniform(POINT_PCT[0], POINT_PCT[1])))
