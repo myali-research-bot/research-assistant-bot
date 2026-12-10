@@ -1002,6 +1002,7 @@ def _share_markup() -> str:
 
 
 DAY = 86400
+ACTIVE_NOW = 900          # «النشطين دلوقتي» = حركة على البوت في آخر ١٥ دقيقة
 USERS_PER_PAGE = 20
 BTN_ALL_USERS = "👥 إظهار جميع المستخدمين"
 PLATFORM_NAMES = {"tiktok": "تيك توك", "instagram": "إنستجرام", "facebook": "فيسبوك",
@@ -1031,13 +1032,15 @@ def _stats_text(settings) -> tuple[str, str | None]:
     ids = users_store.all_ids()
     now = time.time()
     today = _cairo_midnight(now)
-    active = new_today = new_week = new_month = 0
+    active = active_day = new_today = new_week = new_month = 0
     for uid in ids:
         st = users_store.stats(uid)
         first = float(st.get("first") or 0)
         last = float(st.get("last") or st.get("first") or 0)
-        if last and now - last <= DAY:
+        if last and now - last <= ACTIVE_NOW:
             active += 1
+        if last and now - last <= DAY:
+            active_day += 1
         if first >= today:
             new_today += 1
         if first >= now - 7 * DAY:
@@ -1047,7 +1050,8 @@ def _stats_text(settings) -> tuple[str, str | None]:
     top_key, top_count = users_store.top_platform(settings)
     lines = ["📊 إحصائيات البوت", "",
              "👥 عدد المستخدمين: %d" % len(ids),
-             "🟢 النشطين حاليًا (٢٤ ساعة): %d" % active,
+             "🟢 النشطين دلوقتي (آخر ١٥ دقيقة): %d" % active,
+             "🕐 آخر ٢٤ ساعة: %d" % active_day,
              "🆕 الجدد اليوم: %d" % new_today,
              "📅 الجدد خلال أسبوع: %d" % new_week,
              "🗓 الجدد خلال شهر: %d" % new_month,

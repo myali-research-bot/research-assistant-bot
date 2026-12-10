@@ -1212,7 +1212,8 @@ _stats_msg = " ".join(b_st.texts())
 chk("اللوحة فيها عدد المستخدمين الحقيقي",
     f"عدد المستخدمين: {vbot.users_store.count()}" in _stats_msg, b_st.texts())
 chk("اللوحة فيها الستة بالترتيب اللي محمد طلبه",
-    all(word in _stats_msg for word in ("النشطين حاليًا", "الجدد اليوم", "الجدد خلال أسبوع",
+    all(word in _stats_msg for word in ("النشطين دلوقتي (آخر ١٥ دقيقة)", "آخر ٢٤ ساعة",
+                                        "الجدد اليوم", "الجدد خلال أسبوع",
                                         "الجدد خلال شهر", "المنصة الأكثر استخدامًا")),
     _stats_msg)
 chk("الإحصائيات مفيهاش لينكات ولا أرقام حسابات",
@@ -1697,6 +1698,17 @@ b_p2 = FakeBot()
 vbot.handle_callback(b_p2, settings, callback("u:p:1", user=OWNER))
 _p2 = b_p2.texts()[-1]
 chk("الصفحة التانية فيها الباقي", "صفحة 2" in _p2 and "تنزيلات:" in _p2, _p2[:80])
+
+# حساب قديم (نشط قبل ٣٠ دقيقة) لازم يبان في «٢٤ ساعة» مش في «دلوقتي»
+_old_uid = 995001
+vbot.users_store.remember(settings, _old_uid, "قديم")
+vbot.users_store._USERS[_old_uid]["last"] = time.time() - 1800
+vbot.users_store._USERS[_old_uid]["first"] = time.time() - 1800
+_dash2, _ = vbot._stats_text(settings)
+_now_n = int(_re.search(r"النشطين دلوقتي \(آخر ١٥ دقيقة\): (\d+)", _dash2).group(1))
+_day_n = int(_re.search(r"آخر ٢٤ ساعة: (\d+)", _dash2).group(1))
+chk("«دلوقتي» = آخر ١٥ دقيقة، و«٢٤ ساعة» أوسع منه",
+    _day_n >= _now_n + 1, (_now_n, _day_n))
 
 print()
 print("checks: %d, failed: 0" % n)
