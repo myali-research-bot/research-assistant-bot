@@ -103,6 +103,12 @@ WALLET_WAIT = 600            # ثانية: سؤال رقم المحفظة بيب
 WALLET_ASK = ("اكتب رقم المحفظة اللي تحب التحويل عليها (فودافون كاش أو إنستاباي).\n"
               "رقم موبايل مصري ١١ رقم. /cancel للإلغاء.")
 WALLET_BAD = ("الرقم مش مظبوط. اكتب رقم موبايل مصري ١١ رقم يبدأ بـ 010 أو 011 أو 012 أو 015.")
+SHARE_ASK = ("قبل السحب لازم تكون شاركت البوت على السوشيال ميديا (بوست، ريل، أو ستوري).\n"
+             "ابعت لينك المشاركة.")
+SHARE_BAD = "ده مش لينك. ابعت لينك البوست أو الريل أو الستوري اللي فيه البوت."
+SHARE_NEEDED = "لازم لينك مشاركة للبوت على السوشيال قبل طلب السحب.\n" + SHARE_ASK
+REJECT_CAN_RESEND = "\nلو السبب إن المشاركة مش موجودة أو مش مقنعة، ابعت لينك مشاركة جديد وابعت الطلب تاني."
+SHARE_URL = re.compile(r"^https?://[^\s/]+\.[^\s]+$", re.I)
 WALLET_SAVED = "تم. طلبك وصل لصاحب البوت وهيراجعه، وهيجيلك رد هنا."
 WALLET_DUP = "عندك طلب سحب لسه تحت المراجعة. استنى رد صاحب البوت."
 WALLET_RE = re.compile(r"^01[0125]\d{8}$")
@@ -118,6 +124,8 @@ DEMO_MARK = "🧪 تجربة — دي نفس رسالة الطلب الحقيق�
 _DEMO: dict[int, dict] = {}
 _DEMO_WALLET: dict[int, float] = {}
 _WALLET_PENDING: dict[int, float] = {}
+_SHARE_PENDING: dict[int, float] = {}   # مستني لينك مشاركة قبل رقم المحفظة
+_SHARE_LINK: dict[int, str] = {}        # لينك المشاركة المقبول للطلب الحالي
 try:                          # توقيت القاهرة في التواريخ اللي المستخدم بيشوفها
     from zoneinfo import ZoneInfo
     _TZ = ZoneInfo("Africa/Cairo")
@@ -804,7 +812,7 @@ def _wallet_clean(text: str) -> str:
 
 
 def _payout_message(name, username, ok_count, first_ts, last_ts, points, goal, wallet,
-                    ts) -> str:
+                    ts, share="") -> str:
     """شكل رسالة الطلب: نفس الشكل للحقيقي والتجربة، عشان اللي يشوف التجربة يشوف الحقيقي."""
     return ("💰 طلب سحب جديد\n"
             "الاسم: %s\n"
@@ -815,9 +823,10 @@ def _payout_message(name, username, ok_count, first_ts, last_ts, points, goal, w
             "إجمالي النقط: %d من %d\n"
             "المبلغ: %d جنيه\n"
             "المحفظة: %s\n"
+            "المشاركة: %s\n"
             "وقت الطلب: %s"
             % (name or "مفيش", username, ok_count, _stamp(first_ts), _stamp(last_ts),
-               points, goal, REWARD_EGP, wallet or "—", _stamp(ts)))
+               points, goal, REWARD_EGP, wallet or "—", share or "—", _stamp(ts)))
 
 
 def _payout_owner_text(user_id) -> str:
@@ -828,7 +837,7 @@ def _payout_owner_text(user_id) -> str:
     username = ("@" + who["username"]) if who.get("username") else "مفيش"
     return _payout_message(who["name"], username, st["ok"], st["first_ts"], st["last_ts"],
                            int(payout.get("pts") or st["pts"]), st["goal"],
-                           payout.get("wallet"), payout.get("ts"))
+                           payout.get("wallet"), payout.get("ts"), payout.get("share"))
 
 
 def _demo_start(user_id) -> dict:
@@ -901,11 +910,47 @@ def _demo_wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -
     body = _payout_message(who["name"], username, demo["ok"],
                            log[0][0] if log else None, log[-1][0] if log else None,
                            demo["payout"]["pts"], users_store.POINT_GOAL,
-                           wallet, demo["payout"]["ts"])
+                           wallet, demo["payout"]["ts"], "(تجربة)")
     markup = json.dumps({"inline_keyboard": [[
         {"text": "✅ موافقة", "callback_data": "dm:ok"},
         {"text": "❌ رفض", "callback_data": "dm:no"}]]}, ensure_ascii=False)
     bot.send_message(owner, DEMO_MARK + "\n\n" + body, reply_markup=markup)
+
+
+def _share_pending(user_id) -> bool:
+    stamp = _SHARE_PENDING.get(int(user_id))
+    if not stamp:
+        return False
+    if time.time() - stamp > WALLET_WAIT:
+        _SHARE_PENDING.pop(int(user_id), None)
+        return False
+    return True
+
+
+def _share_clean(text: str) -> str:
+    """لينك المشاركة: أول كلمة شكلها لينك http(s) فيه دومين. غير كده فاضي."""
+    for chunk in (text or "").split():
+        chunk = chunk.strip().strip("<>\"'")
+        if SHARE_URL.match(chunk):
+            return chunk[:400]
+    return ""
+
+
+def _share_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
+    """الخطوة الأولى في السحب: لينك مشاركة البوت على السوشيال، وبعدها رقم المحفظة."""
+    if (text or "").strip().lower() in CANCEL_WORDS:
+        _SHARE_PENDING.pop(int(user_id), None)
+        bot.send_message(chat_id, "تمام، طلب السحب اتلغى.")
+        return
+    link = _share_clean(text)
+    if not link:
+        _SHARE_PENDING[int(user_id)] = time.time()
+        bot.send_message(chat_id, SHARE_BAD)
+        return
+    _SHARE_PENDING.pop(int(user_id), None)
+    _SHARE_LINK[int(user_id)] = link
+    _WALLET_PENDING[int(user_id)] = time.time()
+    bot.send_message(chat_id, WALLET_ASK)
 
 
 def _wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
@@ -922,7 +967,13 @@ def _wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> Non
         bot.send_message(chat_id, WALLET_BAD)
         return
     _WALLET_PENDING.pop(int(user_id), None)
-    token = users_store.request_payout(settings, user_id, wallet)
+    share = _SHARE_LINK.pop(int(user_id), "")
+    if not share:
+        # مفيش مشاركة محفوظة: نرجع لخطوة اللينك بدل ما الطلب يتبعت ناقص.
+        _SHARE_PENDING[int(user_id)] = time.time()
+        bot.send_message(chat_id, SHARE_NEEDED)
+        return
+    token = users_store.request_payout(settings, user_id, wallet, share)
     if not token:
         bot.send_message(chat_id, WALLET_DUP)
         return
@@ -951,7 +1002,8 @@ def _payout_tell_user(bot: tg.Bot, settings, user_id, approved: bool,
         if PAYOUT_RESET:
             text += "\nالنقط اتصفّرت وممكن تبدأ من جديد."
     else:
-        text = "طلب السحب اتراجع دلوقتي. نقطك زي ما هي، وتقدر تطلب تاني بعدين."
+        text = ("طلب السحب اتراجع دلوقتي. نقطك زي ما هي، وتقدر تطلب تاني بعدين."
+                + REJECT_CAN_RESEND)
     if demo:
         text = "🧪 تجربة: " + text
     try:
@@ -1325,7 +1377,9 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
         had_owner = bool(_OWNER_PENDING.pop(user_id, None))
         had_broadcast = bool(_BROADCAST_PENDING.pop(user_id, None))
         had_wallet = bool(_WALLET_PENDING.pop(user_id, None))
-        if had_report or had_owner or had_broadcast or had_wallet:
+        had_share = bool(_SHARE_PENDING.pop(user_id, None))
+        _SHARE_LINK.pop(user_id, None)
+        if had_report or had_owner or had_broadcast or had_wallet or had_share:
             bot.send_message(chat_id, "تمام، لغيت اللي كان معلّق.")
         else:
             bot.send_message(chat_id, "مفيش حاجة معلّقة تلغيها.")
@@ -1360,6 +1414,9 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
     if _report_pending(user_id):
         # اللي بعد زر البلاغ هو البلاغ نفسه — حتى لو فيه لينك جواه.
         _send_report(bot, settings, chat_id, user_id, message, status_id)
+        return
+    if _share_pending(user_id):
+        _share_take(bot, settings, chat_id, user_id, text)
         return
     if _wallet_pending(user_id):
         # اللي بعد زرار طلب السحب هو رقم المحفظة: مش لينك، ومش بلاغ.
@@ -1554,8 +1611,9 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         if users_store.payout_get(user_id).get("state") == "pending":
             bot.send_message(chat_id, WALLET_DUP)
             return
-        _WALLET_PENDING[int(user_id)] = time.time()
-        bot.send_message(chat_id, WALLET_ASK)
+        _SHARE_LINK.pop(int(user_id), None)
+        _SHARE_PENDING[int(user_id)] = time.time()
+        bot.send_message(chat_id, SHARE_ASK)
         return
     if data.startswith("wd:ok:") or data.startswith("wd:no:"):
         # زراير الموافقة والرفض لمحمد بس: مفيش فلوس بتتحرك من غير قراره.
@@ -1572,6 +1630,8 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
                                         reset=PAYOUT_RESET):
             bot.send_message(chat_id, "الطلب ده اتقفل قبل كده.")
             return
+        if not approved:
+            _SHARE_LINK.pop(int(target), None)   # لازم لينك مشاركة جديد لو هيبعت تاني
         _payout_tell_user(bot, settings, target, approved)
         bot.send_message(chat_id, "تم. المستخدم اتبعتله رسالة بالقرار.")
         return

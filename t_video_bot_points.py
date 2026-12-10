@@ -209,7 +209,23 @@ chk("عند الهدف: زرار طلب سحب ظهر", "wd:req" in markup and v
 # ---------------------------------------------------------------- ٦) رقم المحفظة
 fake = FakeBot()
 press(fake, REFERRER, "wd:req")
-chk("الزرار بيسأل على رقم المحفظة",
+chk("الزرار بيسأل على لينك المشاركة الأول (مش المحفظة)",
+    any(getattr(vbot, "SHARE_ASK", "(مفيش)") == m["text"] for m in fake.to(REFERRER))
+    and not any("المحفظة" in m["text"] for m in fake.to(REFERRER)),
+    [m["text"] for m in fake.to(REFERRER)])
+
+fake = FakeBot()
+say(fake, REFERRER, "شاركت البوت على فيسبوك")
+chk("كلام من غير لينك بيترفض",
+    any(getattr(vbot, "SHARE_BAD", "(مفيش)") == m["text"] for m in fake.to(REFERRER))
+    and not any("المحفظة" in m["text"] for m in fake.to(REFERRER)),
+    [m["text"] for m in fake.to(REFERRER)])
+chk("ومفيش طلب اتعمل من غير مشاركة",
+    users_store.payout_get(REFERRER).get("state") is None, users_store.payout_get(REFERRER))
+
+fake = FakeBot()
+say(fake, REFERRER, "https://www.facebook.com/share/p/abc123")
+chk("لينك مشاركة صح بيوصل لسؤال المحفظة",
     any("المحفظة" in m["text"] for m in fake.to(REFERRER)), [m["text"] for m in fake.to(REFERRER)])
 
 fake = FakeBot()
@@ -243,6 +259,8 @@ chk("الرسالة فيها اليوزرنيم", "@mohamed" in msg, msg)
 chk("الرسالة فيها عدد المؤهلين", "عدد المؤهلين: %d" % users_store.ref_stats(REFERRER)["ok"] in msg, msg)
 chk("الرسالة فيها إجمالي النقط", "إجمالي النقط: 1000 من 1000" in msg, msg)
 chk("الرسالة فيها رقم المحفظة", "01012345678" in msg, msg)
+chk("الرسالة فيها لينك المشاركة اللي حطها",
+    "المشاركة: https://www.facebook.com/share/p/abc123" in msg, msg)
 chk("الرسالة فيها وقت الطلب", "وقت الطلب:" in msg, msg)
 markup = owner_msgs[0]["markup"] or ""
 chk("معاها زرار موافقة وزرار رفض",
@@ -298,6 +316,7 @@ fill_to_goal(OTHER)
 users_store.remember(SET, OTHER, "حد تاني", "other")
 fake = FakeBot()
 press(fake, OTHER, "wd:req")
+say(fake, OTHER, "https://www.instagram.com/reel/xyz789")
 say(fake, OTHER, "01112223334")
 token2 = users_store.payout_get(OTHER)["id"]
 points_before = users_store.ref_stats(OTHER)["pts"]
@@ -320,3 +339,28 @@ chk("مفيش أي دالة تحويل فلوس في البوت",
     not any(name in dir(vbot) for name in ("pay", "transfer", "send_money")), dir(vbot)[:0])
 
 print("\n%d checks passed" % n)
+
+# ---------------------------------------------------------------- ١٠) الرفض: يقدر يبعت لينك تاني
+reset()
+fill_to_goal()
+fake = FakeBot()
+press(fake, REFERRER, "wd:req")
+say(fake, REFERRER, "https://www.facebook.com/share/p/first")
+say(fake, REFERRER, "01012345678")
+_token = users_store.payout_get(REFERRER)["id"]
+fake = FakeBot()
+press(fake, OWNER, "wd:no:" + _token)
+chk("محمد رفض والطلب اتقفل",
+    users_store.payout_get(REFERRER)["state"] == "rejected", users_store.payout_get(REFERRER))
+chk("المستخدم عرف إنه يقدر يبعت لينك مشاركة جديد",
+    any("لينك مشاركة جديد" in m["text"] for m in fake.to(REFERRER)), fake.to(REFERRER))
+
+fake = FakeBot()
+press(fake, REFERRER, "wd:req")
+chk("وبعد الرفض الزرار بيسأل على لينك جديد",
+    any(getattr(vbot, "SHARE_ASK", "(مفيش)") == m["text"] for m in fake.to(REFERRER)), fake.to(REFERRER))
+say(fake, REFERRER, "https://www.tiktok.com/@x/video/123")
+say(fake, REFERRER, "01098765432")
+_new = [m for m in fake.to(OWNER) if "طلب سحب جديد" in m["text"]]
+chk("والطلب التاني وصل بلينك المشاركة الجديد",
+    len(_new) == 1 and "https://www.tiktok.com/@x/video/123" in _new[0]["text"], _new)

@@ -410,7 +410,7 @@ def note_ref_qualified(settings, user_id) -> int:
     return points
 
 
-def request_payout(settings, user_id, wallet: str):
+def request_payout(settings, user_id, wallet: str, share: str = ""):
     """طلب سحب واحد بس في نفس الوقت. بيرجع توكن الطلب، أو None لو مش مسموح.
 
     مفيش أي تحويل تلقائي: الطلب بيقف «مستني» لحد ما صاحب البوت يوافق أو يرفض.
@@ -428,7 +428,7 @@ def request_payout(settings, user_id, wallet: str):
             return None
         req_token = secrets.token_hex(4)
         entry["payout"] = {"id": req_token, "ts": now, "wallet": wallet,
-                           "pts": points, "state": "pending"}
+                           "share": (share or "").strip(), "pts": points, "state": "pending"}
         snapshot = dict(_USERS)
     _write_cache(settings, snapshot)
     return req_token
