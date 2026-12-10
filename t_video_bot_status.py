@@ -929,6 +929,9 @@ for _u in ("https://youtu.be/abc123",
     chk("يوتيوب مش مدعوم من غير تنزيل: " + _u.split("/")[2],
         not _yt_calls and any("يوتيوب مش مدعوم" in t for t in _yt_bot.texts()),
         (_yt_calls, _yt_bot.texts()))
+    chk("رد يوتيوب جملة واحدة بالحرف: " + _u.split("/")[2],
+        "يوتيوب مش مدعوم حاليًا" in _yt_bot.texts(),
+        _yt_bot.texts())
 
 # -------------------------------------- 30) /start فيها زر «بلّغ عن مشكلة»
 b_start = FakeBot()
