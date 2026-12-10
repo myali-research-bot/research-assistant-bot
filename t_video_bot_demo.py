@@ -116,7 +116,7 @@ fake = FakeBot()
 say(fake, USER, "/ref")
 outs = [m["text"] for m in fake.to(USER)]
 chk("غير المالك بياخد شاشة الإحالة الحقيقية (الإطلاق حصل)",
-    len(outs) == 1 and "اكسب 500 جنيه" in outs[0], outs)
+    len(outs) == 1 and "اكسب 1000 جنيه" in outs[0], outs)
 chk("وشاشته حقيقية مش تجربة", "🧪" not in outs[0] and "رصيدك: 0 من 1000 نقطة" in outs[0], outs)
 chk("ومافيش أي حالة تجربة اتفتحت", not vbot._DEMO, vbot._DEMO)
 

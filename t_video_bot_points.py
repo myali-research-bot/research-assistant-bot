@@ -194,7 +194,7 @@ chk("/ref بتوري آخر ٥ إحالات بس",
 chk("/ref فيها تاريخ ونقط كل إحالة",
     all("نقطة" in ln and ln.count("-") >= 2 for ln in body.splitlines() if ln.startswith("• ")),
     body)
-chk("/ref بتقول الهدف بالجنيه", "1000 نقطة تعادل 500 جنيه" in body, body)
+chk("/ref بتقول الهدف بالجنيه", "1000 نقطة تعادل 1000 جنيه" in body, body)
 chk("تحت الهدف: مفيش زرار طلب سحب", fake.to(REFERRER)[0]["markup"] is None,
     fake.to(REFERRER)[0]["markup"])
 
@@ -364,3 +364,10 @@ say(fake, REFERRER, "01098765432")
 _new = [m for m in fake.to(OWNER) if "طلب سحب جديد" in m["text"]]
 chk("والطلب التاني وصل بلينك المشاركة الجديد",
     len(_new) == 1 and "https://www.tiktok.com/@x/video/123" in _new[0]["text"], _new)
+
+# ---------------------------------------------------------------- ١٢) الشرط مستمر مش بوست واحد
+_ask = getattr(vbot, "SHARE_ASK", "(مفيش)")
+chk("نص المشاركة بيقول إن الشرط مستمر مش بوست واحد",
+    "باستمرار" in _ask and "مش بوست واحد" in _ask, _ask)
+chk("وشاشة كسب المال بتقول نفس الكلام",
+    "باستمرار" in vbot.REF_INTRO and "مش بوست" in vbot.REF_INTRO, vbot.REF_INTRO)
