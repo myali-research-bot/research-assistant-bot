@@ -31,6 +31,11 @@ import bot as vbot          # noqa: E402
 import settings as vs       # noqa: E402
 import users_store          # noqa: E402
 
+_PAY_ASK = getattr(vbot, "PAY_ASK", "(مفيش)")
+_WALLET_ASK = vbot.WALLET_ASK if isinstance(vbot.WALLET_ASK, dict) else {}
+_WALLET_BAD = vbot.WALLET_BAD if isinstance(vbot.WALLET_BAD, dict) else {}
+_PAY_METHODS = getattr(vbot, "PAY_METHODS", {})
+
 OWNER = 1000
 REFERRER = 1000          # /ref بقت للمالك بس، فصاحب النقط في السويتة هو المالك
 OTHER = 2002
@@ -225,12 +230,21 @@ chk("ومفيش طلب اتعمل من غير مشاركة",
 
 fake = FakeBot()
 say(fake, REFERRER, "https://www.facebook.com/share/p/abc123")
-chk("لينك مشاركة صح بيوصل لسؤال المحفظة",
-    any("المحفظة" in m["text"] for m in fake.to(REFERRER)), [m["text"] for m in fake.to(REFERRER)])
+chk("لينك مشاركة صح بيوصل لاختيار طريقة الصرف",
+    any(m["text"] == _PAY_ASK for m in fake.to(REFERRER)), [m["text"] for m in fake.to(REFERRER)])
+_pay_markup = (fake.to(REFERRER)[-1]["markup"] or "")
+chk("الاختيار بين فودافون كاش وإنستاباي",
+    "wd:m:vcash" in _pay_markup and "wd:m:instapay" in _pay_markup, _pay_markup)
+
+fake = FakeBot()
+press(fake, REFERRER, "wd:m:vcash")
+chk("اختيار فودافون كاش بيسأل على الرقم",
+    any(m["text"] == _WALLET_ASK.get("vcash", "(مفيش)") for m in fake.to(REFERRER)),
+    [m["text"] for m in fake.to(REFERRER)])
 
 fake = FakeBot()
 say(fake, REFERRER, "12345")
-chk("رقم غلط بيترفض", any(vbot.WALLET_BAD == m["text"] for m in fake.to(REFERRER)),
+chk("رقم غلط بيترفض", any(_WALLET_BAD.get("vcash", "(مفيش)") == m["text"] for m in fake.to(REFERRER)),
     [m["text"] for m in fake.to(REFERRER)])
 chk("ومفيش طلب اتعمل بالرقم الغلط",
     users_store.payout_get(REFERRER).get("state") is None, users_store.payout_get(REFERRER))
@@ -259,6 +273,7 @@ chk("الرسالة فيها اليوزرنيم", "@mohamed" in msg, msg)
 chk("الرسالة فيها عدد المؤهلين", "عدد المؤهلين: %d" % users_store.ref_stats(REFERRER)["ok"] in msg, msg)
 chk("الرسالة فيها إجمالي النقط", "إجمالي النقط: 1000 من 1000" in msg, msg)
 chk("الرسالة فيها رقم المحفظة", "01012345678" in msg, msg)
+chk("الرسالة فيها طريقة الصرف", "طريقة الصرف: فودافون كاش" in msg, msg)
 chk("الرسالة فيها لينك المشاركة اللي حطها",
     "المشاركة: https://www.facebook.com/share/p/abc123" in msg, msg)
 chk("الرسالة فيها وقت الطلب", "وقت الطلب:" in msg, msg)
@@ -287,21 +302,35 @@ chk("والطلب لسه معلق", users_store.payout_get(REFERRER)["state"] ==
 chk("ومفيش رسالة قرار اتبعتت للمستخدم",
     not any("تمت الموافقة" in m["text"] or "اتراجع" in m["text"] for m in fake.sent), fake.sent)
 
-# ---------------------------------------------------------------- ١٠) الموافقة
+# ---------------------------------------------------------------- ١٠) الموافقة: النقط تفضل لحد التحويل
+_points_at_request = users_store.ref_stats(REFERRER)["pts"]
 fake = FakeBot()
 press(fake, OWNER, "wd:ok:" + token)
-chk("الطلب اتقفل مدفوع", users_store.payout_get(REFERRER)["state"] == "paid",
-    users_store.payout_get(REFERRER))
+chk("الموافقة بتخلي الطلب «موافق عليه» مش مدفوع",
+    users_store.payout_get(REFERRER)["state"] == "approved", users_store.payout_get(REFERRER))
 chk("المستخدم اتبعتله إن التحويل جاي",
     any("التحويل جاي" in m["text"] for m in fake.to(REFERRER)), fake.to(REFERRER))
-chk("النقط اتصفّرت (reset مفعّل)", users_store.ref_stats(REFERRER)["pts"] == 0,
+chk("وإن نقطته لسه معاه لحد ما يستلم",
+    any("لسه معاك" in m["text"] for m in fake.to(REFERRER)), fake.to(REFERRER))
+chk("النقط ما اتصفّرتش عند الموافقة",
+    users_store.ref_stats(REFERRER)["pts"] == _points_at_request, users_store.ref_stats(REFERRER))
+chk("محمد جاله زرار «تم التحويل»",
+    any("wd:paid:" in (m["markup"] or "") for m in fake.to(OWNER)), fake.to(OWNER))
+chk("ومفيش رسالة لحد بره الطلب",
+    {m["to"] for m in fake.sent} <= {OWNER, REFERRER}, fake.sent)
+
+fake = FakeBot()
+press(fake, OWNER, "wd:paid:" + token)
+chk("بعد تأكيد التحويل الطلب بيقفل مدفوع",
+    users_store.payout_get(REFERRER)["state"] == "paid", users_store.payout_get(REFERRER))
+chk("وساعتها بس النقط تتصفّر", users_store.ref_stats(REFERRER)["pts"] == 0,
     users_store.ref_stats(REFERRER))
 chk("والمؤهلين اتصفّروا كمان", users_store.ref_stats(REFERRER)["ok"] == 0,
     users_store.ref_stats(REFERRER))
 chk("والسجل اتصفّر", users_store.ref_stats(REFERRER)["log"] == [],
     users_store.ref_stats(REFERRER)["log"])
-chk("مفيش أي رسالة اتبعتت لحد تاني",
-    {m["to"] for m in fake.sent} == {OWNER}, fake.sent)
+chk("المستخدم اتبعتله إن الفلوس اتحوّلت",
+    any("تم تحويل الفلوس" in m["text"] for m in fake.to(REFERRER)), fake.to(REFERRER))
 
 fake = FakeBot()
 press(fake, OWNER, "wd:ok:" + token)
@@ -317,7 +346,8 @@ users_store.remember(SET, OTHER, "حد تاني", "other")
 fake = FakeBot()
 press(fake, OTHER, "wd:req")
 say(fake, OTHER, "https://www.instagram.com/reel/xyz789")
-say(fake, OTHER, "01112223334")
+press(fake, OTHER, "wd:m:instapay")
+say(fake, OTHER, "other@instapay")
 token2 = users_store.payout_get(OTHER)["id"]
 points_before = users_store.ref_stats(OTHER)["pts"]
 fake = FakeBot()
@@ -346,6 +376,7 @@ fill_to_goal()
 fake = FakeBot()
 press(fake, REFERRER, "wd:req")
 say(fake, REFERRER, "https://www.facebook.com/share/p/first")
+press(fake, REFERRER, "wd:m:vcash")
 say(fake, REFERRER, "01012345678")
 _token = users_store.payout_get(REFERRER)["id"]
 fake = FakeBot()
@@ -360,6 +391,7 @@ press(fake, REFERRER, "wd:req")
 chk("وبعد الرفض الزرار بيسأل على لينك جديد",
     any(getattr(vbot, "SHARE_ASK", "(مفيش)") == m["text"] for m in fake.to(REFERRER)), fake.to(REFERRER))
 say(fake, REFERRER, "https://www.tiktok.com/@x/video/123")
+press(fake, REFERRER, "wd:m:vcash")
 say(fake, REFERRER, "01098765432")
 _new = [m for m in fake.to(OWNER) if "طلب سحب جديد" in m["text"]]
 chk("والطلب التاني وصل بلينك المشاركة الجديد",
@@ -371,3 +403,44 @@ chk("نص المشاركة بيقول إن الشرط مستمر مش بوست �
     "باستمرار" in _ask and "مش بوست واحد" in _ask, _ask)
 chk("وشاشة كسب المال بتقول نفس الكلام",
     "باستمرار" in vbot.REF_INTRO and "مش بوست" in vbot.REF_INTRO, vbot.REF_INTRO)
+
+# ---------------------------------------------------------------- ١٣) إنستاباي
+reset()
+fill_to_goal()
+fake = FakeBot()
+press(fake, REFERRER, "wd:req")
+say(fake, REFERRER, "https://www.facebook.com/share/p/ipa1")
+press(fake, REFERRER, "wd:m:instapay")
+chk("اختيار إنستاباي بيسأل على عنوان إنستاباي",
+    any(m["text"] == _WALLET_ASK.get("instapay", "(مفيش)") for m in fake.to(REFERRER)),
+    [m["text"] for m in fake.to(REFERRER)])
+fake = FakeBot()
+say(fake, REFERRER, "كلام مش عنوان")
+chk("عنوان إنستاباي الغلط بيترفض",
+    any(m["text"] == _WALLET_BAD.get("instapay", "(مفيش)") for m in fake.to(REFERRER)),
+    [m["text"] for m in fake.to(REFERRER)])
+fake = FakeBot()
+say(fake, REFERRER, "mohamed@instapay")
+_ipa = [m for m in fake.to(OWNER) if "طلب سحب جديد" in m["text"]]
+chk("عنوان إنستاباي بيتقبل والطلب بيوصل",
+    len(_ipa) == 1 and "طريقة الصرف: إنستاباي" in _ipa[0]["text"]
+    and "عنوان إنستاباي: mohamed@instapay" in _ipa[0]["text"], _ipa)
+chk("والمخزن سجّل الطريقة والاختيار",
+    users_store.payout_get(REFERRER).get("method") == "instapay"
+    and users_store.payout_get(REFERRER).get("wallet") == "mohamed@instapay",
+    users_store.payout_get(REFERRER))
+chk("ورقم موبايل مقبول كعنوان إنستاباي",
+    vbot._pay_address_clean("01012345678", "instapay") == "01012345678",
+    vbot._pay_address_clean("01012345678", "instapay"))
+
+# ---------------------------------------------------------------- ١٤) مفيش سقف ولا انتهاء صلاحية
+chk("شاشة كسب المال بتقول مفيش سقف شهري ولا كلي",
+    "مفيش سقف شهري" in vbot.REF_INTRO and "ولا سقف كلي" in vbot.REF_INTRO, vbot.REF_INTRO)
+chk("وبتقول إن النقط مش بتنتهي وبتفضل لحد الاستلام",
+    "مش بتنتهي" in vbot.REF_INTRO and "لحد ما تستلم" in vbot.REF_INTRO, vbot.REF_INTRO)
+chk("/help بيقول مفيش سقف والنقط مش بتنتهي",
+    "مفيش سقف" in vbot.HELP and "مش بتنتهي" in vbot.HELP, vbot.HELP)
+_src_store = open(os.path.join(VB, "users_store.py"), encoding="utf-8").read()
+chk("مفيش أي سقف شهري/كلي في كود الستور",
+    not any(k in _src_store for k in ("MONTHLY_CAP", "TOTAL_CAP", "MAX_PAYOUT", "POINTS_EXPIRE")),
+    "")

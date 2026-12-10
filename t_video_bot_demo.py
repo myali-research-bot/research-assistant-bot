@@ -186,7 +186,15 @@ user_msgs = [m["text"] for m in fake.to(OWNER)]
 chk("المستخدم شاف رسالة الموافقة نفسها",
     any("التحويل جاي" in t for t in user_msgs), user_msgs)
 chk("ومكتوب عليها إنها تجربة", any(t.startswith("🧪 تجربة: ") for t in user_msgs), user_msgs)
-chk("والنقط اتصفّرت زي الحقيقي", vbot._DEMO[OWNER]["pts"] == 0, vbot._DEMO[OWNER])
+chk("والنقط فضلت زي الحقيقي (التصفير بعد التحويل بس)",
+    vbot._DEMO[OWNER]["pts"] == 1000, vbot._DEMO[OWNER])
+chk("ومحمد جاله زرار «تم التحويل» زي الحقيقي",
+    any("dm:paid" in (m["markup"] or "") for m in fake.to(OWNER)), fake.to(OWNER))
+
+fake = FakeBot()
+press(fake, OWNER, "dm:paid")
+chk("وبعد تأكيد التحويل النقط اتصفّرت زي الحقيقي",
+    vbot._DEMO[OWNER]["pts"] == 0, vbot._DEMO[OWNER])
 
 # ---------------------------------------------------------------- ٧) الرفض
 reset()

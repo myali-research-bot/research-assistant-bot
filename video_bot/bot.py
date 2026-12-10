@@ -50,7 +50,7 @@ WELCOME = """أهلًا 👋
 HELP = """الأوامر:
 • ابعت اللينك لوحده — أنزّل الفيديو أو الصور أو الملف اللي فيه.
 • /audio <اللينك> — الصوت بس.
-• /ref — لينكك الخاص للمشاركة، ونقطك لحد 1000 جنيه.
+• /ref — لينكك الخاص للمشاركة، ونقطك لحد 1000 جنيه. مفيش سقف، والنقط مش بتنتهي.
 • /id — رقم محادثتك.
 • /help — الرسالة دي.
 
@@ -97,15 +97,27 @@ REF_INTRO = ("🤝 شارك البوت واكسب 1000 جنيه\n"
              "رابعًا: الشرط إنك تكون بتنشر البوت على السوشيال ميديا باستمرار — مش بوست\n"
              "واحد وخلاص. وقت طلب السحب بنطلب لينك آخر مشاركة.\n"
              "\n"
+             "مفيش سقف شهري ولا سقف كلي، ونقطك مش بتنتهي: بتفضل معاك لحد ما تستلم الفلوس.\n"
+             "وقت السحب بتختار فودافون كاش أو إنستاباي.\n"
+             "\n"
              "لينكك الخاص:")
 # النقط والسحب: ١٠٠٠ نقطة = ١٠٠٠ جنيه (REWARD_EGP). النسب وقاعدة الإقفال في users_store
 # (POINT_PCT / POINT_MIN_REST) عشان تبقى في مكان واحد.
 BTN_PAYOUT = "💰 طلب سحب"
 PAYOUT_RESET = True          # بعد ما صاحب البوت يوافق: النقط تتصفّر ويبدأ من جديد
 WALLET_WAIT = 600            # ثانية: سؤال رقم المحفظة بيبطل بعد ١٠ دقايق
-WALLET_ASK = ("اكتب رقم المحفظة اللي تحب التحويل عليها (فودافون كاش أو إنستاباي).\n"
-              "رقم موبايل مصري ١١ رقم. /cancel للإلغاء.")
-WALLET_BAD = ("الرقم مش مظبوط. اكتب رقم موبايل مصري ١١ رقم يبدأ بـ 010 أو 011 أو 012 أو 015.")
+# طريقة الصرف: المستخدم بيختار فودافون كاش أو إنستاباي، وكل واحدة ليها سؤالها.
+PAY_METHODS = {"vcash": "فودافون كاش", "instapay": "إنستاباي"}
+PAY_ASK = "تحب تستلم الفلوس إزاي؟ اختار طريقة الصرف."
+PAY_ASK_MARKUP = json.dumps({"inline_keyboard": [[
+    {"text": "📱 فودافون كاش", "callback_data": "wd:m:vcash"},
+    {"text": "🏦 إنستاباي", "callback_data": "wd:m:instapay"}]]}, ensure_ascii=False)
+WALLET_ASK = {"vcash": ("اكتب رقم فودافون كاش اللي تحب التحويل عليه.\n"
+                        "رقم موبايل مصري ١١ رقم. /cancel للإلغاء."),
+              "instapay": ("اكتب عنوان إنستاباي اللي تحب التحويل عليه.\n"
+                           "مثال: 01012345678 أو name@instapay. /cancel للإلغاء.")}
+WALLET_BAD = {"vcash": "الرقم مش مظبوط. اكتب رقم موبايل مصري ١١ رقم يبدأ بـ 010 أو 011 أو 012 أو 015.",
+              "instapay": "العنوان مش مظبوط. اكتب رقم موبايل مصري ١١ رقم أو عنوان زي name@instapay."}
 SHARE_ASK = ("قبل السحب لازم تكون بتنشر البوت على السوشيال ميديا باستمرار\n"
              "(بوستات أو ريلز أو ستوريز)، مش بوست واحد وخلاص.\n"
              "ابعت لينك آخر مشاركة.")
@@ -116,6 +128,7 @@ SHARE_URL = re.compile(r"^https?://[^\s/]+\.[^\s]+$", re.I)
 WALLET_SAVED = "تم. طلبك وصل لصاحب البوت وهيراجعه، وهيجيلك رد هنا."
 WALLET_DUP = "عندك طلب سحب لسه تحت المراجعة. استنى رد صاحب البوت."
 WALLET_RE = re.compile(r"^01[0125]\d{8}$")
+INSTAPAY_RE = re.compile(r"^[\w.\-]{2,64}@instapay(\.eg)?$", re.I)
 # وضع التجربة (لصاحب البوت بس): نفس شاشة /ref والدورة كاملة بأرقام وهمية، من غير
 # ما يلمس الستور. الحالة في ذاكرة الرنة، فبتتمسح مع أول رن جديد.
 DEMO_INTRO = ("🧪 وضع تجربة — الأرقام هنا وهمية.\n"
@@ -130,6 +143,7 @@ _DEMO_WALLET: dict[int, float] = {}
 _WALLET_PENDING: dict[int, float] = {}
 _SHARE_PENDING: dict[int, float] = {}   # مستني لينك مشاركة قبل رقم المحفظة
 _SHARE_LINK: dict[int, str] = {}        # لينك المشاركة المقبول للطلب الحالي
+_PAY_METHOD: dict[int, str] = {}        # طريقة الصرف اللي اختارها (vcash/instapay)
 try:                          # توقيت القاهرة في التواريخ اللي المستخدم بيشوفها
     from zoneinfo import ZoneInfo
     _TZ = ZoneInfo("Africa/Cairo")
@@ -786,6 +800,9 @@ def _ref_view(settings, user_id):
         payout = users_store.payout_get(user_id)
         if payout.get("state") == "pending":
             lines += ["", "طلب السحب بتاعك تحت المراجعة."]
+        elif payout.get("state") == "approved":
+            lines += ["", "تمت الموافقة على طلبك، والتحويل جاي خلال يومين.",
+                      "نقطك معاك لحد ما توصلك الفلوس."]
         else:
             markup = json.dumps({"inline_keyboard": [[{"text": BTN_PAYOUT,
                                                        "callback_data": "wd:req"}]]},
@@ -803,6 +820,16 @@ def _wallet_pending(user_id) -> bool:
     return True
 
 
+def _pay_address_clean(text: str, method: str) -> str:
+    """عنوان التحويل حسب الطريقة: إنستاباي بيقبل رقم موبايل أو عنوان name@instapay."""
+    if method == "instapay":
+        raw = (text or "").strip()
+        if INSTAPAY_RE.match(raw):
+            return raw[:120]
+        return _wallet_clean(raw)
+    return _wallet_clean(text)
+
+
 def _wallet_clean(text: str) -> str:
     """رقم المحفظة زي ما المستخدم كتبه: مسافات وشرطات و+20 بتتشال، والباقي 11 رقم."""
     digits = re.sub(r"[^\d]", "", text or "")
@@ -816,8 +843,9 @@ def _wallet_clean(text: str) -> str:
 
 
 def _payout_message(name, username, ok_count, first_ts, last_ts, points, goal, wallet,
-                    ts, share="") -> str:
+                    ts, share="", method="") -> str:
     """شكل رسالة الطلب: نفس الشكل للحقيقي والتجربة، عشان اللي يشوف التجربة يشوف الحقيقي."""
+    label = "عنوان إنستاباي" if method == "instapay" else "المحفظة"
     return ("💰 طلب سحب جديد\n"
             "الاسم: %s\n"
             "اليوزرنيم: %s\n"
@@ -826,11 +854,13 @@ def _payout_message(name, username, ok_count, first_ts, last_ts, points, goal, w
             "آخر إحالة: %s\n"
             "إجمالي النقط: %d من %d\n"
             "المبلغ: %d جنيه\n"
-            "المحفظة: %s\n"
+            "طريقة الصرف: %s\n"
+            "%s: %s\n"
             "المشاركة: %s\n"
             "وقت الطلب: %s"
             % (name or "مفيش", username, ok_count, _stamp(first_ts), _stamp(last_ts),
-               points, goal, REWARD_EGP, wallet or "—", share or "—", _stamp(ts)))
+               points, goal, REWARD_EGP, PAY_METHODS.get(method or "vcash", "فودافون كاش"),
+               label, wallet or "—", share or "—", _stamp(ts)))
 
 
 def _payout_owner_text(user_id) -> str:
@@ -841,7 +871,8 @@ def _payout_owner_text(user_id) -> str:
     username = ("@" + who["username"]) if who.get("username") else "مفيش"
     return _payout_message(who["name"], username, st["ok"], st["first_ts"], st["last_ts"],
                            int(payout.get("pts") or st["pts"]), st["goal"],
-                           payout.get("wallet"), payout.get("ts"), payout.get("share"))
+                           payout.get("wallet"), payout.get("ts"), payout.get("share"),
+                           payout.get("method"))
 
 
 def _demo_start(user_id) -> dict:
@@ -953,8 +984,8 @@ def _share_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None
         return
     _SHARE_PENDING.pop(int(user_id), None)
     _SHARE_LINK[int(user_id)] = link
-    _WALLET_PENDING[int(user_id)] = time.time()
-    bot.send_message(chat_id, WALLET_ASK)
+    _PAY_METHOD.pop(int(user_id), None)
+    bot.send_message(chat_id, PAY_ASK, reply_markup=PAY_ASK_MARKUP)
 
 
 def _wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> None:
@@ -963,12 +994,13 @@ def _wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> Non
         _WALLET_PENDING.pop(int(user_id), None)
         bot.send_message(chat_id, "تمام، طلب السحب اتلغى.")
         return
-    wallet = _wallet_clean(text)
+    method = _PAY_METHOD.get(int(user_id)) or "vcash"
+    wallet = _pay_address_clean(text, method)
     if not wallet:
-        # رقم غلط: السؤال بيفضل مفتوح لحد ما يكتب رقم صح أو يلغي — بدل ما يضطر
+        # عنوان غلط: السؤال بيفضل مفتوح لحد ما يكتب حاجة صح أو يلغي — بدل ما يضطر
         # يدوس الزرار من الأول كل مرة.
         _WALLET_PENDING[int(user_id)] = time.time()
-        bot.send_message(chat_id, WALLET_BAD)
+        bot.send_message(chat_id, WALLET_BAD[method])
         return
     _WALLET_PENDING.pop(int(user_id), None)
     share = _SHARE_LINK.pop(int(user_id), "")
@@ -977,7 +1009,8 @@ def _wallet_take(bot: tg.Bot, settings, chat_id: int, user_id, text: str) -> Non
         _SHARE_PENDING[int(user_id)] = time.time()
         bot.send_message(chat_id, SHARE_NEEDED)
         return
-    token = users_store.request_payout(settings, user_id, wallet, share)
+    method = _PAY_METHOD.pop(int(user_id), method)
+    token = users_store.request_payout(settings, user_id, wallet, share, method)
     if not token:
         bot.send_message(chat_id, WALLET_DUP)
         return
@@ -1002,9 +1035,8 @@ def _payout_tell_user(bot: tg.Bot, settings, user_id, approved: bool,
                       demo: bool = False) -> None:
     """رد للمستخدم على قرار المالك. مفيش تحويل تلقائي: الموافقة رسالة، والفلوس بيده."""
     if approved:
-        text = "✅ تمت الموافقة على طلب السحب، والتحويل جاي خلال يومين."
-        if PAYOUT_RESET:
-            text += "\nالنقط اتصفّرت وممكن تبدأ من جديد."
+        text = ("✅ تمت الموافقة على طلب السحب، والتحويل جاي خلال يومين.\n"
+                "نقطك لسه معاك، وبتتصفّر بس بعد ما الفلوس توصلك.")
     else:
         text = ("طلب السحب اتراجع دلوقتي. نقطك زي ما هي، وتقدر تطلب تاني بعدين."
                 + REJECT_CAN_RESEND)
@@ -1014,6 +1046,17 @@ def _payout_tell_user(bot: tg.Bot, settings, user_id, approved: bool,
         bot.send_message(int(user_id), text)
     except tg.TelegramError as error:
         log.warning("رسالة قرار السحب للمستخدم فشلت (fp=%s): %s", _fp(settings, user_id), error)
+
+
+def _payout_tell_paid(bot: tg.Bot, settings, user_id, demo: bool = False) -> None:
+    """بعد التحويل الفعلي بس: النقط تتصفّر ويبدأ دورة جديدة."""
+    text = "✅ تم تحويل الفلوس. النقط اتصفّرت وممكن تبدأ تجمع من جديد."
+    if demo:
+        text = "🧪 تجربة: " + text
+    try:
+        bot.send_message(int(user_id), text)
+    except tg.TelegramError as error:
+        log.warning("رسالة التحويل للمستخدم فشلت (fp=%s): %s", _fp(settings, user_id), error)
 
 
 def _ref_capture(settings, user_id, is_new, text: str) -> None:
@@ -1575,7 +1618,7 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         _REPORT_PENDING[user_id] = time.time()
         bot.send_message(chat_id, REPORT_ASK)
         return
-    if data in ("dm:ref", "dm:req", "dm:ok", "dm:no"):
+    if data in ("dm:ref", "dm:req", "dm:ok", "dm:no", "dm:paid"):
         if not (_owner(settings) and user_id == _owner(settings)):
             bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
             return
@@ -1593,16 +1636,28 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
             bot.send_message(chat_id, DEMO_WALLET_ASK)
             return
         payout = demo.get("payout") or {}
+        if data == "dm:paid":
+            if payout.get("state") != "approved":
+                bot.send_message(chat_id, "مفيش طلب موافق عليه مستني تحويل (تجربة).")
+                return
+            payout["state"] = "paid"
+            demo["payout"] = payout
+            demo.update({"pts": 0, "ok": 0, "log": []})
+            _payout_tell_paid(bot, settings, user_id, demo=True)
+            bot.send_message(chat_id, "تم. (تجربة) النقط اتصفّرت زي الحقيقي بالظبط.")
+            return
         if payout.get("state") != "pending":
             bot.send_message(chat_id, "مفيش طلب سحب (تجربة) مستني قرار.")
             return
         approved = data == "dm:ok"
-        payout["state"] = "paid" if approved else "rejected"
+        payout["state"] = "approved" if approved else "rejected"
         demo["payout"] = payout
         _payout_tell_user(bot, settings, user_id, approved, demo=True)
         if approved:
-            demo.update({"pts": 0, "ok": 0, "log": []})
-            bot.send_message(chat_id, "تم. (تجربة) النقط اتصفّرت زي الحقيقي بالظبط.")
+            bot.send_message(chat_id, "تم. (تجربة) النقط فضلت زي ما هي لحد ما تأكد التحويل.",
+                             reply_markup=json.dumps({"inline_keyboard": [[
+                                 {"text": "💸 تم التحويل", "callback_data": "dm:paid"}]]},
+                                 ensure_ascii=False))
         else:
             bot.send_message(chat_id, "تم. (تجربة) النقط فضلت زي ما هي.")
         return
@@ -1619,6 +1674,14 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         _SHARE_PENDING[int(user_id)] = time.time()
         bot.send_message(chat_id, SHARE_ASK)
         return
+    if data.startswith("wd:m:"):
+        method = data.split(":", 2)[2]
+        if method not in PAY_METHODS:
+            return
+        _PAY_METHOD[int(user_id)] = method
+        _WALLET_PENDING[int(user_id)] = time.time()
+        bot.send_message(chat_id, WALLET_ASK[method])
+        return
     if data.startswith("wd:ok:") or data.startswith("wd:no:"):
         # زراير الموافقة والرفض لمحمد بس: مفيش فلوس بتتحرك من غير قراره.
         if not (_owner(settings) and user_id == _owner(settings)):
@@ -1630,14 +1693,37 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
         if not target:
             bot.send_message(chat_id, "الطلب ده مش موجود أو اتقفل خلاص.")
             return
-        if not users_store.payout_close(settings, target, "paid" if approved else "rejected",
-                                        reset=PAYOUT_RESET):
+        if not users_store.payout_close(settings, target, "approved" if approved else "rejected",
+                                        reset=False):
             bot.send_message(chat_id, "الطلب ده اتقفل قبل كده.")
             return
         if not approved:
             _SHARE_LINK.pop(int(target), None)   # لازم لينك مشاركة جديد لو هيبعت تاني
         _payout_tell_user(bot, settings, target, approved)
         bot.send_message(chat_id, "تم. المستخدم اتبعتله رسالة بالقرار.")
+        if approved:
+            markup = json.dumps({"inline_keyboard": [[
+                {"text": "💸 تم التحويل", "callback_data": "wd:paid:" + token}]]},
+                ensure_ascii=False)
+            bot.send_message(chat_id, "لما تحوّل الفلوس اضغط هنا: عندها بس نقط المستخدم تتصفّر.",
+                             reply_markup=markup)
+        return
+    if data.startswith("wd:paid:"):
+        # التحويل الفعلي: محمد بيأكده بنفسه، وعندها بس النقط تتصفّر.
+        if not (_owner(settings) and user_id == _owner(settings)):
+            bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
+            return
+        token = data.split(":", 2)[2] if data.count(":") >= 2 else ""
+        target = users_store.payout_find(token)
+        if not target:
+            bot.send_message(chat_id, "الطلب ده مش موجود أو اتقفل خلاص.")
+            return
+        if not users_store.payout_close(settings, target, "paid", reset=PAYOUT_RESET,
+                                        allow_from=("pending", "approved")):
+            bot.send_message(chat_id, "الطلب ده اتقفل قبل كده.")
+            return
+        _payout_tell_paid(bot, settings, target)
+        bot.send_message(chat_id, "تم. الطلب اتقفل مدفوع والنقط اتصفّرت.")
         return
     if data in ("bc:ok", "bc:no"):
         if not (_owner(settings) and user_id == _owner(settings)):

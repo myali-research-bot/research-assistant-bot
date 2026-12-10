@@ -410,7 +410,7 @@ def note_ref_qualified(settings, user_id) -> int:
     return points
 
 
-def request_payout(settings, user_id, wallet: str, share: str = ""):
+def request_payout(settings, user_id, wallet: str, share: str = "", method: str = "vcash"):
     """طلب سحب واحد بس في نفس الوقت. بيرجع توكن الطلب، أو None لو مش مسموح.
 
     مفيش أي تحويل تلقائي: الطلب بيقف «مستني» لحد ما صاحب البوت يوافق أو يرفض.
@@ -428,6 +428,7 @@ def request_payout(settings, user_id, wallet: str, share: str = ""):
             return None
         req_token = secrets.token_hex(4)
         entry["payout"] = {"id": req_token, "ts": now, "wallet": wallet,
+                           "method": (method or "vcash").strip(),
                            "share": (share or "").strip(), "pts": points, "state": "pending"}
         snapshot = dict(_USERS)
     _write_cache(settings, snapshot)
@@ -451,8 +452,13 @@ def payout_find(req_token: str):
     return None
 
 
-def payout_close(settings, user_id, state: str, reset: bool = False) -> bool:
-    """يقفل الطلب: مدفوع أو مرفوض. reset=True مع الدفع بيصفّر النقط ويبدأ دورة جديدة."""
+def payout_close(settings, user_id, state: str, reset: bool = False,
+                 allow_from: tuple = ("pending",)) -> bool:
+    """يغيّر حالة الطلب: موافقة، مدفوع، أو مرفوض.
+
+    النقط بتتصفّر بس مع state="paid" (القبض الفعلي)، مش مع الموافقة. allow_from
+    بيحدد الحالات اللي ينفع نتحرك منها.
+    """
     if not user_id:
         return False
     uid = int(user_id)
@@ -462,7 +468,7 @@ def payout_close(settings, user_id, state: str, reset: bool = False) -> bool:
         if not entry:
             return False
         payout = dict(entry.get("payout") or {})
-        if payout.get("state") != "pending":
+        if payout.get("state") not in tuple(allow_from):
             return False
         payout["state"] = state
         payout["closed_ts"] = now
