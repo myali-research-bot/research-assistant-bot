@@ -252,6 +252,85 @@ def flush(settings, force: bool = False) -> bool:
     return True
 
 
+# ------------------------------------------------------------------- المنصات
+# عدّاد المنصات: بيتزوّد مرة واحدة مع كل تنزيل ناجح. في ملف لوحده لأن مفاتيح لستة
+# المستخدمين أرقام حسابات بس، وأي مفتاح تاني فيها بيكسر القراءة.
+PLATFORMS_PATH = "state/video-bot-platforms.json"
+_PLATFORMS: dict[str, int] = {}
+_PLATFORMS_LOADED = False
+_PLATFORMS_LOCK = threading.Lock()
+
+
+def _platform_call(method: str, data: dict | None = None) -> dict:
+    url = "https://api.github.com/repos/%s/contents/%s" % (_repo(), PLATFORMS_PATH)
+    request = urllib.request.Request(
+        url, method=method,
+        data=json.dumps(data).encode() if data else None,
+        headers={"Authorization": "Bearer " + _token(),
+                 "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)
+
+
+def platforms(settings=None) -> dict[str, int]:
+    """عدّاد التنزيلات لكل منصة. أول قراءة بتيجي من الستور، وبعدها من الذاكرة."""
+    global _PLATFORMS_LOADED
+    if _PLATFORMS_LOADED:
+        return dict(_PLATFORMS)
+    if _token():
+        try:
+            data = _platform_call("GET")
+            raw = json.loads(base64.b64decode(data.get("content") or "").decode("utf-8"))
+            for key, value in (raw or {}).items():
+                try:
+                    _PLATFORMS[str(key)] = int(value or 0)
+                except (TypeError, ValueError):
+                    continue
+        except Exception as error:  # noqa: BLE001 - أول مرة أو الستور وقع
+            print("users_store: قراءة عدّاد المنصات فشلت (%s)" % error, flush=True)
+    _PLATFORMS_LOADED = True
+    return dict(_PLATFORMS)
+
+
+def flush_platforms(settings) -> bool:
+    if not _token():
+        return False
+    with _PLATFORMS_LOCK:
+        snapshot = dict(_PLATFORMS)
+    body = {"message": "video bot platforms (%d)" % len(snapshot),
+            "content": base64.b64encode(json.dumps(snapshot, ensure_ascii=False).encode()).decode()}
+    try:
+        try:
+            body["sha"] = _platform_call("GET").get("sha")
+        except Exception:  # noqa: BLE001 - أول مرة
+            pass
+        _platform_call("PUT", body)
+    except Exception as error:  # noqa: BLE001 - عمرها ما توقف البوت
+        print("users_store: كتابة عدّاد المنصات فشلت: %s" % error, flush=True)
+        return False
+    return True
+
+
+def note_platform(settings, key: str) -> None:
+    """تنزيل ناجح من منصة: زوّد عدّادها واكتبه في الستور فورًا."""
+    key = (key or "").strip().lower()
+    if not key:
+        return
+    platforms(settings)
+    with _PLATFORMS_LOCK:
+        _PLATFORMS[key] = int(_PLATFORMS.get(key, 0)) + 1
+    flush_platforms(settings)
+
+
+def top_platform(settings=None) -> tuple[str, int]:
+    """أكتر منصة اتنزّل منها: (الاسم، العدد)، أو ("", 0) لو لسه مفيش تنزيل."""
+    rows = platforms(settings)
+    if not rows:
+        return "", 0
+    key = max(rows, key=lambda k: (rows[k], k))
+    return key, int(rows[key])
+
+
 # --------------------------------------------------------------------- الإحالات
 # محمد عايز مكافأة على المشاركة، والشرط إننا مانكافئش على «المشاركة» نفسها (تليجرام
 # مابيبعتش للبوت عدّاد مشاركات، فالحسابات الوهمية بتاخدها ببلاش)، نكافئ على حسابات

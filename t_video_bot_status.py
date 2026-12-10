@@ -1209,9 +1209,12 @@ vbot.handle(b_st, settings,
             {"message_id": 62, "chat": {"id": OWNER}, "from": {"id": OWNER},
              "text": vbot.BTN_STATS})
 _stats_msg = " ".join(b_st.texts())
-chk("الإحصائيات فيها عدد المستخدمين وعدد تنزيلات حقيقي",
-    f"المستخدمين: {vbot.users_store.count()}" in _stats_msg
-    and "تنزيلات:" in _stats_msg, b_st.texts())
+chk("اللوحة فيها عدد المستخدمين الحقيقي",
+    f"عدد المستخدمين: {vbot.users_store.count()}" in _stats_msg, b_st.texts())
+chk("اللوحة فيها الستة بالترتيب اللي محمد طلبه",
+    all(word in _stats_msg for word in ("النشطين حاليًا", "الجدد اليوم", "الجدد خلال أسبوع",
+                                        "الجدد خلال شهر", "المنصة الأكثر استخدامًا")),
+    _stats_msg)
 chk("الإحصائيات مفيهاش لينكات ولا أرقام حسابات",
     "http" not in _stats_msg and str(USER) not in _stats_msg, _stats_msg[:80])
 
@@ -1655,6 +1658,45 @@ vbot.handle(b62, st62, {"message_id": 141, "chat": {"id": 777002},
                         "from": {"id": 777002}, "text": "الملف نزل ناقص"})
 chk("والبلاغ وصل لصاحب البوت مش ضاع",
     any(cid == 777001 and "بلاغ جديد" in t for (cid, t) in b62.sent), b62.sent[-3:])
+
+# -------------------------------------- 63) لوحة الإحصائيات + قائمة المستخدمين
+b_dash = FakeBot()
+vbot.handle(b_dash, settings, {"message_id": 150, "chat": {"id": OWNER},
+                              "from": {"id": OWNER}, "text": vbot.BTN_STATS})
+_dash_text = b_dash.texts()[-1]
+_dash_markup = (b_dash.markups[-1][1] or "") if b_dash.markups else ""
+chk("اللوحة فيها زرار «إظهار جميع المستخدمين»",
+    vbot.BTN_ALL_USERS in _dash_markup and "u:p:0" in _dash_markup, _dash_markup[:120])
+chk("المنصة الأكثر استخدامًا بتتسمى بالعربي مش بالمفتاح",
+    "tiktok" not in _dash_text, _dash_text)
+
+b_nb = FakeBot()
+vbot.handle_callback(b_nb, settings, callback("u:p:0", user=USER))
+chk("قائمة المستخدمين للمالك بس",
+    "لصاحب البوت" in " ".join(b_nb.texts()), b_nb.texts())
+
+b_list = FakeBot()
+vbot.handle_callback(b_list, settings, callback("u:p:0", user=OWNER))
+_list = b_list.texts()[-1]
+chk("القائمة فيها الاسم الظاهر + مشاركات + نقط + تنزيلات",
+    "كل المستخدمين" in _list and "مشاركات:" in _list and "نقط:" in _list
+    and "تنزيلات:" in _list, _list[:200])
+
+for _i in range(25):
+    vbot.users_store.remember(settings, 990000 + _i, "مستخدم %d" % _i)
+b_p1 = FakeBot()
+vbot.handle_callback(b_p1, settings, callback("u:p:0", user=OWNER))
+_p1 = b_p1.texts()[-1]
+_p1_markup = (b_p1.markups[-1][1] or "") if b_p1.markups else ""
+chk("٢٠ مستخدم في الصفحة الأولى", _p1.count("تنزيلات:") == 20, _p1.count("تنزيلات:"))
+chk("وفيه زرار للصفحة اللي بعدها", "u:p:1" in _p1_markup, _p1_markup[:120])
+import re as _re
+_counts = [int(x) for x in _re.findall(r"تنزيلات: (\d+)", _p1)]
+chk("الترتيب بالتنزيلات من الأعلى للأقل", _counts == sorted(_counts, reverse=True), _counts[:8])
+b_p2 = FakeBot()
+vbot.handle_callback(b_p2, settings, callback("u:p:1", user=OWNER))
+_p2 = b_p2.texts()[-1]
+chk("الصفحة التانية فيها الباقي", "صفحة 2" in _p2 and "تنزيلات:" in _p2, _p2[:80])
 
 print()
 print("checks: %d, failed: 0" % n)

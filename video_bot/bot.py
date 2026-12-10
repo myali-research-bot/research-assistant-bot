@@ -684,6 +684,7 @@ def deliver(bot: tg.Bot, settings, chat_id: int, url: str, mode: str = "auto",
     if first is not None and not settings.keep_files and not _JOBS.get(token, {}).get("path"):
         first.path.unlink(missing_ok=True)
     prune_stored(settings)
+    users_store.note_platform(settings, platform.key)
     log.info("خلصت %s من %s في %.1f ثانية (%d ملف، وضع %s، fp=%s)", url, platform.key,
              time.time() - started, len(items), mode, _fp(settings, chat_id))
 
@@ -741,6 +742,13 @@ def _ref_owner(settings, code: str):
         if _fp(settings, uid) == code:
             return uid
     return None
+
+
+def _cairo_midnight(ts) -> float:
+    """بداية اليوم بتوقيت القاهرة (بالثواني) لوقت معيّن."""
+    moment = datetime.datetime.fromtimestamp(float(ts or 0), _TZ)
+    start = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.timestamp()
 
 
 def _stamp(ts) -> str:
@@ -993,17 +1001,82 @@ def _share_markup() -> str:
                       ensure_ascii=False)
 
 
-def _stats_text(settings) -> str:
-    """أرقام بس: مفيش محتوى ولا لينكات ولا أرقام حسابات (بصمة قصيرة بدالها)."""
+DAY = 86400
+USERS_PER_PAGE = 20
+BTN_ALL_USERS = "👥 إظهار جميع المستخدمين"
+PLATFORM_NAMES = {"tiktok": "تيك توك", "instagram": "إنستجرام", "facebook": "فيسبوك",
+                  "twitter": "إكس", "x": "إكس", "reddit": "ريديت", "threads": "ثريدز",
+                  "snapchat": "سناب", "pinterest": "بنترست", "youtube": "يوتيوب"}
+
+
+def _platform_name(key: str) -> str:
+    return PLATFORM_NAMES.get((key or "").lower(), key or "—")
+
+
+def _stats_rows(settings) -> list[tuple]:
+    """صفوف قائمة المستخدمين: (تنزيلات، نقط، مشاركات، الاسم) مرتبة زي ما محمد طلب."""
+    rows = []
+    for uid in users_store.all_ids():
+        st = users_store.stats(uid)
+        ref = users_store.ref_stats(uid)
+        who = users_store.profile(uid)
+        rows.append((int(st.get("downloads") or 0), int(ref.get("pts") or 0),
+                     int(ref.get("ok") or 0), who.get("name") or "بدون اسم"))
+    rows.sort(key=lambda row: (-row[0], -row[1]))
+    return rows
+
+
+def _stats_text(settings) -> tuple[str, str | None]:
+    """لوحة المالك: ستة أرقام بس، وزرار قائمة المستخدمين. مفيش أرقام حسابات."""
     ids = users_store.all_ids()
-    rows = sorted(((uid, users_store.stats(uid)) for uid in ids),
-                  key=lambda row: -(row[1].get("downloads") or 0))
-    lines = [f"👥 المستخدمين: {len(ids)}", ""]
-    for index, (uid, st) in enumerate(rows[:20], 1):
-        lines.append("%d. %s — تنزيلات: %d" % (index, _fp(settings, uid), st.get("downloads") or 0))
-    if len(rows) > 20:
-        lines.append(f"… و{len(rows) - 20} غيرهم")
-    return "\n".join(lines)
+    now = time.time()
+    today = _cairo_midnight(now)
+    active = new_today = new_week = new_month = 0
+    for uid in ids:
+        st = users_store.stats(uid)
+        first = float(st.get("first") or 0)
+        last = float(st.get("last") or st.get("first") or 0)
+        if last and now - last <= DAY:
+            active += 1
+        if first >= today:
+            new_today += 1
+        if first >= now - 7 * DAY:
+            new_week += 1
+        if first >= now - 30 * DAY:
+            new_month += 1
+    top_key, top_count = users_store.top_platform(settings)
+    lines = ["📊 إحصائيات البوت", "",
+             "👥 عدد المستخدمين: %d" % len(ids),
+             "🟢 النشطين حاليًا (٢٤ ساعة): %d" % active,
+             "🆕 الجدد اليوم: %d" % new_today,
+             "📅 الجدد خلال أسبوع: %d" % new_week,
+             "🗓 الجدد خلال شهر: %d" % new_month,
+             "🏆 المنصة الأكثر استخدامًا: %s (%d)" % (_platform_name(top_key), top_count)
+             if top_count else "🏆 المنصة الأكثر استخدامًا: — (مفيش تنزيل مسجل لسه)"]
+    markup = json.dumps({"inline_keyboard": [[{"text": BTN_ALL_USERS, "callback_data": "u:p:0"}]]},
+                        ensure_ascii=False)
+    return "\n".join(lines), markup
+
+
+def _users_page(settings, page: int) -> tuple[str, str]:
+    """صفحة من قائمة المستخدمين: الاسم الظاهر + مشاركات + نقط + تنزيلات."""
+    rows = _stats_rows(settings)
+    pages = max(1, (len(rows) + USERS_PER_PAGE - 1) // USERS_PER_PAGE)
+    page = max(0, min(int(page or 0), pages - 1))
+    chunk = rows[page * USERS_PER_PAGE:(page + 1) * USERS_PER_PAGE]
+    lines = ["👥 كل المستخدمين (%d) — صفحة %d من %d" % (len(rows), page + 1, pages), ""]
+    if not chunk:
+        lines.append("مفيش مستخدمين لسه.")
+    for index, (downloads, points, refs, name) in enumerate(chunk, page * USERS_PER_PAGE + 1):
+        lines.append("%d. %s\n   مشاركات: %d · نقط: %d · تنزيلات: %d"
+                     % (index, name, refs, points, downloads))
+    nav = []
+    if page > 0:
+        nav.append({"text": "⬅️ السابق", "callback_data": "u:p:%d" % (page - 1)})
+    if page + 1 < pages:
+        nav.append({"text": "التالي ➡️", "callback_data": "u:p:%d" % (page + 1)})
+    markup = json.dumps({"inline_keyboard": [nav] if nav else []}, ensure_ascii=False)
+    return "\n".join(lines), markup
 
 
 def _report_pending(user_id) -> bool:
@@ -1315,7 +1388,8 @@ def _handle(bot: tg.Bot, settings, message: dict, status_id: int | None = None) 
             bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
             return
         if text == BTN_STATS:
-            bot.send_message(chat_id, _stats_text(settings))
+            stats_text, stats_markup = _stats_text(settings)
+            bot.send_message(chat_id, stats_text, reply_markup=stats_markup)
             return
         if text == BTN_SEND:
             _OWNER_PENDING[user_id] = ("send", "")
@@ -1420,6 +1494,17 @@ def _handle_callback(bot: tg.Bot, settings, callback: dict) -> None:
             return
         _OWNER_PENDING[user_id] = ("reply", data[4:])
         bot.send_message(chat_id, "اكتب الرد وأنا هبعته لصاحب البلاغ ده لوحده. /cancel للإلغاء.")
+        return
+    if data.startswith("u:p:"):
+        if not (_owner(settings) and user_id == _owner(settings)):
+            bot.send_message(chat_id, "الزرار دي لصاحب البوت بس.")
+            return
+        try:
+            page = int(data[len("u:p:"):] or 0)
+        except ValueError:
+            page = 0
+        text_out, markup = _users_page(settings, page)
+        bot.send_message(chat_id, text_out, reply_markup=markup)
         return
     if data == "report":
         _REPORT_PENDING[user_id] = time.time()
