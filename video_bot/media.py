@@ -67,6 +67,12 @@ MESSAGES = {
     "timeout": "التنزيل أخد وقت أطول من المسموح فوقفته. جرّب لينك تاني أو ملف أصغر.",
     "no_media_page": "اللينك ده صفحة مفيهاش فيديو ولا صورة ولا ملف أقدر أنزّله.",
     "bad_link": "اللينك ده مش مسموح: مسموح بس لينكات http/https لمواقع عامة (مش عناوين داخلية).",
+    "not_found": "اللينك مش بيفتح: الصفحة ردت إنها مش موجودة (404). اتأكد إن اللينك صح وجرّب تاني.",
+    "gdrive_private": (
+        "الملف على جوجل درايف مش متاح للعامة: جوجل بترفض أي تنزيل من غير حساب. "
+        "لازم صاحب الملف يخلي المشاركة «أي حد معاه اللينك» (Anyone with the link) "
+        "ويبعت اللينك تاني — وأنا هنزّله على طول."
+    ),
 }
 
 
@@ -407,19 +413,26 @@ def download(url: str, settings, mode: str = "auto",
         if items:
             return _finish(items, mode, settings)
 
+        # ٢.٥) جوجل درايف: الملف العام ليه طريق تنزيل مباشر، والمقفول بيتقال سببه صريح
+        #      بدل «اتأكد إنه لينك فيديو عام» — درايف مش صفحة فيديو أصلًا.
+        items = _drive_items(url, settings, platform)
+        if items:
+            return _finish(items, mode, settings)
+
         # ٣) الصفحة نفسها: أي ميديا فيها (og:video / og:image / JSON-LD / <video src> / og:audio).
         #    الصور بنقبلها لو المكتبة قالت إن الصفحة مفيهاش فيديو خالص (بنترست مثلًا)، أو لو الموقع
         #    مش معروف. لو منصة معروفة فشلت بحجب/شبكة، الغلاف هيكون نتيجة مضللة — الغلاف مش الفيديو.
         allow_images = (platform is GENERIC
                         or isinstance(failure, yt_dlp.utils.UnsupportedError)
                         or _no_video_formats(failure))
-        page = _read_page(url)
+        page, status = _read_page_with_status(url)
         if page is not None:
             items = _page_items(page, url, settings, platform, allow_images=allow_images)
             if items:
                 return _finish(items, mode, settings)
 
-        raise _explain(failure, platform, url, settings, page_read=page is not None)
+        raise _explain(failure, platform, url, settings,
+                       page_read=page is not None, status=status)
 
     entries = _flatten(info, settings.max_items)
     if not entries:
@@ -1045,12 +1058,94 @@ def _fetch_page(url: str, limit: int = 4 * 1024 * 1024) -> str:
     return b"".join(chunks).decode(charset, "replace")
 
 
+# --------------------------------------------------------------------------- جوجل درايف
+DRIVE_HOSTS = ("drive.google.com", "drive.usercontent.google.com", "docs.google.com")
+DRIVE_ID_RE = re.compile(
+    r"/(?:file|document)/d/([A-Za-z0-9_-]{20,})"
+    r"|/d/([A-Za-z0-9_-]{20,})"
+    r"|[?&]id=([A-Za-z0-9_-]{20,})"
+)
+
+
+def drive_id(url: str) -> str | None:
+    """الـfile id من لينك درايف، أو None لو اللينك مش لينك درايف."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if not any(host == known or host.endswith("." + known) for known in DRIVE_HOSTS):
+        return None
+    match = DRIVE_ID_RE.search(url)
+    if not match:
+        return None
+    for group in match.groups():
+        if group:
+            return group
+    return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """التحويل نفسه هو الدليل: تحويل لتسجيل دخول جوجل معناه الملف مش عام."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _check_drive_public(link: str) -> None:
+    """بترفع gdrive_private لو جوجل عاوزة تسجيل دخول، وnot_found لو الملف مش موجود."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    request = urllib.request.Request(link, method="HEAD", headers={"User-Agent": UA})
+    try:
+        with opener.open(request, timeout=20) as response:
+            if int(getattr(response, "status", 200) or 200) in (401, 403):
+                raise MediaError(MESSAGES["gdrive_private"])
+    except urllib.error.HTTPError as error:
+        location = str(error.headers.get("Location") or "")
+        if "accounts.google.com" in location or "ServiceLogin" in location:
+            raise MediaError(MESSAGES["gdrive_private"]) from error
+        if error.code in (401, 403):
+            raise MediaError(MESSAGES["gdrive_private"]) from error
+        if error.code == 404:
+            raise MediaError(MESSAGES["not_found"]) from error
+        raise
+
+
+def _drive_items(url: str, settings, platform: Platform) -> list[Item]:
+    """ملف درايف عام: تنزيل مباشر من غير yt-dlp (مفيش مستخرج لدرايف فيه).
+
+    المقفول بيرجع برسالة صريحة (gdrive_private) لأن ده أشهر سبب فشل للّينك ده؛
+    أي فشل تاني بيرجع [] عشان مسار الصفحة والرسالة العامة يكمّلوا زي الأول.
+    """
+    file_id = drive_id(url)
+    if not file_id:
+        return []
+    link = ("https://drive.usercontent.google.com/download?id=%s&export=download&confirm=t"
+            % file_id)
+    try:
+        _check_drive_public(link)
+        return [_download_direct(link, "video", settings, platform,
+                                 referer="https://drive.google.com/", require_video=True)]
+    except MediaError as error:
+        if error.user_message in (MESSAGES["gdrive_private"], MESSAGES["not_found"]):
+            raise
+        log.info("درايف: التنزيل المباشر فشل (%s) — بنكمل بمسار الصفحة",
+                 error.detail or error.user_message)
+        return []
+
+
+def _read_page_with_status(url: str) -> tuple[str | None, int | None]:
+    """زي _read_page، وبترجع كمان كود الرد.
+
+    الفرق مهم: صفحة ردت 401/403 مش زي صفحة مفيهاش فيديو، والرسالة لازم تفرّق.
+    """
+    try:
+        return _fetch_page(url), 200
+    except urllib.error.HTTPError as error:
+        return None, int(getattr(error, "code", 0) or 0) or None
+    except Exception:  # noqa: BLE001 - حجب/شبكة: مفيش صفحة ولا كود
+        return None, None
+
+
 def _read_page(url: str) -> str | None:
     """بتقرا الصفحة، وبترجع None لو مش قادرة تفتحها خالص (حجب/شبكة)."""
-    try:
-        return _fetch_page(url)
-    except Exception:  # noqa: BLE001
-        return None
+    return _read_page_with_status(url)[0]
 
 
 def _page_items(page: str, url: str, settings, platform: Platform,
@@ -1299,6 +1394,8 @@ def _needs_login(error: Exception | None) -> bool:
     return any(mark in low for mark in (
         "login required", "requires authentication", "sign in to confirm", "private video",
         "members-only", "account is private", "requested content is not available",
+        # جوجل بتحوّل الطلب لصفحة تسجيل دخول (Drive/Docs) — ده «محتاج حساب»، مش «مش عارف».
+        "accounts.google.com", "signin/rejected", "servicelogin",
     ))
 
 
@@ -1337,7 +1434,7 @@ def _cap_total(items: list[Item], settings) -> list[Item]:
 
 
 def _explain(error: Exception | None, platform: Platform | None, url: str, settings,
-             page_read: bool = False) -> MediaError:
+             page_read: bool = False, status: int | None = None) -> MediaError:
     """رسالة العميل: سبب حقيقي واحد من تلاتة، مش "مش عارف".
 
     • خطأ شبكة/حجب => الموقع بيمنع السيرفر.
@@ -1351,6 +1448,15 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
     # فمش منطقي إن العميل يشوف "مش عارف أنزّل" من غير زرار على مسار yt-dlp.
     if any(mark in low for mark in ("incompleteread", "incomplete read", "content too short")):
         return MediaError(MESSAGES["truncated"], text, retry=True)
+    # كود الرد بيقول السبب الحقيقي قبل أي تخمين من نص الخطأ.
+    if drive_id(url) and (status in (401, 403) or _needs_login(error)):
+        return MediaError(MESSAGES["gdrive_private"], text)
+    if status == 401:
+        return MediaError(MESSAGES["login"], text)
+    if status in (403, 429):
+        return MediaError(MESSAGES["blocked"], text)
+    if status in (404, 410):
+        return MediaError(MESSAGES["not_found"], text)
     if _is_network(error):
         return MediaError(MESSAGES["blocked"], text)
     if _needs_login(error):

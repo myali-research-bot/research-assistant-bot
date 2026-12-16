@@ -56,6 +56,12 @@ PLATFORMS: tuple[Platform, ...] = (
     Platform("linkedin", "لينكدإن", hosts=("linkedin.com", "lnkd.in"), html_fallback=True),
     Platform("tumblr", "تمبلر", hosts=("tumblr.com",), html_fallback=True),
     Platform("vimeo", "فيميو", hosts=("vimeo.com",), html_fallback=True),
+    # درايف ملفات مش صفحات فيديو: المنصة بتتعرف عشان الرسالة تقول السبب الحقيقي،
+    # والتنزيل ليه مسار خاص (_drive_items) لأن yt-dlp مفيهوش مستخرج لدرايف.
+    Platform(
+        "gdrive", "جوجل درايف",
+        hosts=("drive.google.com", "drive.usercontent.google.com"),
+    ),
 )
 
 GENERIC = Platform("generic", "الموقع ده", html_fallback=True)
