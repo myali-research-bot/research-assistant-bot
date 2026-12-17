@@ -9,6 +9,7 @@ import html as html_lib
 import http.client
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
@@ -27,6 +28,9 @@ from pathlib import Path
 import yt_dlp
 
 from platforms import GENERIC, Platform, detect
+
+# لوج الميديا: قبل كده كان بيستخدم print وبعض المسارات ماكانتش بتسجل سببها خالص.
+log = logging.getLogger("video_bot.media")
 
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
 VIDEO_EXTS = {"mp4", "mov", "m4v", "webm", "mkv"}
