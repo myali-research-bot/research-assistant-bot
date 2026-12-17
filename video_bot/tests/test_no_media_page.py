@@ -34,6 +34,9 @@ IG_ERROR = (
 )
 NO_FORMATS = "ERROR: [Instagram] 1: No video formats found!; please report this issue"
 LOGIN = "ERROR: [Instagram] 1: Login required. Use --cookies-from-browser or --cookies"
+# نفس نص خطأ الرن 50028437938 الساعة 12:34:51Z، لينك ريل حقيقي
+RESTRICTED = ("ERROR: [Instagram] DfU2VJ9o7-N: This content isn't available to everyone: "
+              "It can't be seen by certain audiences.")
 
 
 class Settings:
@@ -73,6 +76,12 @@ class PageNoMediaMessage(unittest.TestCase):
     def test_login_still_wins(self):
         err = self.explain(Exception(LOGIN), self.ig, page_read=True)
         self.assertEqual(err.user_message, media.MESSAGES["login"])
+
+    def test_restricted_audience_reel_asks_for_account(self):
+        # الريل موجود، بس انستجرام بيقول إنه مش متاح للكل: ده «محتاج حساب»، مش صفحة فاضية.
+        err = self.explain(Exception(RESTRICTED), self.ig, page_read=True)
+        self.assertEqual(err.user_message, media.MESSAGES["login"])
+        self.assertNotEqual(err.user_message, media.MESSAGES["no_media_page"])
 
     def test_no_page_read_unchanged(self):
         err = self.explain(Exception(IG_ERROR), self.ig, page_read=False)

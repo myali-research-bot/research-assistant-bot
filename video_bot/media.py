@@ -1404,6 +1404,9 @@ def _needs_login(error: Exception | None) -> bool:
         "accounts.google.com", "signin/rejected", "servicelogin",
         # فيسبوك (ستوري/ريلز مقفول) بيرمينا على login.php أو checkpoint بدل المحتوى.
         "login.php", "login/?next", "checkpoint",
+        # انستجرام: ريل بيتشاف لناس معيّنة بس (سن/جمهور محدود) بيرجع «مش متاح للكل»،
+        # ومحتاجه حساب مسجّل عشان يتفتح — مش صفحة فاضية.
+        "available to everyone", "seen by certain audiences",
     ))
 
 
