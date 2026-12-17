@@ -18,7 +18,10 @@ import sys
 import time
 import urllib.request
 
-import store_write
+# السكربت بيتشغّل من جذر الريبو (python video_bot/record_start.py) ومن جوه video_bot
+# في التستات — فالمجلد بتاعه لازم يبقى على المسار قبل استيراد الموديول اللي جنبه.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import store_write  # noqa: E402
 
 PATH = "state/video-bot-start.json"
 
