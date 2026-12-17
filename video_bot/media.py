@@ -1139,7 +1139,9 @@ def _read_page_with_status(url: str) -> tuple[str | None, int | None]:
         return _fetch_page(url), 200
     except urllib.error.HTTPError as error:
         return None, int(getattr(error, "code", 0) or 0) or None
-    except Exception:  # noqa: BLE001 - حجب/شبكة: مفيش صفحة ولا كود
+    except Exception as error:  # noqa: BLE001 - حجب/شبكة: مفيش صفحة ولا كود
+        # من غير السطر ده، الفشل اللي مش HTTP (شبكة/تحويلات) بيضيع سببه في اللوج.
+        log.info("الصفحة ما اتقريتش (%s): %s", type(error).__name__, error)
         return None, None
 
 
@@ -1396,6 +1398,8 @@ def _needs_login(error: Exception | None) -> bool:
         "members-only", "account is private", "requested content is not available",
         # جوجل بتحوّل الطلب لصفحة تسجيل دخول (Drive/Docs) — ده «محتاج حساب»، مش «مش عارف».
         "accounts.google.com", "signin/rejected", "servicelogin",
+        # فيسبوك (ستوري/ريلز مقفول) بيرمينا على login.php أو checkpoint بدل المحتوى.
+        "login.php", "login/?next", "checkpoint",
     ))
 
 
