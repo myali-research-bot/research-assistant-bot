@@ -1404,6 +1404,9 @@ def _needs_login(error: Exception | None) -> bool:
         "accounts.google.com", "signin/rejected", "servicelogin",
         # فيسبوك (ستوري/ريلز مقفول) بيرمينا على login.php أو checkpoint بدل المحتوى.
         "login.php", "login/?next", "checkpoint",
+        # انستجرام: ريل بيتشاف لناس معيّنة بس (سن/جمهور محدود) بيرجع «مش متاح للكل»،
+        # ومحتاجه حساب مسجّل عشان يتفتح — مش صفحة فاضية.
+        "available to everyone", "seen by certain audiences",
     ))
 
 
@@ -1472,7 +1475,15 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
         if "youtube" in key or "youtube.com" in str(url) or "youtu.be" in str(url):
             return MediaError(MESSAGES["youtube_blocked"], text)
         return MediaError(MESSAGES["login"], text)
-    if page_read or _no_video_formats(error):
+    if _no_video_formats(error):
+        # المكتبة قرأت الصفحة فعلًا وقالت إن فيها صورة بس. دي «صفحة مفيهاش فيديو» بجد.
+        return MediaError(MESSAGES["no_media_page"], text, retry=True)
+    if page_read:
+        # الصفحة اتقريت لكن مفيش ميديا فيها. لو منصة معروفة والمكتبة فشلت بخطأ حقيقي،
+        # الصفحة اللي وصلت للسيرفر غالبًا صفحة حجب/تسجيل دخول فاضية — يعني السبب مش
+        # إن اللينك مفيهوش ميديا. منقولش للعميل حاجة غلط عن اللينك بتاعه.
+        if error is not None and platform is not None and platform is not GENERIC:
+            return MediaError(MESSAGES["unknown"], text, retry=True)
         return MediaError(MESSAGES["no_media_page"], text, retry=True)
     return MediaError(MESSAGES["unknown"], text, retry=True)
 

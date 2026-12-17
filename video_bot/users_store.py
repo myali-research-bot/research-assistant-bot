@@ -19,6 +19,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+import store_write
+
 PATH = "state/video-bot-users.json"
 
 # ---------------------------------------------------------------- النقط
@@ -53,6 +55,21 @@ def _call(method: str, data: dict | None = None) -> dict:
                  "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(request, timeout=20) as response:
         return json.load(response)
+
+
+def _fresh_sha() -> str | None:
+    """الـsha الحالي للملف (بعد 409 حد تاني كتبه). None لو القراءة نفسها فشلت."""
+    try:
+        return _call("GET").get("sha")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _fresh_platform_sha() -> str | None:
+    try:
+        return _platform_call("GET").get("sha")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _cache_path(settings) -> Path:
@@ -240,13 +257,17 @@ def flush(settings, force: bool = False) -> bool:
     body = {"message": "video-bot users (%d)" % len(payload),
             "content": base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode()}
     try:
-        try:
-            body["sha"] = _call("GET").get("sha")
-        except Exception:  # noqa: BLE001 - أول مرة
-            pass
-        _call("PUT", body)
-    except Exception as error:  # noqa: BLE001 - عمرها ما توقف البوت
-        print("users_store: الكتابة في الستور فشلت: %s" % error, flush=True)
+        body["sha"] = _call("GET").get("sha")
+    except Exception:  # noqa: BLE001 - أول مرة
+        pass
+    ok, error = store_write.put_with_retry(
+        _call, body, refresh_sha=_fresh_sha,
+        on_error=lambda attempt, attempts, err: print(
+            "users_store: محاولة %d من %d فشلت: %s" % (attempt, attempts, err), flush=True))
+    if not ok:
+        # فشل نهائي: اللستة مش محفوظة في الستور، وده لازم يبان مش يتوه.
+        print("users_store: الكتابة في الستور فشلت بعد كل المحاولات: %s — "
+              "اللستة المحفوظة في الستور ممكن تكون قديمة" % error, flush=True)
         return False
     _LAST_FLUSH = now
     return True
@@ -300,13 +321,16 @@ def flush_platforms(settings) -> bool:
     body = {"message": "video bot platforms (%d)" % len(snapshot),
             "content": base64.b64encode(json.dumps(snapshot, ensure_ascii=False).encode()).decode()}
     try:
-        try:
-            body["sha"] = _platform_call("GET").get("sha")
-        except Exception:  # noqa: BLE001 - أول مرة
-            pass
-        _platform_call("PUT", body)
-    except Exception as error:  # noqa: BLE001 - عمرها ما توقف البوت
-        print("users_store: كتابة عدّاد المنصات فشلت: %s" % error, flush=True)
+        body["sha"] = _platform_call("GET").get("sha")
+    except Exception:  # noqa: BLE001 - أول مرة
+        pass
+    ok, error = store_write.put_with_retry(
+        _platform_call, body, refresh_sha=_fresh_platform_sha,
+        on_error=lambda attempt, attempts, err: print(
+            "users_store: محاولة %d من %d لكتابة عدّاد المنصات فشلت: %s"
+            % (attempt, attempts, err), flush=True))
+    if not ok:
+        print("users_store: كتابة عدّاد المنصات فشلت بعد كل المحاولات: %s" % error, flush=True)
         return False
     return True
 

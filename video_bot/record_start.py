@@ -18,6 +18,11 @@ import sys
 import time
 import urllib.request
 
+# السكربت بيتشغّل من جذر الريبو (python video_bot/record_start.py) ومن جوه video_bot
+# في التستات — فالمجلد بتاعه لازم يبقى على المسار قبل استيراد الموديول اللي جنبه.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import store_write  # noqa: E402
+
 PATH = "state/video-bot-start.json"
 
 
@@ -27,6 +32,13 @@ def _owner_fp(token: str, owner: str) -> str | None:
         return None
     key = ("video-bot-fp:" + token).encode("utf-8")
     return hmac.new(key, owner.encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+
+
+def stale_marker_line(run_id: str) -> str:
+    """رسالة الفشل النهائي: تقول صريح إن السجل في الستور قديم ومش الرن الحي."""
+    return ("::error::سطر التشغيل ماتسجلش في الستور بعد %d محاولات: "
+            "state/video-bot-start.json لسه بيقول رن قديم، ومش الرن الحي الحقيقي (%s)"
+            % (store_write.ATTEMPTS, run_id or "غير معروف"))
 
 
 def main() -> int:
@@ -85,32 +97,30 @@ def main() -> int:
     if sha:
         body["sha"] = sha
     # الـPUT بيفشل بـ409 لو حد تاني كتب الملف بين القراءة والكتابة (رن قديم بيتلغي
-    # ورن جديد بيقوم في نفس اللحظة). من غير إعادة محاولة السطر بيضيع بصمت والدليل
-    # الحي يفضل على الـrun_id القديم — حصل فعلاً في 48224674279.
-    for attempt in range(3):
+    # ورن جديد بيقوم في نفس اللحظة)، وبيفشل بـ5xx لما GitHub نفسه يتعب. من غير إعادة
+    # محاولة السطر بيضيع بصمت والدليل الحي يفضل على الـrun_id القديم — حصل فعلاً في
+    # 48224674279 وفي 50028437938 (ستّ 500 ورا بعض الساعة 16:01Z).
+    def note(attempt: int, attempts: int, error: Exception) -> None:
+        reason = getattr(error, "code", None) or error
+        detail = ""
         try:
-            call("PUT", body)
-            return 0
-        except Exception as error:  # noqa: BLE001 - عمره ما يوقف البوت
-            reason = getattr(error, "code", None) or error
-            detail = ""
-            try:
-                raw = error.read().decode("utf-8", "replace")[:300]
-                rid = (error.headers or {}).get("x-github-request-id", "")
-                detail = " · رد GitHub: %s · request-id: %s" % (raw, rid)
-            except Exception:  # noqa: BLE001 - التشخيص عمره ما يوقف البوت
-                pass
-            print("::warning::محاولة %d: تسجيل سطر التشغيل فشل: %s%s" % (attempt + 1, reason, detail),
-                  flush=True)
-            try:
-                fresh = call("GET").get("sha")
-            except Exception:  # noqa: BLE001
-                fresh = None
-            if not fresh:
-                break
-            body["sha"] = fresh
-            time.sleep(1)
-    print("::warning::سطر التشغيل ماتسجلش في الستور بعد ٣ محاولات", flush=True)
+            raw = error.read().decode("utf-8", "replace")[:300]
+            rid = (error.headers or {}).get("x-github-request-id", "")
+            detail = " · رد GitHub: %s · request-id: %s" % (raw, rid)
+        except Exception:  # noqa: BLE001 - التشخيص عمره ما يوقف البوت
+            pass
+        print("::warning::محاولة %d من %d: تسجيل سطر التشغيل فشل: %s%s"
+              % (attempt, attempts, reason, detail), flush=True)
+
+    def fresh_sha() -> str | None:
+        try:
+            return call("GET").get("sha")
+        except Exception:  # noqa: BLE001 - نجيب الـsha أو نحاول بالقديم
+            return None
+
+    ok, _error = store_write.put_with_retry(call, body, refresh_sha=fresh_sha, on_error=note)
+    if not ok:
+        print(stale_marker_line(payload["run_id"]), flush=True)
     return 0
 
 
