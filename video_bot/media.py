@@ -33,6 +33,15 @@ from platforms import GENERIC, Platform, detect
 log = logging.getLogger("video_bot.media")
 
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
+
+# الجودة المتوسطة هي الأساس: ٤٨٠p بحد أدنى للبتريت بيمنع الصورة إنها تبقى مكسّرة.
+# الهدف أقل من ميجا لو ينفع من غير ما الجودة تنزل عن المتوسطة — مش سقف إجباري،
+# فالفيديو الطويل بيعدّي الميجا عادي وده مش خطأ ولا محتاج تحذير.
+MEDIUM_MAX_HEIGHT = 480
+MEDIUM_MIN_KBPS = 400       # أقل من كده الصورة بتتكسر: نفضل المتوسطة والحجم يكبر
+MEDIUM_MAX_KBPS = 1200      # فوق كده مبقاش "متوسط"
+MEDIUM_AUDIO_KBPS = 64
+_MEDIUM_TIMEOUT = 600        # ثانية: ضغط فيديو طويل مايمسكش العامل للأبد
 VIDEO_EXTS = {"mp4", "mov", "m4v", "webm", "mkv"}
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -1408,11 +1417,80 @@ def _needs_login(error: Exception | None) -> bool:
 
 
 def _finish(items: list[Item], mode: str, settings) -> list[Item]:
-    """آخر خطوة مشتركة: سقف لكل الطلب، وبعده وضع الصوت بيحوّل أي فيديو اتنزّل لصوت."""
+    """آخر خطوة مشتركة: سقف لكل الطلب، وبعده وضع الصوت بيحوّل أي فيديو اتنزّل لصوت.
+
+    في الوضع الافتراضي الفيديو بيخرج بنسخة متوسطة (٤٨٠p). الدقة العالية (hd) مبتتلمسش.
+    """
     items = _cap_total(items, settings)
-    if mode != "audio":
+    if mode == "audio":
+        return [_to_audio(item, settings) for item in items]
+    if mode == "hd":
         return items
-    return [_to_audio(item, settings) for item in items]
+    return [_medium_copy(item, settings) for item in items]
+
+
+def _probe_seconds(path: Path) -> float | None:
+    """طول الفيديو بالثواني من الملف نفسه (الميتاداتا بتكذب)."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                              "-of", "json", str(path)],
+                             capture_output=True, text=True, timeout=30).stdout
+        value = float((json.loads(out or "{}").get("format") or {}).get("duration") or 0)
+        return value if value > 0 else None
+    except Exception:  # noqa: BLE001 - ffprobe مش موجود؟ مفيش ضغط
+        return None
+
+
+def _medium_copy(item: Item, settings) -> Item:
+    """نسخة متوسطة الجودة من الفيديو، أقل من الميجا لو ده ممكن من غير ما الجودة تنزل.
+
+    • الهدف أقل من ميجا: بيتحسب منه البتريت، بس مابينزلش تحت حد المتوسطة.
+    • فيديو طويل: الحجم بيعدّى الميجا عادي — من غير رفض ولا تحذير.
+    • أي مشكلة (ffmpeg مش موجود/فشل): الملف الأصلي زي ما هو، من غير ما نوقف التسليم.
+    """
+    target = int(getattr(settings, "medium_bytes", 0) or 0)
+    if item.kind != "video" or (target and item.size <= target):
+        return item
+    if not shutil.which("ffmpeg"):
+        return item
+    seconds = item.duration or _probe_seconds(item.path)
+    if not seconds or seconds <= 0:
+        return item
+    if target:
+        budget_kbps = (target * 8 / seconds / 1000) - MEDIUM_AUDIO_KBPS
+    else:
+        budget_kbps = MEDIUM_MAX_KBPS
+    video_kbps = int(max(MEDIUM_MIN_KBPS, min(MEDIUM_MAX_KBPS, budget_kbps)))
+    out = item.path.with_name(item.path.stem + ".medium.mp4")
+    command = [
+        "ffmpeg", "-y", "-loglevel", "error", "-i", str(item.path),
+        "-vf", ("scale='min(854,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease,"
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2" % MEDIUM_MAX_HEIGHT),
+        "-c:v", "libx264", "-preset", "veryfast", "-b:v", "%dk" % video_kbps,
+        "-maxrate", "%dk" % int(video_kbps * 1.3), "-bufsize", "%dk" % int(video_kbps * 2),
+        "-c:a", "aac", "-b:a", "%dk" % MEDIUM_AUDIO_KBPS,
+        "-movflags", "+faststart", str(out),
+    ]
+    try:
+        subprocess.run(command, capture_output=True, timeout=_MEDIUM_TIMEOUT)
+    except Exception as error:  # noqa: BLE001 - الضغط عمره ما يوقف التسليم
+        out.unlink(missing_ok=True)
+        log.info("نسخة متوسطة فشلت (%s): %s", type(error).__name__, error)
+        return item
+    if not out.is_file() or out.stat().st_size == 0:
+        out.unlink(missing_ok=True)
+        return item
+    if out.stat().st_size >= item.size:
+        # الضغط كبّر الملف (فيديو أصلي صغير أصلًا): الأصل أحسن.
+        out.unlink(missing_ok=True)
+        return item
+    if not getattr(settings, "keep_files", False):
+        item.path.unlink(missing_ok=True)
+    # الأبعاد الحقيقية للنسخة المضغوطة: زرار «دقة أعلى» بيقارن بيها، فلازم تكون صح.
+    out_w, out_h = _probe_dims(out)
+    return Item(path=out, kind="video", title=item.title, platform=item.platform,
+                size=out.stat().st_size, width=out_w, height=out_h,
+                duration=seconds, note=item.note, highest=False)
 
 
 def _cap_total(items: list[Item], settings) -> list[Item]:
