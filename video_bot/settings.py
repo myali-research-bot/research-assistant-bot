@@ -41,6 +41,7 @@ class Settings:
     max_items: int
     keep_files: bool
     max_total_bytes: int = 0     # سقف لكل الطلب (مش للملف الواحد)
+    medium_bytes: int = 1048576  # الافتراضي: نسخة متوسطة أقل من ١ ميجا (الدقة العالية بالطلب)
     owner_id: int = 0            # صاحب البوت: البلاغات والبث بيروحوا له هو بس
     open_to_all: bool = False    # مفتوح للعامة: أي حد يكتب للبوت يتقبل
     max_mb_per_day: int = 0      # سقف الميجا في اليوم لكل مستخدم (0 = مفيش سقف)
@@ -80,6 +81,7 @@ def load_settings(require_token: bool = True) -> Settings:
     # سقف الطلب كله: ألبوم صور كبير ميفضلش ينزّل مئات الميجا ويرفعها في مرة.
     try:
         total_mb = int(os.environ.get("MAX_TOTAL_MB") or (max_mb * 4))
+        medium_mb = int(os.environ.get("MAX_MEDIUM_MB") or 1)   # الافتراضي ١ ميجا
     except ValueError:
         total_mb = max_mb * 4
     total_mb = max(max_mb, min(total_mb, 1000))
@@ -119,6 +121,7 @@ def load_settings(require_token: bool = True) -> Settings:
         max_items=max_items,
         keep_files=(os.environ.get("KEEP_FILES") or "").strip().lower() in {"1", "true", "yes"},
         max_total_bytes=total_mb * 1048576,
+        medium_bytes=medium_mb * 1048576,
         owner_id=owner_id,
         open_to_all=open_to_all,
         max_mb_per_day=per_day,
