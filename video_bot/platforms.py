@@ -18,6 +18,9 @@ class Platform:
     hosts: tuple[str, ...] = ()
     fuzzy: tuple[str, ...] = ()
     html_fallback: bool = False
+    # الاستخراج (yt-dlp) بيفشل على المنصات دي من سيرفر البوت (حجب/لوجن)، فإعادة
+    # المحاولات بتضيع ثواني قبل ما نروح لمسار الصفحة اللي بينجح. بنحاول مرة واحدة.
+    fast_fail: bool = False
 
 
 PLATFORMS: tuple[Platform, ...] = (
@@ -32,10 +35,12 @@ PLATFORMS: tuple[Platform, ...] = (
     Platform(
         "instagram", "انستجرام",
         hosts=("instagram.com", "instagr.am"),
+        fast_fail=True,
     ),
     Platform(
         "facebook", "فيسبوك",
         hosts=("facebook.com", "fb.watch", "fb.com", "fb.me"),
+        fast_fail=True,
     ),
     Platform("x", "إكس (تويتر)", hosts=("x.com", "twitter.com", "t.co"), html_fallback=True),
     Platform(
