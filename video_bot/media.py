@@ -388,10 +388,29 @@ def _resolve_redirects(url: str) -> str:
 
 
 def _extract(url: str, settings) -> dict:
+    started = time.time()
     final = _resolve_redirects(url)
+    _mark("تحويل الرابط", started)
     check_url(final)   # yt-dlp بيعمل اتصاله بنفسه، فلازم الحاجز يبقى قبله
-    with yt_dlp.YoutubeDL(_params(settings)) as ydl:
-        return ydl.extract_info(final, download=False)
+    platform = detect(final) or detect(url)
+    extra = {}
+    if getattr(platform, "fast_fail", False):
+        # انستجرام/فيسبوك بيرفضوا الاستخراج من سيرفر البوت؛ إعادة المحاولة بتضيف
+        # ثواني (٢+٤) قبل ما نروح لمسار الصفحة اللي بينجح أصلًا.
+        extra = {"retries": 1, "extractor_retries": 0}
+    attempt = time.time()
+    with yt_dlp.YoutubeDL(_params(settings, **extra)) as ydl:
+        info = ydl.extract_info(final, download=False)
+    _mark("استخراج", attempt)
+    return info
+
+
+def _mark(label: str, started: float) -> None:
+    """سطر توقيت واحد لكل مرحلة — الأرقام دي هي اللي بنقيس بيها البطء."""
+    try:
+        log.info("توقيت %s: %.1fs", label, time.time() - started)
+    except Exception:  # noqa: BLE001 - القياس عمره ما يوقف التنزيل
+        pass
 
 
 # --------------------------------------------------------------------------- الواجهة
@@ -438,7 +457,9 @@ def download(url: str, settings, mode: str = "auto",
         allow_images = (platform is GENERIC
                         or isinstance(failure, yt_dlp.utils.UnsupportedError)
                         or _no_video_formats(failure))
+        page_started = time.time()
         page, status = _read_page_with_status(url)
+        _mark("قراءة الصفحة", page_started)
         if page is not None:
             items = _page_items(page, url, settings, platform, allow_images=allow_images)
             if items:
@@ -1471,8 +1492,10 @@ def _medium_copy(item: Item, settings) -> Item:
         "-c:a", "aac", "-b:a", "%dk" % MEDIUM_AUDIO_KBPS,
         "-movflags", "+faststart", str(out),
     ]
+    encode_started = time.time()
     try:
         subprocess.run(command, capture_output=True, timeout=_MEDIUM_TIMEOUT)
+        _mark("ضغط متوسط", encode_started)
     except Exception as error:  # noqa: BLE001 - الضغط عمره ما يوقف التسليم
         out.unlink(missing_ok=True)
         log.info("نسخة متوسطة فشلت (%s): %s", type(error).__name__, error)
