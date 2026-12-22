@@ -79,6 +79,9 @@ MESSAGES = {
     "no_audio_track": "الفيديو ده مفيهوش صوت أصلًا، فمفيش ملف صوت أبعته.",
     "timeout": "التنزيل أخد وقت أطول من المسموح فوقفته. جرّب لينك تاني أو ملف أصغر.",
     "no_media_page": "اللينك ده صفحة مفيهاش فيديو ولا صورة ولا ملف أقدر أنزّله.",
+    "unsupported_platform": (
+        "اللينك ده مش مدعوم حاليًا — جرّب لينك من تيك توك أو انستجرام أو فيسبوك."
+    ),
     "bad_link": "اللينك ده مش مسموح: مسموح بس لينكات http/https لمواقع عامة (مش عناوين داخلية).",
     "not_found": "اللينك مش بيفتح: الصفحة ردت إنها مش موجودة (404). اتأكد إن اللينك صح وجرّب تاني.",
     "gdrive_private": (
@@ -87,6 +90,10 @@ MESSAGES = {
         "ويبعت اللينك تاني — وأنا هنزّله على طول."
     ),
 }
+
+
+# منصات معروفة بس مش مدعومة للتنزيل: رسالتها «مش مدعوم»، مش «مفيهوش فيديو».
+UNSUPPORTED_PLATFORMS = frozenset({"x"})
 
 
 class TooLarge(MediaError):
@@ -1574,6 +1581,10 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
             return MediaError(MESSAGES["youtube_blocked"], text)
         return MediaError(MESSAGES["login"], text)
     if page_read or _no_video_formats(error):
+        # منصة إحنا مش بننزّل منها: «مفيهوش فيديو» غلط وبيتلخبط على العميل — اللينك
+        # ممكن يكون فيه فيديو إحنا بس مش قادرين نوصله. بنقول الحقيقة ونقترح البدائل.
+        if str(getattr(platform, "key", "") or "") in UNSUPPORTED_PLATFORMS:
+            return MediaError(MESSAGES["unsupported_platform"], text)
         return MediaError(MESSAGES["no_media_page"], text, retry=True)
     return MediaError(MESSAGES["unknown"], text, retry=True)
 

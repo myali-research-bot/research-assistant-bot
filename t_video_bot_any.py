@@ -218,6 +218,26 @@ chk("صفحة مفيهاش فيديو => رسالة الصفحة",
     explain(Exception("ERROR: [Pinterest] 1: No video formats found!")).user_message
     == media.MESSAGES["no_media_page"])
 
+# منصة مش مدعومة (X/تويتر): الرسالة تقول «مش مدعوم»، مش «مفيهوش فيديو» — العميل شاف
+# «اللينك مفيهوش فيديو» على لينك فيه فيديو، وده بيخليه يدوّر على السبب الغلط.
+def explain_x(error):
+    url = "https://x.com/user/status/1"
+    return media._explain(error, platforms.detect(url), url, SET)
+
+
+x_err = explain_x(Exception("ERROR: No video formats found!"))
+chk("لينك X: رسالة «مش مدعوم» مش «مفيهوش فيديو»",
+    x_err.user_message == media.MESSAGES["unsupported_platform"], x_err.user_message)
+chk("لينك X: من غير زرار «جرّب تاني» (مفيش فايدة منه)",
+    x_err.retry is False, x_err.retry)
+chk("لينك X: الرسالة بتقترح منصات مدعومة",
+    "تيك توك" in x_err.user_message and "انستجرام" in x_err.user_message, x_err.user_message)
+chk("لينك X: مفيش ادعاء إن الصفحة مفيهاش فيديو",
+    x_err.user_message != media.MESSAGES["no_media_page"])
+chk("انستجرام لسه زي ما هو: «مفيهوش فيديو»",
+    explain(Exception("ERROR: No video formats found!")).user_message
+    == media.MESSAGES["no_media_page"])
+
 # ------------------------------------------------------------------ 7) وضع الصوت بيحوّل الفيديو
 converted = []
 real_to_audio = media._to_audio
