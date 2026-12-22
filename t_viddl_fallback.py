@@ -133,10 +133,13 @@ chk("المنصات مبقتش شايلة نص كوكيز", not hasattr(platform
 def explain(error):
     return media._explain(error, platforms.detect("https://www.tiktok.com/@x/video/1"), "u", SET)
 
-chk("خطأ اتصال => المنصة رافضة السيرفر", explain(ConnectionResetError("reset by peer")).user_message == BLOCKED)
-chk("تايم آوت => المنصة رافضة السيرفر", explain(TimeoutError("timed out")).user_message == BLOCKED)
+# الشبكة والمهل فشل مؤقت: الرسالة بتقول «جرّب تاني بعد شوية»، مش إن المنصة بترفض السيرفر.
+TEMPORARY = media.MESSAGES["temporary"]
+chk("خطأ اتصال => فشل مؤقت", explain(ConnectionResetError("reset by peer")).user_message == TEMPORARY)
+chk("تايم آوت => فشل مؤقت", explain(TimeoutError("timed out")).user_message == TEMPORARY)
 wrapped = yt_dlp.utils.DownloadError("boom", (ConnectionResetError, ConnectionResetError("reset"), None))
-chk("خطأ شبكة ملفوف جوه yt-dlp => المنصة رافضة السيرفر", explain(wrapped).user_message == BLOCKED)
+chk("خطأ شبكة ملفوف جوه yt-dlp => فشل مؤقت", explain(wrapped).user_message == TEMPORARY)
+chk("الفشل المؤقت فيه زرار محاولة", explain(wrapped).retry is True)
 old = explain(yt_dlp.utils.DownloadError(TIKTOK_ERR))
 chk("خطأ تيك توك الحقيقي => الرسالة العامة، مش تسجيل دخول", old.user_message == UNKNOWN, old.user_message)
 loginish = explain(yt_dlp.utils.DownloadError("ERROR: This video requires login"))
