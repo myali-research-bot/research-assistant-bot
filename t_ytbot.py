@@ -139,6 +139,21 @@ def t_other_bot():
     bot._ME["user"] = "Office_Master_2026_bot"
     chk("the live bot is not scoped", bot.yt_only() is False)
 
+    # البوت الحي مايعرفش «أرقام» خالص: الهوك مقصور على بوت الأرقام
+    setup()
+    seen = []
+    real = bot.ytstats.handle
+    bot.ytstats.handle = lambda cid, text, send, store=None: seen.append((cid, text)) or True
+    try:
+        bot.handle(msg("أرقام"))
+        chk("the live bot does not answer «أرقام»", seen == [], seen)
+        bot.handle(msg("كام مشترك عندي"))
+        chk("the live bot does not answer a numbers variant", seen == [], seen)
+    finally:
+        bot.ytstats.handle = real
+    chk("the live bot has no /numbers command",
+        all(c[0] != "numbers" for c in bot.CMDS))
+
     os.environ["YT_ONLY"] = "1"
     chk("YT_ONLY=1 forces the numbers bot", bot.yt_only() is True)
     os.environ.pop("YT_ONLY", None)
