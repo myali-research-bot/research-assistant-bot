@@ -40,6 +40,12 @@ ABOUT_OK = '''<html><head><meta property="og:title" content="محمد"></head><b
 "subscriberCountText":"3.69K subscribers","viewCountText":"363,167 views","videoCountText":"67 videos"
 </body></html>'''
 
+ABOUT_EXACT = '''<html><head><meta property="og:title" content="محمد"></head><body>
+"channelId":"UCihJQbstt4094FR2kcEpSGg","canonicalBaseUrl":"/@mohamed_1eg",
+"subscriberCountText":"3.95K subscribers","viewCountText":"431,097 views","videoCountText":"67 videos",
+"interactionStatistic":[{"@type":"InteractionCounter","interactionType":{"@type":"FollowAction"},"userInteractionCount":"3950"}]
+</body></html>'''
+
 FEED_OK = '''<?xml version="1.0" encoding="UTF-8"?><feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
  xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
 <entry><id>yt:video:MJG0SQYWl8k</id><yt:videoId>MJG0SQYWl8k</yt:videoId>
@@ -115,6 +121,16 @@ def t_channel():
     chk("channel name", r.get("name") == "محمد", r.get("name"))
     chk("handle without a leading slash", r.get("handle") == "@mohamed_1eg", r.get("handle"))
     chk("channel id from the page", r.get("channel_id") == "UCihJQbstt4094FR2kcEpSGg", r.get("channel_id"))
+
+    # الرقم الدقيق من البيانات المهيكلة (FollowAction) — من غير قوسين
+    ytstats._recent.clear()
+    ytstats.requests.get = fake_get_factory({"youtube.com/@mohamed_1eg/about": R(200, ABOUT_EXACT)})
+    ex = ytstats.channel()
+    chk("exact subscriber count comes from the structured data",
+        ex.get("subs") == {"full": "3,950", "num": 3950, "shown": None, "abbr": False, "exact": True}, ex.get("subs"))
+    line = ytstats.channel_reply(ex, None, None).split("\n")[3]
+    chk("exact count is shown alone, no brackets", line == "👥 المشتركون · 3,950", line)
+    chk("exact count does not carry the rounded text", "3.95K" not in line, line)
 
     ytstats._recent.clear()
     ytstats.requests.get = fake_get_factory({"youtube.com/@ghost/about": R(404, "")})
