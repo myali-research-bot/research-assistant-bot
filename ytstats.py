@@ -168,11 +168,18 @@ def channel(target=None):
         name = re.search(r'<meta property="og:title" content="([^"]*)"', page)
         cid = re.search(r'"channelId":"(UC[\w-]{22})"', page)
         handle = re.search(r'"canonicalBaseUrl":"(/@[^"]*)"', page)
+        # الرقم الدقيق للمشتركين في البيانات المهيكلة: FollowAction -> userInteractionCount
+        # (النص العادي بيقول 3.95K، لكن هنا 3950 بالظبط). لو مش موجود نرجع للمقرّب.
+        subs_info = _count(subs.group(1)) if subs else None
+        exact = re.search(r'FollowAction.{0,160}?"userInteractionCount":"?(\d+)"?', page, re.S)
+        if exact:
+            n = int(exact.group(1))
+            subs_info = {"full": _num(n), "num": n, "shown": None, "abbr": False, "exact": True}
         return {"ok": True,
                 "name": name.group(1) if name else None,
                 "handle": (handle.group(1).lstrip("/") if handle else path.lstrip("/")),
                 "channel_id": cid.group(1) if cid else CHANNEL_ID,
-                "subs": _count(subs.group(1)) if subs else None,
+                "subs": subs_info,
                 "views": _count(views.group(1)) if views else None,
                 "videos": _count(vids.group(1)) if vids else None,
                 "url": url, "read_ts": time.time()}
