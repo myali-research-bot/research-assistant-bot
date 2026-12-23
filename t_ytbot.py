@@ -185,8 +185,51 @@ def t_callbacks():
     os.environ.pop("YT_ONLY", None)
 
 
+# ---------------------------------------------------------------- 6) خيوط الإنتاج مابتشتغلش في بوت الأرقام
+def t_threads():
+    """النسخ الاحتياطي والتقرير اليومي والهاندوفر خيوط بوت العملاء. في بوت الأرقام مالهاش لازمة:
+    النسخ الاحتياطي بيبعت «فشل عمل النسخة الاحتياطية» لصاحب البوت، والهاندوفر بيعلن «تحديث كامل
+    للنظام» ويوقف الرن ويطلق رن من bot.yml (البوت الحي). الاتنين حصلوا فعلًا مع أول تشغيل."""
+    os.environ.pop("YT_ONLY", None)
+    hits = []
+    real = (bot.backup_now, bot.store.ON, bot.BK_HOUR, bot._broadcast, bot._notice_targets,
+            bot._notice_cids, bot._flag, bot._local_file, bot.requests.post,
+            bot.store.get, bot.store.put, bot.store.delete)
+    bot.backup_now = lambda: hits.append("backup")
+    bot.store.ON = True
+    bot.BK_HOUR = 0
+    bot._broadcast = lambda cids, text: hits.append("broadcast")
+    bot._notice_targets = lambda: [1]
+    bot._notice_cids = lambda set_=None, clear=False: None
+    bot._flag = lambda: ""
+    bot._local_file = lambda name: "9" if name == "RESTART_RUN" else "8"
+    bot.requests.post = lambda *a, **k: type("R", (), {"status_code": 500})()
+    bot.store.get = lambda *a, **k: None
+    bot.store.put = lambda *a, **k: True
+    bot.store.delete = lambda *a, **k: None
+    try:
+        bot._ME["user"] = "tagropa_2026_bot"          # بوت الأرقام
+        bot._BK_LAST[0] = 0; bot._RPT_LAST[0] = 0
+        SENT.clear(); hits.clear()
+        bot.backup_tick(); bot.report_tick(); bot.handover_check()
+        chk("the numbers bot runs no backup, no daily report and no handover",
+            hits == [] and texts() == [], (hits, texts()))
+
+        bot._ME["user"] = "Office_Master_2026_bot"    # البوت الحي: نفس النداءات لازم توصل لمساراتها
+        bot._BK_LAST[0] = 0; bot._RPT_LAST[0] = 0
+        SENT.clear(); hits.clear()
+        bot.backup_tick(); bot.report_tick(); bot.handover_check()
+        chk("the live bot still reaches its backup, report and handover paths",
+            hits.count("backup") == 1 and hits.count("broadcast") == 1 and len(texts()) >= 1,
+            (hits, texts()[:2]))
+    finally:
+        (bot.backup_now, bot.store.ON, bot.BK_HOUR, bot._broadcast, bot._notice_targets,
+         bot._notice_cids, bot._flag, bot._local_file, bot.requests.post,
+         bot.store.get, bot.store.put, bot.store.delete) = real
+
+
 def main():
-    for fn in (t_yt_bot, t_buttons, t_other_bot, t_menu, t_callbacks):
+    for fn in (t_yt_bot, t_buttons, t_other_bot, t_menu, t_callbacks, t_threads):
         print("\n--- " + fn.__name__)
         fn()
     print("\n%d failure(s)" % len(FAILS))
