@@ -1,0 +1,71 @@
+name: numbers-bot
+
+# بوت الأرقام (@tagropa_2026_bot): نفس الكود، محصور على الأرقام بـYT_ONLY=1.
+# رن طويل بيسلّم النوبة لرن جديد في آخره، والـschedule كل ٣٠ دقيقة خطة إنقاذ
+# لو الرن اتقتل قبل ما يسلّم. group مختلف عن bot و video-bot عشان مايتخانقوش.
+#
+# مهم: الخطوة الأولى بتتأكد إن التوكن بتاع بوت الأرقام مش البوت الحي.
+# لو التوكن غلط الرن بيقف قبل ما يشغّل أي حاجة — البوت الحي مايتلمسش.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+
+concurrency:
+  group: numbers-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - name: تأكيد إن التوكن بتاع بوت الأرقام (مش البوت الحي)
+        env:
+          T: ${{ secrets.TEST_TG_TOKEN3 }}
+        run: |
+          T=$(printf %s "$T" | tr -d '[:space:]')
+          if [ -z "$T" ]; then echo "::error::مفيش توكن لبوت الأرقام"; exit 1; fi
+          code=$(curl -s -o /tmp/me.json -w '%{http_code}' "https://api.telegram.org/bot${T}/getMe" || true)
+          u=$(jq -r '.result.username // empty' /tmp/me.json 2>/dev/null || true)
+          echo "getMe http=$code username=${u:-none}"
+          if [ "$u" != "tagropa_2026_bot" ]; then
+            echo "::error::التوكن مش بتاع بوت الأرقام (username=${u:-none}) — وقفت قبل ما أشغّل أي حاجة"
+            exit 1
+          fi
+      - name: تشغيل بوت الأرقام
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TEST_TG_TOKEN3 }}
+          OWNER_ID: ${{ secrets.OWNER_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          YT_ONLY: "1"
+          # ستور محلي للرن بس: بوت الأرقام مايكتبش في ستور البوت الحي خالص.
+          NO_SELF_UPDATE: "1"
+          STORE_LOCAL_DIR: /tmp/numbers_store
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/numbers_store
+          end=$((SECONDS+21000))
+          while [ $SECONDS -lt $end ]; do
+            git pull -q origin main || true
+            _sha=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
+            echo "starting numbers bot on $_sha"
+            timeout $((end-SECONDS)) python -u bot.py || true
+            echo "bot.py exited, restarting"
+            sleep 2
+          done
+          curl -s -o /dev/null -w "next-run dispatch %{http_code}\n" -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/numbers-bot.yml/dispatches" \
+            -d '{"ref":"main"}' || true
