@@ -1,6 +1,6 @@
 import hmac, sys, re, os, time, json, random, threading, traceback, requests, tempfile, hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import llm, router, pipeline, store, tq, backup, watchdog, unitpl, usage
+import llm, router, pipeline, store, tq, backup, watchdog, unitpl, usage, ytstats
 from academic import flag as engine_flag
 import commerce_ui as CU
 import crm as CRM
@@ -3234,11 +3234,46 @@ CMDS = [("menu", "القائمة الرئيسية", None), ("research", "اكت�
         ("history", "سجل أعمالي", "o:history"), ("help", "مساعدة", "m:help"), ("report", "الإبلاغ عن مشكلة", "m:report")]
 CMD_MAP = {c: d for c, _t, d in CMDS if d}
 MENU_BOTS = {"tagropa_2026_bot", "Office_Master_2026_bot"}      # owner approved the menu button for the real bot (51081587)
+# بوت الأرقام بس (قرار محمد ٢٣ ديسمبر ٢٠٢٦): البوت ده مالوش غير «أرقام». القصر على مستوى
+# البوت نفسه — نفس الكود بيشغّل بوت تنزيل الفيديوهات وباقي الخدمات زي ما هي.
+YT_ONLY_BOTS = {"tagropa_2026_bot"}
+_ME = {"user": None}
+def me_username():
+    if _ME["user"] is None:
+        try:
+            _ME["user"] = str(((tg("getMe") or {}).get("result") or {}).get("username") or "").strip()
+        except Exception:
+            _ME["user"] = ""
+    return _ME["user"]
+def yt_only():
+    if os.environ.get("YT_ONLY") == "1": return True
+    u = me_username()
+    return bool(u) and u in YT_ONLY_BOTS
+_OWNER_CMDS = {"/template", "/health", "/crm", "/بياناتي", "/mydata", "/followups", "/stats", "/learn",
+               "/ban", "/unban", "/banned", "/limits", "/usage", "/عداد", "/الاستهلاك", "/backup",
+               "/report", "/restore"}      # أوامر إدارة المالك — بلا /start و/menu والبث
+# أزرار بوت الأرقام تحت الشات (reply keyboard) — تفضل ظاهرة، وكل زرار بيرجّع قسمه بس.
+YT_KB = {"keyboard": [[{"text": "📊 الإحصائيات"}], [{"text": "🎬 الفيديوهات"}, {"text": "👥 المتابعين"}]],
+         "resize_keyboard": True, "is_persistent": True}
+YT_KB_JSON = json.dumps(YT_KB, ensure_ascii=False)
+YT_BUTTONS = {"📊 الإحصائيات": "stats", "🎬 الفيديوهات": "videos", "👥 المتابعين": "followers"}
+def send_yt(cid, text):
+    """رسالة بوت الأرقام: HTML + أزرار الأقسام التلاتة، من غير كيبورد الخدمات."""
+    EDIT.pop(cid, None); _note_bot(cid, text)
+    try:
+        tg("sendMessage", chat_id=cid, text=text[:4000], parse_mode="HTML", reply_markup=YT_KB_JSON)
+    except Exception: _elog()
 def setup_menu():
     """Register the command list and make the Menu button open it. Never raises; safe to repeat."""
     try:
         me = (tg("getMe") or {}).get("result") or {}
         if not (me.get("username") in MENU_BOTS or os.environ.get("MENU_BUTTON") == "1"): return False
+        if (me.get("username") or "") in YT_ONLY_BOTS or os.environ.get("YT_ONLY") == "1":
+            # بوت الأرقام: مفيش قائمة أوامر خالص — الشغل كله بأزرار تحت الشات
+            r1 = tg("setMyCommands", commands="[]")
+            r2 = tg("setChatMenuButton", menu_button=json.dumps({"type": "default"}))
+            print("menu setup (numbers bot, no commands)", (r1 or {}).get("ok"), (r2 or {}).get("ok"), flush=True)
+            return bool((r1 or {}).get("ok") and (r2 or {}).get("ok"))
         r1 = tg("setMyCommands", commands=json.dumps([{"command": c, "description": t} for c, t, _d in CMDS], ensure_ascii=False))
         r2 = tg("setChatMenuButton", menu_button=json.dumps({"type": "commands"}))
         print("menu setup", (r1 or {}).get("ok"), (r2 or {}).get("ok"), flush=True)
@@ -3259,6 +3294,7 @@ def on_callback(cq):
     if not isinstance(cq, dict) or not isinstance((cq.get("message") or {}).get("chat"), dict): return   # not a button press on one of our messages
     cid = cq["message"]["chat"]["id"]; data = cq.get("data")
     if not isinstance(data, str): data = ""
+    if yt_only() and (cq.get("from") or {}).get("id") != OWNER: return   # بوت الأرقام: مفيش أزرار لغير المالك
     if guard(cid, (cq.get("from") or {}).get("id")):
         if cq.get("id"): tg("answerCallbackQuery", callback_query_id=cq["id"])
         return
@@ -4612,6 +4648,18 @@ def handle(msg):
         except Exception: _elog()
     _seen_mid(cid, msg.get("message_id"))
     register_user(msg)
+    if yt_only():
+        _t = (msg.get("text") or "").strip()
+        _own = uid == OWNER and _t.split("@")[0].split(" ")[0].lower() in _OWNER_CMDS
+        if not _own:
+            sec = YT_BUTTONS.get(_t.strip())
+            if sec:
+                return ytstats.handle_section(cid, sec, send_yt, store)
+            if _t.startswith("/start"):
+                return send_yt(cid, ytstats.WELCOME)      # الأزرار تظهر أول ما يفتح البوت
+            if ytstats.gate(_t) == "numbers":
+                return ytstats.handle(cid, _t, send_yt, store)
+            return send_yt(cid, ytstats.REFUSE)
     try:   # customer registration input (name, contact share) and the owner's CRM typing come before any other flow
         if CRM.on_text(cid, msg, uid): return
     except Exception: _elog()
@@ -4690,6 +4738,11 @@ def handle(msg):
     if text.startswith("/restore"):
         if uid != OWNER: return menu(cid)   # owner-only
         return restore_preview(cid, msg)
+    if text and not text.startswith(("/start", "/menu")):
+        try:   # أرقام القناة: قراءة من صفحة القناة العامة بس، مجانًا، وقبل أي تصنيف مدفوع. مش وسط طلب شغال
+            if yt_only() and ytstats.claims(text) and not (state.get(cid) or {}).get("await") and cid not in active:
+                if ytstats.handle(cid, text, send_html, store): return
+        except Exception: _elog()
     if CU.handle_msg(msg, uid, text): return
     if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")):
         if run_command(cid, text): return

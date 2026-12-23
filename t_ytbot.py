@@ -1,0 +1,200 @@
+# -*- coding: utf-8 -*-
+"""بوت الأرقام (@tagropa_2026_bot): أمر واحد بس، وباقي البوتات زي ما هي.
+
+What this suite protects:
+  محمد طلب (٢٣ ديسمبر ٢٠٢٦) إن بوت يوتيوب يبقى فيه أمر واحد بس: «أرقام». أي رسالة تانية
+  على البوت ده ترد رد قصير يقول إنه بوت أرقام، وما تشغّلش أي خدمة (تنزيل فيديو، بحث، …).
+  وبشرط تاني: نفس الكود بيشغّل بوت تنزيل الفيديوهات — فالقصر على مستوى البوت نفسه
+  (اسم البوت من getMe، أو YT_ONLY=1)، مش على مستوى الكود المشترك.
+  السويت بتشتغل على bot.py نفسه بمكالمات تليجرام متعمولها stub — مفيش شبكة.
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+os.environ.setdefault("TELEGRAM_TOKEN", "123:abc")
+os.environ.setdefault("OWNER_ID", "1")
+os.environ.pop("STORE_TOKEN", None)
+
+import bot  # noqa: E402
+import ytstats  # noqa: E402
+
+FAILS = []
+SENT = []          # كل رسالة اتبعتت (method, kwargs)
+
+
+def chk(name, cond, extra=""):
+    print(("PASS  " if cond else "FAIL  ") + name + (("   << " + str(extra)[:300]) if not cond and extra else ""))
+    if not cond:
+        FAILS.append(name)
+
+
+# ---------------------------------------------------------------- stubs
+def fake_tg(method, **kw):
+    SENT.append((method, kw))
+    return {"ok": True, "result": {"username": bot._ME["user"] or ""}}
+
+
+def msg(text, uid=7):
+    return {"message_id": 1, "text": text, "chat": {"id": 7}, "from": {"id": uid}}
+
+
+def setup():
+    SENT.clear()
+    bot.tg = fake_tg
+    bot.register_user = lambda m: None
+    bot.CRM.on_text = lambda *a, **k: False
+    bot.CRM.maybe_onboard = lambda *a, **k: False
+    bot.CRM.touch = lambda *a, **k: None
+    bot.CU.handle_msg = lambda *a, **k: True        # أي حاجة تعدّي البوابة تقف هنا: مفيش خدمة بتشتغل
+    bot.menu = lambda cid: None
+    bot.state.clear(); bot.active.clear()
+    bot.HANDLED.clear() if hasattr(bot, "HANDLED") else None
+
+
+def texts():
+    return [kw.get("text", "") for m, kw in SENT if m == "sendMessage"]
+
+
+def refuse_sent():
+    return any("بوت أرقام" in t for t in texts())
+
+
+# ---------------------------------------------------------------- 1) بوت الأرقام
+def t_yt_bot():
+    os.environ["YT_ONLY"] = "1"
+    setup()
+    seen = []
+    real = bot.ytstats.handle
+    bot.ytstats.handle = lambda cid, text, send, store=None: seen.append((cid, text)) or True
+    try:
+        bot.handle(msg("أرقام"))
+        chk("numbers reaches the numbers handler", seen == [(7, "أرقام")], seen)
+
+        SENT.clear(); seen.clear()
+        bot.handle(msg("يوتيوب كام"))
+        chk("a numbers variant reaches the handler", seen == [(7, "يوتيوب كام")], seen)
+
+        SENT.clear(); seen.clear()
+        bot.handle(msg("اعمل بحث عن الذكاء الاصطناعي"))
+        chk("a research request is refused", seen == [] and refuse_sent(), (seen, texts()))
+        chk("the refusal says it is a YouTube numbers bot", any("أرقام قناة يوتيوب" in t for t in texts()), texts())
+
+        SENT.clear(); seen.clear()
+        bot.handle(msg("نزل الفيديو ده https://www.tiktok.com/@x/video/1"))
+        chk("a download request is refused", seen == [] and refuse_sent(), (seen, texts()))
+
+        SENT.clear(); seen.clear()
+        bot.handle(msg("/start"))
+        chk("/start is refused (no service menu on this bot)", seen == [] and refuse_sent(), (seen, texts()))
+
+        SENT.clear(); seen.clear()
+        bot.handle(msg("/stats", uid=1))
+        chk("the owner's admin command is not refused", not refuse_sent(), texts())
+
+        SENT.clear(); seen.clear()
+        bot.handle(msg("/stats", uid=99))
+        chk("a non-owner /stats is refused", refuse_sent(), texts())
+    finally:
+        bot.ytstats.handle = real
+
+
+# ---------------------------------------------------------------- 1b) أزرار تحت الشات
+def t_buttons():
+    os.environ["YT_ONLY"] = "1"
+    setup()
+    seen = []
+    real = bot.ytstats.handle_section
+    bot.ytstats.handle_section = lambda cid, sec, send, store=None: seen.append(sec) or True
+    try:
+        for text, want in (("📊 الإحصائيات", "stats"), ("🎬 الفيديوهات", "videos"), ("👥 المتابعين", "followers")):
+            seen.clear()
+            bot.handle(msg(text))
+            chk(f"button «{text}» => {want}", seen == [want], seen)
+        SENT.clear()
+        bot.handle(msg("/start"))
+        chk("/start welcomes and shows the buttons", any("أهلاً" in t for t in texts()), texts())
+        kb = [kw.get("reply_markup", "") for m, kw in SENT if m == "sendMessage"]
+        chk("every numbers-bot message carries the three buttons",
+            kb and all("📊 الإحصائيات" in k and "🎬 الفيديوهات" in k and "👥 المتابعين" in k for k in kb), kb[:2])
+    finally:
+        bot.ytstats.handle_section = real
+    os.environ.pop("YT_ONLY", None)
+
+
+# ---------------------------------------------------------------- 2) البوت التاني مايتأثرش
+def t_other_bot():
+    os.environ.pop("YT_ONLY", None)
+    bot._ME["user"] = "nazzel_vid_bot"
+    chk("the download bot is not scoped", bot.yt_only() is False)
+    setup()
+    bot.handle(msg("نزل الفيديو ده"))
+    chk("the download bot does not send the numbers refusal", not refuse_sent(), texts())
+
+    bot._ME["user"] = "tagropa_2026_bot"
+    chk("the numbers bot is scoped by its own username", bot.yt_only() is True)
+
+    bot._ME["user"] = "Office_Master_2026_bot"
+    chk("the live bot is not scoped", bot.yt_only() is False)
+
+    # البوت الحي مايعرفش «أرقام» خالص: الهوك مقصور على بوت الأرقام
+    setup()
+    seen = []
+    real = bot.ytstats.handle
+    bot.ytstats.handle = lambda cid, text, send, store=None: seen.append((cid, text)) or True
+    try:
+        bot.handle(msg("أرقام"))
+        chk("the live bot does not answer «أرقام»", seen == [], seen)
+        bot.handle(msg("كام مشترك عندي"))
+        chk("the live bot does not answer a numbers variant", seen == [], seen)
+    finally:
+        bot.ytstats.handle = real
+    chk("the live bot has no /numbers command",
+        all(c[0] != "numbers" for c in bot.CMDS))
+
+    os.environ["YT_ONLY"] = "1"
+    chk("YT_ONLY=1 forces the numbers bot", bot.yt_only() is True)
+    os.environ.pop("YT_ONLY", None)
+
+
+# ---------------------------------------------------------------- 3) قائمة الأوامر
+def t_menu():
+    os.environ["YT_ONLY"] = "1"
+    SENT.clear()
+    bot.tg = fake_tg
+    bot.setup_menu()
+    calls = [kw for m, kw in SENT if m == "setMyCommands"]
+    chk("the numbers bot clears the command list", len(calls) == 1 and calls[0]["commands"] == "[]", calls)
+    btn = [kw for m, kw in SENT if m == "setChatMenuButton"]
+    chk("the menu button is not a command list", btn and '"default"' in btn[0]["menu_button"], btn)
+    os.environ.pop("YT_ONLY", None)
+
+
+# ---------------------------------------------------------------- 4) الأزرار
+def t_callbacks():
+    os.environ["YT_ONLY"] = "1"
+    setup()
+    bot.handle = bot.handle  # noqa
+    cq = {"id": "cb1", "data": "t:research", "from": {"id": 99},
+          "message": {"message_id": 1, "chat": {"id": 7}}}
+    before = len(SENT)
+    bot.on_callback(cq)
+    chk("a non-owner button press on the numbers bot does nothing", len(SENT) == before, SENT[before:])
+    os.environ.pop("YT_ONLY", None)
+
+
+def main():
+    for fn in (t_yt_bot, t_buttons, t_other_bot, t_menu, t_callbacks):
+        print("\n--- " + fn.__name__)
+        fn()
+    print("\n%d failure(s)" % len(FAILS))
+    if FAILS:
+        print("FAILED: " + ", ".join(FAILS))
+        sys.exit(1)
+    print("ALL PASS")
+
+
+if __name__ == "__main__":
+    main()
