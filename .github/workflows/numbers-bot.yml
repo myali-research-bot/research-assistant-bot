@@ -43,6 +43,28 @@ jobs:
             echo "::error::التوكن مش بتاع بوت الأرقام (username=${u:-none}) — وقفت قبل ما أشغّل أي حاجة"
             exit 1
           fi
+      - name: نبضة تشغيل في الستور (دليل حي على الكوميت اللي البوت اشتغل عليه)
+        env:
+          STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
+          STORE_REPO: ${{ secrets.STORE_REPO }}
+        run: |
+          python - <<'PY2'
+          import base64, json, os, time, requests
+          tok, repo = os.environ.get("STORE_TOKEN", "").strip(), os.environ.get("STORE_REPO", "").strip()
+          if not (tok and repo):
+              print("no store secrets, skipping heartbeat"); raise SystemExit(0)
+          head = os.popen("git rev-parse HEAD").read().strip()[:12]
+          api = f"https://api.github.com/repos/{repo}/contents/numbers/heartbeat.json"
+          h = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
+          sha = None
+          r = requests.get(api, headers=h, timeout=30)
+          if r.status_code == 200: sha = r.json().get("sha")
+          body = {"message": "numbers bot heartbeat",
+                  "content": base64.b64encode(json.dumps({"head": head, "ts": int(time.time()), "run": os.environ.get("GITHUB_RUN_ID", "")}).encode()).decode()}
+          if sha: body["sha"] = sha
+          r = requests.put(api, headers=h, json=body, timeout=30)
+          print("heartbeat", r.status_code, head)
+          PY2
       - name: تشغيل بوت الأرقام
         env:
           TELEGRAM_TOKEN: ${{ secrets.TEST_TG_TOKEN3 }}
