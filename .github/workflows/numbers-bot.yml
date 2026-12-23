@@ -82,10 +82,11 @@ jobs:
           while [ $SECONDS -lt $end ]; do
             git pull -q origin main || true
             _sha=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
+            _t0=$SECONDS
             echo "starting numbers bot on $_sha"
             timeout $((end-SECONDS)) python -u bot.py || true
-            echo "bot.py exited, restarting"
-            sleep 2
+            # لو البوت وقع بسرعة (توكن غلط أو تصادم) مايلفّش في لوب كل ثانيتين
+            if [ $((SECONDS-_t0)) -lt 60 ]; then echo "bot.py exited fast, waiting a minute"; sleep 60; else echo "bot.py exited, restarting"; sleep 2; fi
           done
           curl -s -o /dev/null -w "next-run dispatch %{http_code}\n" -X POST \
             -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
