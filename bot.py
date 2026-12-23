@@ -3701,6 +3701,7 @@ def backup_now(manual=False):
         _elog(); CU.alert("فشل عمل النسخة الاحتياطية (خطأ تخزين أو قراءة). هحاول تاني."); return False
 def backup_tick():
     """Called from the main loop; at most one attempt per 30 minutes, once per Egypt day after BK_HOUR."""
+    if yt_only(): return      # بوت الأرقام: مفيش بيانات عملاء تعملها نسخة احتياطية
     if not store.ON or time.time() - _BK_LAST[0] < 1800: return
     if int(time.strftime("%H", time.gmtime(time.time() + 7200))) < BK_HOUR: return
     _BK_LAST[0] = time.time()   # at most one store read per 30 minutes, whether or not a backup is due
@@ -3746,6 +3747,7 @@ def _report_text(day=None):
         _elog(); return "📋 تقرير اليوم: حصلت مشكلة وأنا بجمّع الأرقام."
 def report_tick():
     """Called from the main loop: once per Egypt day, after the configured hour, send the owner yesterday's numbers."""
+    if yt_only(): return      # بوت الأرقام: تقرير عملاء — مالوش لازمة هنا
     if not store.ON or time.time() - _RPT_LAST[0] < 1800: return
     c = _report_cfg()
     if not c["on"]: return
@@ -5315,6 +5317,7 @@ def _flag_clear():
 def handover_check():
     """A new RESTART_RUN version on main means the workflow environment itself must restart (new secrets / runner setup).
     Announce it once with the measured time, then hand over to a fresh run (needs GH_TOKEN; without it the run is swapped externally)."""
+    if yt_only(): return      # بوت الأرقام: مفيش إعلان تحديث ولا إيقاف رن — البوت الحي هو اللي بيعمل كده
     need, have = _local_file("RESTART_RUN"), os.environ.get("RUN_VER", "").strip()
     if not need or need == have or not store.ON or _flag() == "full": return
     eta = _local_file("RESTART_ETA") or "8"
@@ -5453,7 +5456,11 @@ def main():
         _noted = back_notice()
         _bt, _ = store._get("boot.txt") if store.ON else (None, None)
         if not _noted and time.time() - float(_bt or 0) > 1800:
-            send(OWNER, "✅ البوت رجع يشتغل بعد تحديث. لو كان عندك طلب وقف، ابعته تاني من الأول.")
+            if yt_only():
+                # بوت الأرقام: الرسالة بأزرار الأرقام، عشان تليجرام يستبدل الكيبورد القديم فورًا
+                send_yt(OWNER, "✅ بوت الأرقام رجع يشتغل. ابعت /start لو الأزرار مش ظاهرة تحت.")
+            else:
+                send(OWNER, "✅ البوت رجع يشتغل بعد تحديث. لو كان عندك طلب وقف، ابعته تاني من الأول.")
             if store.ON: store.put("boot.txt", str(time.time()))
     except Exception: pass
     _states_preload()
