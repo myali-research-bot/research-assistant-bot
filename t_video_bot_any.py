@@ -196,19 +196,36 @@ try:
         media.download("https://site.test/empty", SET)
         chk("صفحة مفيهاش ميديا: لازم يرفض", False)
     except media.MediaError as error:
-        chk("صفحة مفيهاش ميديا: رسالة بتقول إنها صفحة مفيهاش ميديا",
-            error.user_message == media.MESSAGES["no_media_page"], error.user_message)
+        # الصفحة وصلت 200 ومالقيناش فيها ميديا: «اللينك مش مدعوم»، مش ادعاء إن
+        # الصفحة مفيهاش فيديو (ممكن يكون بيتحمّل بجافاسكريبت).
+        chk("صفحة مفيهاش ميديا: رسالة «اللينك مش مدعوم»",
+            error.user_message == media.MESSAGES["unsupported_platform"], error.user_message)
 finally:
     media._extract = real_extract
     restore()
 
 # ------------------------------------------------------------------ 6) السبب من نوع الخطأ
-def explain(error, url="https://www.instagram.com/p/abc/"):
-    return media._explain(error, platforms.detect(url), url, SET)
+def explain(error, url="https://www.instagram.com/p/abc/", status=None, page_read=False):
+    return media._explain(error, platforms.detect(url), url, SET,
+                          page_read=page_read, status=status)
 
 
-chk("حجب/شبكة => الموقع بيمنع السيرفر",
-    explain(ConnectionResetError("reset by peer")).user_message == media.MESSAGES["blocked"])
+# الشبكة والمهل و429 و5xx: فشل مؤقت. الرسالة بتقول الحقيقة دي، مش بتخمّن سبب عن اللينك.
+chk("خطأ شبكة => رسالة فشل مؤقت",
+    explain(ConnectionResetError("reset by peer")).user_message == media.MESSAGES["temporary"])
+chk("خطأ شبكة => فيه زرار «جرّب تاني»",
+    explain(ConnectionResetError("reset by peer")).retry is True)
+chk("مهلة (timeout) => فشل مؤقت",
+    explain(TimeoutError("timed out")).user_message == media.MESSAGES["temporary"])
+chk("429 (سيرفر مشغول) => فشل مؤقت",
+    explain(Exception("boom"), status=429).user_message == media.MESSAGES["temporary"])
+chk("503 (سيرفر وقع) => فشل مؤقت",
+    explain(Exception("boom"), status=503).user_message == media.MESSAGES["temporary"])
+chk("403 (رفض صريح) => لسه «الموقع بيمنع السيرفر»، مش فشل مؤقت",
+    explain(Exception("boom"), status=403).user_message == media.MESSAGES["blocked"])
+chk("رسالة الفشل المؤقت مفيهاش ادعاء عن المحتوى",
+    "مفيهوش" not in media.MESSAGES["temporary"]
+    and "مش مدعوم" not in media.MESSAGES["temporary"], media.MESSAGES["temporary"])
 chk("طلب تسجيل دخول => رسالة الحساب، من غير ما نطلب ملف دخول",
     explain(Exception("ERROR: Sign in to confirm your age")).user_message == media.MESSAGES["login"])
 chk("ومفيش طلب لكوكيز في رسالة الحساب",
@@ -217,6 +234,38 @@ chk("ومفيش طلب لكوكيز في رسالة الحساب",
 chk("صفحة مفيهاش فيديو => رسالة الصفحة",
     explain(Exception("ERROR: [Pinterest] 1: No video formats found!")).user_message
     == media.MESSAGES["no_media_page"])
+
+# منصة مش مدعومة (X/تويتر): الرسالة تقول «مش مدعوم»، مش «مفيهوش فيديو» — العميل شاف
+# «اللينك مفيهوش فيديو» على لينك فيه فيديو، وده بيخليه يدوّر على السبب الغلط.
+def explain_x(error):
+    url = "https://x.com/user/status/1"
+    return media._explain(error, platforms.detect(url), url, SET)
+
+
+x_err = explain_x(Exception("ERROR: No video formats found!"))
+chk("لينك X: رسالة «مش مدعوم» مش «مفيهوش فيديو»",
+    x_err.user_message == media.MESSAGES["unsupported_platform"], x_err.user_message)
+chk("لينك X: من غير زرار «جرّب تاني» (مفيش فايدة منه)",
+    x_err.retry is False, x_err.retry)
+chk("لينك X: الرسالة بتقترح منصات مدعومة",
+    "تيك توك" in x_err.user_message and "انستجرام" in x_err.user_message, x_err.user_message)
+chk("لينك X: مفيش ادعاء إن الصفحة مفيهاش فيديو",
+    x_err.user_message != media.MESSAGES["no_media_page"])
+chk("انستجرام لسه زي ما هو: «مفيهوش فيديو»",
+    explain(Exception("ERROR: No video formats found!")).user_message
+    == media.MESSAGES["no_media_page"])
+
+# صفحة اتقرت ومالقيناش فيها ميديا، والمستخرج مقالش إن مفيهاش فيديو: مش دليل كافي،
+# فمنقولش «مفيهوش فيديو» — بنقول اللينك مش مدعوم (صفحات كتير بتحمّل الفيديو بجافاسكريبت).
+page_only = explain(Exception("no media found in html"), page_read=True)
+chk("صفحة اتقرت ومفيش ميديا: «مش مدعوم» مش «مفيهوش فيديو»",
+    page_only.user_message == media.MESSAGES["unsupported_platform"], page_only.user_message)
+chk("صفحة اتقرت ومفيش ميديا: تيك توك كمان مش بس X",
+    explain(Exception("no media found in html"),
+            url="https://www.tiktok.com/@u/video/1", page_read=True).user_message
+    == media.MESSAGES["unsupported_platform"])
+chk("ومفيش زرار محاولة على لينك مش مدعوم",
+    page_only.retry is False, page_only.retry)
 
 # ------------------------------------------------------------------ 7) وضع الصوت بيحوّل الفيديو
 converted = []

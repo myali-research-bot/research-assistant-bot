@@ -79,6 +79,11 @@ MESSAGES = {
     "no_audio_track": "الفيديو ده مفيهوش صوت أصلًا، فمفيش ملف صوت أبعته.",
     "timeout": "التنزيل أخد وقت أطول من المسموح فوقفته. جرّب لينك تاني أو ملف أصغر.",
     "no_media_page": "اللينك ده صفحة مفيهاش فيديو ولا صورة ولا ملف أقدر أنزّله.",
+    "unsupported_platform": (
+        "اللينك ده مش مدعوم حاليًا — جرّب لينك من تيك توك أو انستجرام أو فيسبوك."
+    ),
+    # فشل مؤقت (شبكة، مهلة، 429، 5xx): السبب مش اللينك، فمفيش داعي نخترع سبب عن المحتوى.
+    "temporary": "مش قادر أوصل للفيديو دلوقتي — جرّب تاني بعد شوية.",
     "bad_link": "اللينك ده مش مسموح: مسموح بس لينكات http/https لمواقع عامة (مش عناوين داخلية).",
     "not_found": "اللينك مش بيفتح: الصفحة ردت إنها مش موجودة (404). اتأكد إن اللينك صح وجرّب تاني.",
     "gdrive_private": (
@@ -87,6 +92,10 @@ MESSAGES = {
         "ويبعت اللينك تاني — وأنا هنزّله على طول."
     ),
 }
+
+
+# منصات معروفة بس مش مدعومة للتنزيل: رسالتها «مش مدعوم»، مش «مفيهوش فيديو».
+UNSUPPORTED_PLATFORMS = frozenset({"x"})
 
 
 class TooLarge(MediaError):
@@ -1546,9 +1555,12 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
              page_read: bool = False, status: int | None = None) -> MediaError:
     """رسالة العميل: سبب حقيقي واحد من تلاتة، مش "مش عارف".
 
-    • خطأ شبكة/حجب => الموقع بيمنع السيرفر.
+    • فشل مؤقت (شبكة، مهلة، 429، 5xx) => «مش قادر أوصل دلوقتي، جرّب تاني».
+    • رفض صريح من المنصة (403) => الموقع بيمنع السيرفر.
     • الموقع طلب تسجيل دخول => المحتوى مش متاح من غير حساب.
-    • غير كده => الصفحة مفيهاش ميديا أصلًا.
+    • منصة مش مدعومة، أو صفحة اتقرت ومفيش فيها ميديا => «اللينك مش مدعوم».
+    • «مفيهوش فيديو» بتتقال بس لما المستخرج نفسه (yt-dlp) يقرا الصفحة ويقول إن
+      مفيهاش فيديو — يعني إحنا متأكدين، مش بنخمّن.
     النص الحقيقي من المنصة بيتسجل في اللوج، مش بيتقال للعميل.
     """
     text = str(error or "")
@@ -1562,19 +1574,32 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
         return MediaError(MESSAGES["gdrive_private"], text)
     if status == 401:
         return MediaError(MESSAGES["login"], text)
-    if status in (403, 429):
+    # 429 و5xx: السيرفر مشغول/بيرفض الطلب دلوقتي، مش اللينك غلط. زرار المحاولة بيفيد.
+    if status == 429 or (status is not None and status >= 500):
+        return MediaError(MESSAGES["temporary"], text, retry=True)
+    if status == 403:
         return MediaError(MESSAGES["blocked"], text)
     if status in (404, 410):
         return MediaError(MESSAGES["not_found"], text)
     if _is_network(error):
-        return MediaError(MESSAGES["blocked"], text)
+        return MediaError(MESSAGES["temporary"], text, retry=True)
     if _needs_login(error):
         key = str(getattr(platform, "key", "") or "")
         if "youtube" in key or "youtube.com" in str(url) or "youtu.be" in str(url):
             return MediaError(MESSAGES["youtube_blocked"], text)
         return MediaError(MESSAGES["login"], text)
-    if page_read or _no_video_formats(error):
+    key = str(getattr(platform, "key", "") or "")
+    if (page_read or _no_video_formats(error)) and key in UNSUPPORTED_PLATFORMS:
+        # منصة إحنا مش بننزّل منها: «مفيهوش فيديو» ادعاء غلط — اللينك ممكن يكون فيه
+        # فيديو إحنا بس مش قادرين نوصله. بنقول الحقيقة ونقترح البدائل.
+        return MediaError(MESSAGES["unsupported_platform"], text)
+    if _no_video_formats(error):
+        # المستخرج قرا الصفحة بنفسه وقال إن مفيهاش فيديو: ده دليل كافي.
         return MediaError(MESSAGES["no_media_page"], text, retry=True)
+    if page_read:
+        # الصفحة اتقرت عندنا ومالقيناش ميديا، بس ده مش دليل إن مفيش فيديو (صفحات
+        # كتير بتحمّل الفيديو بجافاسكريبت). منخترعش سبب: نقول اللينك مش مدعوم.
+        return MediaError(MESSAGES["unsupported_platform"], text)
     return MediaError(MESSAGES["unknown"], text, retry=True)
 
 
