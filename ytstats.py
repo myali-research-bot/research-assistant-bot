@@ -266,7 +266,7 @@ def video(target):
 
 # ------------------------------------------------------------------ اليوم مقابل آخر يوم محفوظ
 SNAP = "ytstats/daily.json"      # ملف صغير في الستور الخاص: تاريخ + مشتركين + مشاهدات + عدد فيديوهات
-KEEP_DAYS = 7
+KEEP_DAYS = 70      # شهرين كفاية لمقارنة الشهر بالشهر
 
 
 def _day_key(ts=None):
@@ -300,7 +300,8 @@ def daily(ch, store):
         v = ch.get(k)
         return v.get("num") if isinstance(v, dict) else None
     today = _day_key()
-    cur = {"date": today, "ts": int(time.time()), "subs": n("subs"), "views": n("views"), "videos": n("videos")}
+    cur = {"date": today, "ts": int(time.time()), "subs": n("subs"), "views": n("views"), "videos": n("videos"),
+           "subs_abbr": bool((ch.get("subs") or {}).get("abbr"))}
     if None in (cur["subs"], cur["views"], cur["videos"]):
         return None
     data = _snap_get(store) or {}
@@ -406,6 +407,72 @@ def video_reply(res):
     return "\n".join(out)
 
 
+# ------------------------------------------------------------------ الشهر ده مقابل الشهر اللي فات
+def _days(store):
+    data = _snap_get(store) or {}
+    days = data.get("days") if isinstance(data, dict) else None
+    return sorted([d for d in (days or []) if isinstance(d, dict) and isinstance(d.get("date"), str)],
+                  key=lambda x: x["date"])
+
+
+def _last_before(days, iso_date):
+    """آخر سنابشوت قبل تاريخ معيّن (أساس الحساب)."""
+    out = None
+    for d in days:
+        if d["date"] < iso_date and isinstance(d.get("views"), int):
+            out = d
+    return out
+
+
+def _last_upto(days, iso_date):
+    out = None
+    for d in days:
+        if d["date"] <= iso_date and isinstance(d.get("views"), int):
+            out = d
+    return out
+
+
+def monthly(store):
+    """الشهر الحالي (من أوله لحد النهاردة) مقابل الشهر اللي فات كامل، من السنابشوت اليومي.
+
+    بيرجّع None لو مفيش بيانات كفاية (محتاج شهرين) — مفيش أرقام مخترعة.
+    """
+    days = _days(store)
+    if not days:
+        return None
+    today = _dt()
+    from datetime import date, timedelta
+    d_today = date(today.year, today.month, today.day)
+    first_cur = d_today.replace(day=1)
+    last_prev = first_cur - timedelta(days=1)
+    first_prev = last_prev.replace(day=1)
+    iso = lambda d: d.isoformat()
+    base_cur = _last_before(days, iso(first_cur))
+    end_cur = _last_upto(days, iso(d_today))
+    base_prev = _last_before(days, iso(first_prev))
+    end_prev = _last_upto(days, iso(last_prev))
+    if not (base_cur and end_cur and base_prev and end_prev):
+        return None
+    cur = {"subs": end_cur["subs"] - base_cur["subs"], "views": end_cur["views"] - base_cur["views"]}
+    prev = {"subs": end_prev["subs"] - base_prev["subs"], "views": end_prev["views"] - base_prev["views"]}
+    return {"cur": cur, "prev": prev,
+            "cur_label": f"1–{d_today.day} {_MONTHS[d_today.month - 1]}",
+            "prev_label": _MONTHS[first_prev.month - 1],
+            "subs_abbr": bool(end_cur.get("subs_abbr") or base_cur.get("subs_abbr"))}
+
+
+def _monthly_lines(mon):
+    out = ["📅 <b>الشهر ده مقابل اللي فات</b>"]
+    if mon is None:
+        return out + ["محتاج بيانات شهرين"]
+    a = "≈ " if mon.get("subs_abbr") else ""
+    out.append(f"({mon['cur_label']} مقابل {mon['prev_label']} كامل)")
+    for label, key, emo, sign in (("مشتركين", "subs", "👥", a), ("مشاهدات", "views", "👁", "")):
+        c, p = mon["cur"][key], mon["prev"][key]
+        out.append(f"{emo} {label} · {sign}{_signed(c)} (الشهر اللي فات: {sign}{_signed(p)}) · الفرق {sign}{_signed(c - p)}")
+    return out
+
+
 # ------------------------------------------------------------------ الأقسام التلاتة (أزرار تحت الشات)
 SECTIONS = {"stats": "📊 الإحصائيات", "videos": "🎬 الفيديوهات", "followers": "👥 المتابعين"}
 
@@ -442,7 +509,7 @@ def _top_likes(items, k=3):
     return sorted(eng, key=lambda x: -x["likes"])[:k] if len(eng) >= k else []
 
 
-def section_reply(section, ch=None, f=None, day=None):
+def section_reply(section, ch=None, f=None, day=None, mon=None):
     """قسم واحد بس، بالشكل الموافق عليه: عنوان، خط، المحتوى، خط، وقت."""
     ts = (ch or {}).get("read_ts") or (f or {}).get("read_ts") or time.time()
     out = [SECTIONS.get(section, SECTIONS["stats"]), SEP]
@@ -460,12 +527,19 @@ def section_reply(section, ch=None, f=None, day=None):
                     out.append(f"{emo} {label} · {v}")
             out.append(SEP)
             out += _today_lines(day)
+            out.append(SEP)
+            out += _monthly_lines(mon)
 
     elif section == "videos":
         items = [i for i in ((f or {}).get("items") or []) if isinstance(i, dict)]
         if not items:
             out.append(f"⚠️ {NA} — {(f or {}).get('why') or 'مقدرتش أقرا خلاصة القناة'}")
         else:
+            readable = [i for i in items if isinstance(i.get("views"), int)]
+            over = [i for i in readable if i["views"] >= 10000]
+            if readable:
+                out.append(f"🎯 فيديوهات فوق ١٠ آلاف · {len(over)} من {len(readable)} (من آخر ١٥ فيديو)")
+                out.append(SEP)
             top = _top_views(items)
             if top:
                 out.append("🔥 <b>أعلى ٣ فيديوهات</b> (من آخر ١٥ فيديو)")
@@ -496,7 +570,8 @@ def handle_section(cid, section, send, store=None):
     ch = channel() if section in ("stats", "followers") else None
     f = feed() if section == "videos" else None
     day = daily(ch, store) if (ch or {}).get("ok") else None
-    send(cid, section_reply(section, ch, f, day))
+    mon = monthly(store) if section == "stats" else None
+    send(cid, section_reply(section, ch, f, day, mon))
     return True
 
 

@@ -338,6 +338,8 @@ def t_sections():
         and "🎬 الفيديوهات · 67" in st, st)
     chk("stats section has النهاردة", "📈 <b>النهاردة</b>" in st, st)
     chk("stats section has no videos ranking", "أعلى ٣" not in st and "تفاعل" not in st, st)
+    chk("stats section says it needs two months when there is no history",
+        "محتاج بيانات شهرين" in st, st)
 
     v = ytstats.section_reply("videos", None, f, None)
     chk("videos section header", v.split("\n")[0] == "🎬 الفيديوهات", v)
@@ -345,6 +347,8 @@ def t_sections():
         "1. فيديو أ — 131,708 مشاهدة" in v and "فيديو د" not in v, v)
     chk("videos section has the engagement top 3", "1. فيديو أ — 8,137 إعجاب" in v, v)
     chk("videos section has no subscriber numbers", "المشتركون" not in v, v)
+    chk("videos section counts the videos over 10k from what it can read",
+        "فيديوهات فوق ١٠ آلاف · 3 من 4 (من آخر ١٥ فيديو)" in v, v)
 
     fo = ytstats.section_reply("followers", ch, None, {"first": False, "subs": 12, "views": 8430,
                                                        "videos": 1, "subs_approx": True})
@@ -352,6 +356,17 @@ def t_sections():
     chk("followers section shows subscribers", "👥 المشتركون · 3,690" in fo, fo)
     chk("followers section shows only the subscriber change",
         "➕ مشتركين · ≈ +12" in fo and "👁 مشاهدات ·" not in fo and "🎬 فيديوهات ·" not in fo, fo)
+
+    # مقارنة الشهر بالشهر
+    mon = {"cur": {"subs": 300, "views": 33167}, "prev": {"subs": 500, "views": 30000},
+           "cur_label": "1–23 ديسمبر", "prev_label": "نوفمبر", "subs_abbr": True}
+    sm = ytstats.section_reply("stats", ch, None, None, mon)
+    chk("monthly section header", "📅 <b>الشهر ده مقابل اللي فات</b>" in sm, sm)
+    chk("monthly section states the periods", "(1–23 ديسمبر مقابل نوفمبر كامل)" in sm, sm)
+    chk("monthly subscribers this vs last vs difference",
+        "👥 مشتركين · ≈ +300 (الشهر اللي فات: ≈ +500) · الفرق ≈ -200" in sm, sm)
+    chk("monthly views this vs last vs difference",
+        "👁 مشاهدات · +33,167 (الشهر اللي فات: +30,000) · الفرق +3,167" in sm, sm)
 
     bad = ytstats.section_reply("videos", None, {"ok": False, "why": "429"}, None)
     chk("a failed feed says not available in the videos section", "مش متاح دلوقتي" in bad and "429" in bad, bad)
@@ -361,6 +376,31 @@ def t_sections():
     for name, txt in (("stats", st), ("videos", v), ("followers", fo)):
         chk(f"{name} section has no earnings line", "الأرباح" not in txt, txt)
         chk(f"{name} section ends with the time", txt.rstrip().split("\n")[-1].startswith("🕒"), txt)
+
+
+# ---------------------------------------------------------------- 6e) الشهر مقابل الشهر
+def t_monthly():
+    st = FakeStore({"ytstats/daily.json": {"days": [
+        {"date": "2026-10-31", "subs": 2900, "views": 300000, "videos": 60, "subs_abbr": True},
+        {"date": "2026-11-01", "subs": 3000, "views": 305000, "videos": 61, "subs_abbr": True},
+        {"date": "2026-11-30", "subs": 3400, "views": 330000, "videos": 65, "subs_abbr": True},
+        {"date": "2026-12-01", "subs": 3450, "views": 334000, "videos": 65, "subs_abbr": True},
+        {"date": "2026-12-23", "subs": 3700, "views": 363167, "videos": 67, "subs_abbr": True},
+    ]}})
+    m = ytstats.monthly(st)
+    # أساس الشهر الحالي = آخر قراءة قبل أول الشهر (30 نوفمبر)، مش قراءة داخل الشهر
+    chk("monthly compares the running month with the full previous one",
+        m["cur"]["views"] == 363167 - 330000 and m["prev"]["views"] == 330000 - 300000, m)
+    chk("monthly subscribers use the same windows",
+        m["cur"]["subs"] == 3700 - 3400 and m["prev"]["subs"] == 3400 - 2900, m)
+    chk("monthly labels the two periods", m["cur_label"].startswith("1–") and m["prev_label"] == "نوفمبر", m)
+    chk("monthly marks rounded subscribers", m["subs_abbr"] is True, m)
+
+    chk("no history => needs two months", ytstats.monthly(FakeStore()) is None)
+    one = FakeStore({"ytstats/daily.json": {"days": [
+        {"date": "2026-12-01", "subs": 3450, "views": 334000, "videos": 65},
+        {"date": "2026-12-23", "subs": 3700, "views": 363167, "videos": 67}]}})
+    chk("only this month => needs two months", ytstats.monthly(one) is None)
 
 
 # ---------------------------------------------------------------- 7) the message flow
@@ -383,7 +423,7 @@ def t_flow():
 
 
 def main():
-    for fn in (t_intents, t_channel, t_feed, t_video, t_live, t_reply, t_daily, t_sections, t_flow):
+    for fn in (t_intents, t_channel, t_feed, t_video, t_live, t_reply, t_daily, t_monthly, t_sections, t_flow):
         print("\n--- " + fn.__name__)
         fn()
     print("\n%d failure(s)" % len(FAILS))

@@ -4738,10 +4738,9 @@ def handle(msg):
     if text.startswith("/restore"):
         if uid != OWNER: return menu(cid)   # owner-only
         return restore_preview(cid, msg)
-    if text and not text.startswith(("/start", "/menu")) and yt_only():
-        # بوت الأرقام بس: البوت الحي وبوت التحميل مايعرفوش حاجة اسمها «أرقام» (قرار محمد ٢٣ ديسمبر).
-        try:   # قراءة من صفحة القناة العامة بس، مجانًا، وقبل أي تصنيف مدفوع. مش وسط طلب شغال
-            if ytstats.claims(text) and not (state.get(cid) or {}).get("await") and cid not in active:
+    if text and not text.startswith(("/start", "/menu")):
+        try:   # أرقام القناة: قراءة من صفحة القناة العامة بس، مجانًا، وقبل أي تصنيف مدفوع. مش وسط طلب شغال
+            if yt_only() and ytstats.claims(text) and not (state.get(cid) or {}).get("await") and cid not in active:
                 if ytstats.handle(cid, text, send_html, store): return
         except Exception: _elog()
     if CU.handle_msg(msg, uid, text): return
