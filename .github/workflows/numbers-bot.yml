@@ -1,0 +1,110 @@
+name: numbers-bot
+
+# بوت الأرقام (@tagropa_2026_bot): نفس الكود، محصور على الأرقام بـYT_ONLY=1.
+# رن طويل بيسلّم النوبة لرن جديد في آخره، والـschedule كل ٣٠ دقيقة خطة إنقاذ
+# لو الرن اتقتل قبل ما يسلّم. group مختلف عن bot و video-bot عشان مايتخانقوش.
+#
+# مهم: الخطوة الأولى بتتأكد إن التوكن بتاع بوت الأرقام مش البوت الحي.
+# لو التوكن غلط الرن بيقف قبل ما يشغّل أي حاجة — البوت الحي مايتلمسش.
+#
+# النبضة: كل ٥ دقايق بيكتب numbers/heartbeat.json في الستور (وقت + كوميت + حالة الويب هوك)
+# عشان يبقى فيه دليل من بره إن البوت شغال، ومن غير ما البوت نفسه يلمس ستور البوت الحي
+# (البوت بيتشغّل بـenv -u STORE_TOKEN، فبيستخدم ستور محلي).
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+
+concurrency:
+  group: numbers-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - name: تأكيد إن التوكن بتاع بوت الأرقام (مش البوت الحي)
+        env:
+          T: ${{ secrets.TEST_TG_TOKEN3 }}
+        run: |
+          T=$(printf %s "$T" | tr -d '[:space:]')
+          if [ -z "$T" ]; then echo "::error::مفيش توكن لبوت الأرقام"; exit 1; fi
+          code=$(curl -s -o /tmp/me.json -w '%{http_code}' "https://api.telegram.org/bot${T}/getMe" || true)
+          u=$(jq -r '.result.username // empty' /tmp/me.json 2>/dev/null || true)
+          echo "getMe http=$code username=${u:-none}"
+          if [ "$u" != "tagropa_2026_bot" ]; then
+            echo "::error::التوكن مش بتاع بوت الأرقام (username=${u:-none}) — وقفت قبل ما أشغّل أي حاجة"
+            exit 1
+          fi
+      - name: تشغيل بوت الأرقام (+ نبضة كل ٥ دقايق)
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TEST_TG_TOKEN3 }}
+          OWNER_ID: ${{ secrets.OWNER_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          YT_ONLY: "1"
+          # ستور محلي للبوت نفسه: مايكتبش في ستور البوت الحي خالص
+          NO_SELF_UPDATE: "1"
+          STORE_LOCAL_DIR: /tmp/numbers_store
+          GH_TOKEN: ${{ github.token }}
+          STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
+          STORE_REPO: ${{ secrets.STORE_REPO }}
+          T: ${{ secrets.TEST_TG_TOKEN3 }}
+        run: |
+          mkdir -p /tmp/hb /tmp/numbers_store
+          cat > /tmp/hb/put.py <<'PY2'
+          import base64, json, os, time, requests
+          tok, repo = os.environ.get("STORE_TOKEN", "").strip(), os.environ.get("STORE_REPO", "").strip()
+          bt = os.environ.get("T", "").strip()
+          if not (tok and repo):
+              print("no store secrets, skipping heartbeat"); raise SystemExit(0)
+          info = {}
+          try:
+              r = requests.get(f"https://api.telegram.org/bot{bt}/getWebhookInfo", timeout=20)
+              j = (r.json() or {}).get("result") or {}
+              info = {"webhook": j.get("url", ""), "pending": j.get("pending_update_count", 0),
+                      "last_error": (j.get("last_error_message") or "")[:120]}
+          except Exception as e:
+              info = {"webhook_err": str(e)[:80]}
+          head = os.popen("git rev-parse HEAD").read().strip()[:12]
+          api = f"https://api.github.com/repos/{repo}/contents/numbers/heartbeat.json"
+          h = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
+          sha = None
+          r = requests.get(api, headers=h, timeout=30)
+          if r.status_code == 200: sha = r.json().get("sha")
+          data = {"head": head, "ts": int(time.time()), "run": os.environ.get("GITHUB_RUN_ID", "")}
+          data.update(info)
+          body = {"message": "numbers bot heartbeat",
+                  "content": base64.b64encode(json.dumps(data, ensure_ascii=False).encode()).decode()}
+          if sha: body["sha"] = sha
+          r = requests.put(api, headers=h, json=body, timeout=30)
+          print("heartbeat", r.status_code, data)
+          PY2
+          python /tmp/hb/put.py || true
+          nohup bash -c 'while true; do sleep 300; python /tmp/hb/put.py || true; done' >/tmp/hb/loop.log 2>&1 &
+          end=$((SECONDS+21000))
+          while [ $SECONDS -lt $end ]; do
+            git pull -q origin main || true
+            _sha=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
+            _t0=$SECONDS
+            echo "starting numbers bot on $_sha"
+            # من غير STORE_TOKEN: البوت بيستخدم الستور المحلي بس
+            timeout $((end-SECONDS)) env -u STORE_TOKEN -u STORE_REPO python -u bot.py || true
+            # لو البوت وقع بسرعة (توكن غلط أو تصادم) مايلفّش في لوب كل ثانيتين
+            if [ $((SECONDS-_t0)) -lt 60 ]; then echo "bot.py exited fast, waiting a minute"; sleep 60; else echo "bot.py exited, restarting"; sleep 2; fi
+          done
+          curl -s -o /dev/null -w "next-run dispatch %{http_code}\n" -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/numbers-bot.yml/dispatches" \
+            -d '{"ref":"main"}' || true
