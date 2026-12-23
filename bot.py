@@ -1,6 +1,6 @@
 import hmac, sys, re, os, time, json, random, threading, traceback, requests, tempfile, hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import llm, router, pipeline, store, tq, backup, watchdog, unitpl, usage
+import llm, router, pipeline, store, tq, backup, watchdog, unitpl, usage, ytstats
 from academic import flag as engine_flag
 import commerce_ui as CU
 import crm as CRM
@@ -3231,6 +3231,7 @@ CMDS = [("menu", "القائمة الرئيسية", None), ("research", "اكت�
         ("translate", "ترجمة", "o:trans"), ("rewrite", "إعادة صياغة", "o:rewrite"), ("summary", "تلخيص", "o:sum"), ("grammar", "تدقيق لغوي", "o:grammar"),
         ("convert", "تحويل ملف", "o:convert"), ("format", "تنسيق ملف", "o:format"), ("cite", "توثيق المراجع", "o:cite"), ("similarity", "فحص التشابه", "o:sim"),
         ("slides", "عرض تقديمي", "o:pptx"), ("quiz", "أسئلة استذكار", "o:quiz"), ("cv", "عمل سيرة ذاتية", "o:cv"), ("transcribe", "تفريغ صوت أو صورة", "o:transcribe"),
+        ("numbers", "أرقام القناة", None),
         ("history", "سجل أعمالي", "o:history"), ("help", "مساعدة", "m:help"), ("report", "الإبلاغ عن مشكلة", "m:report")]
 CMD_MAP = {c: d for c, _t, d in CMDS if d}
 MENU_BOTS = {"tagropa_2026_bot", "Office_Master_2026_bot"}      # owner approved the menu button for the real bot (51081587)
@@ -4690,6 +4691,11 @@ def handle(msg):
     if text.startswith("/restore"):
         if uid != OWNER: return menu(cid)   # owner-only
         return restore_preview(cid, msg)
+    if text and not text.startswith(("/start", "/menu")):
+        try:   # أرقام القناة: قراءة من صفحة القناة العامة بس، مجانًا، وقبل أي تصنيف مدفوع. مش وسط طلب شغال
+            if ytstats.claims(text) and not (state.get(cid) or {}).get("await") and cid not in active:
+                if ytstats.handle(cid, text, send_html, store): return
+        except Exception: _elog()
     if CU.handle_msg(msg, uid, text): return
     if text.startswith("/") and not text.startswith(("/start", "/menu", "/stats", "/health")):
         if run_command(cid, text): return
