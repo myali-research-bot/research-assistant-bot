@@ -1597,8 +1597,13 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
         # المستخرج قرا الصفحة بنفسه وقال إن مفيهاش فيديو: ده دليل كافي.
         return MediaError(MESSAGES["no_media_page"], text, retry=True)
     if page_read:
-        # الصفحة اتقرت عندنا ومالقيناش ميديا، بس ده مش دليل إن مفيش فيديو (صفحات
-        # كتير بتحمّل الفيديو بجافاسكريبت). منخترعش سبب: نقول اللينك مش مدعوم.
+        # الصفحة اتقرت عندنا ومالقيناش ميديا، وده مش دليل إن مفيش فيديو (صفحات كتير
+        # بتحمّل الفيديو بجافاسكريبت). لو المنصة معروفة ومدعومة، «مش مدعوم» ادعاء غلط
+        # وبيتناقض مع نفس الرسالة اللي بتقترح المنصة دي (حصل مع لينك تيك توك) =>
+        # نقول الحقيقة: مش قادرين نوصله دلوقتي، وفيه زرار محاولة.
+        # «مش مدعوم» تفضل للمنصات اللي إحنا فعلاً مش بننزّل منها (زي X) وللينك المجهول.
+        if platform is not None and key and key != "generic" and key not in UNSUPPORTED_PLATFORMS:
+            return MediaError(MESSAGES["temporary"], text, retry=True)
         return MediaError(MESSAGES["unsupported_platform"], text)
     return MediaError(MESSAGES["unknown"], text, retry=True)
 

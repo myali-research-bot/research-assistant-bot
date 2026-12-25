@@ -231,6 +231,27 @@ chk("طلب تسجيل دخول => رسالة الحساب، من غير ما ن
 chk("ومفيش طلب لكوكيز في رسالة الحساب",
     "كوكيز" not in media.MESSAGES["login"] and "cookies" not in media.MESSAGES["login"].lower(),
     media.MESSAGES["login"])
+# منصة مدعومة (تيك توك/انستجرام/فيسبوك) + صفحة اتقرت ومفيش ميديا: «مش مدعوم» غلط
+# ومتناقض (الرسالة نفسها بتقترح المنصة دي)، والسبب الحقيقي إننا مش قادرين نوصلها دلوقتي.
+for _u in ("https://www.tiktok.com/@x/video/1", "https://www.instagram.com/p/abc/",
+           "https://www.facebook.com/watch/?v=1"):
+    _r = explain(Exception("boom"), url=_u, page_read=True)
+    chk("منصة مدعومة + صفحة مفيهاش ميديا => فشل مؤقت (%s)" % _u.split("/")[2],
+        _r.user_message == media.MESSAGES["temporary"], _r.user_message)
+    chk("منصة مدعومة + صفحة مفيهاش ميديا => فيه زرار محاولة (%s)" % _u.split("/")[2],
+        _r.retry is True, _r.retry)
+
+# لينك مش معروف: «مش مدعوم» صح — إحنا فعلاً مش عارفينه
+_unk = explain(Exception("boom"), url="https://site.test/empty", page_read=True)
+chk("لينك مش معروف + صفحة مفيهاش ميديا => «مش مدعوم»",
+    _unk.user_message == media.MESSAGES["unsupported_platform"], _unk.user_message)
+
+# X لسه «مش مدعوم» من غير زرار محاولة، حتى لو الصفحة اتقرت
+_x = explain(Exception("boom"), url="https://x.com/user/status/1", page_read=True)
+chk("لينك X + صفحة اتقرت => «مش مدعوم» من غير زرار",
+    _x.user_message == media.MESSAGES["unsupported_platform"] and _x.retry is False,
+    (_x.user_message, _x.retry))
+
 chk("صفحة مفيهاش فيديو => رسالة الصفحة",
     explain(Exception("ERROR: [Pinterest] 1: No video formats found!")).user_message
     == media.MESSAGES["no_media_page"])
@@ -257,15 +278,15 @@ chk("انستجرام لسه زي ما هو: «مفيهوش فيديو»",
 
 # صفحة اتقرت ومالقيناش فيها ميديا، والمستخرج مقالش إن مفيهاش فيديو: مش دليل كافي،
 # فمنقولش «مفيهوش فيديو» — بنقول اللينك مش مدعوم (صفحات كتير بتحمّل الفيديو بجافاسكريبت).
+# و«مش مدعوم» كمان ادعاء غلط على منصة مدعومة: العميل بيقرا «جرّب تيك توك» في نفس
+# الرسالة اللي بتقول إن تيك توك مش مدعوم. السبب الحقيقي إننا مش قادرين نوصلها دلوقتي.
 page_only = explain(Exception("no media found in html"), page_read=True)
-chk("صفحة اتقرت ومفيش ميديا: «مش مدعوم» مش «مفيهوش فيديو»",
-    page_only.user_message == media.MESSAGES["unsupported_platform"], page_only.user_message)
-chk("صفحة اتقرت ومفيش ميديا: تيك توك كمان مش بس X",
-    explain(Exception("no media found in html"),
-            url="https://www.tiktok.com/@u/video/1", page_read=True).user_message
-    == media.MESSAGES["unsupported_platform"])
-chk("ومفيش زرار محاولة على لينك مش مدعوم",
-    page_only.retry is False, page_only.retry)
+chk("صفحة اتقرت ومفيش ميديا: مش «مفيهوش فيديو»",
+    page_only.user_message != media.MESSAGES["no_media_page"], page_only.user_message)
+chk("صفحة اتقرت ومفيش ميديا على منصة مدعومة: فشل مؤقت مش «مش مدعوم»",
+    page_only.user_message == media.MESSAGES["temporary"], page_only.user_message)
+chk("ومعاها زرار محاولة",
+    page_only.retry is True, page_only.retry)
 
 # ------------------------------------------------------------------ 7) وضع الصوت بيحوّل الفيديو
 converted = []
