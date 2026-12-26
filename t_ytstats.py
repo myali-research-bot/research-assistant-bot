@@ -187,6 +187,23 @@ def t_feed():
     chk("صفحة القناة: مشاهدات الفيديو", it.get("views") == 1223, it)
     chk("صفحة القناة: عنوان الفيديو", "صلاة" in (it.get("title") or ""), it.get("title"))
 
+    # الشكل الجديد للصفحة: lockupViewModel بأرقام مختصرة ("1.1 thousand views")
+    lock = {"contents": {"a": [{"lockupViewModel": {
+        "contentId": "qVSb1-codyU", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+        "metadata": {"lockupMetadataViewModel": {"title": {"content": "قصة سيدنا موسى"},
+            "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+                {"text": {"content": "1.1"}, "accessibilityLabel": "1.1 thousand views",
+                 "leadingIcon": {"name": "PLAY_ARROW_OUTLINED"}},
+                {"text": {"content": "3d ago"}, "accessibilityLabel": "3d ago"}]}]}}}}}}]}}
+    lock_page = '<html><script>var ytInitialData = ' + json.dumps(lock, ensure_ascii=False) + ';</script></html>'
+    ytstats._recent.clear()
+    ytstats.requests.get = fake_get_factory({"feeds/videos.xml": R(503, ""), "/videos": R(200, lock_page)})
+    f = ytstats.feed()
+    it = ((f.get("items") or [{}])[0])
+    chk("شكل الصفحة الجديد (lockup) => الفيديو اتقرا", f.get("ok") is True and it.get("id") == "qVSb1-codyU", it)
+    chk("عدد مختصر «1.1 thousand» => 1100 ومعلّم إنه مقرّب",
+        it.get("views") == 1100 and it.get("abbr") is True and it.get("shown") == "1.1K", it)
+
     ytstats._recent.clear()
     ytstats.requests.get = fake_get_factory({"feeds/videos.xml": R(503, "")})
     bad = ytstats.feed()

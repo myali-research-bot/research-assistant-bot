@@ -73,6 +73,26 @@ def _num(n):
         return str(n)
 
 
+def _ascii_digits(text):
+    """أرقام الصفحة ممكن تيجي عربية (٣٠٣) أو فارسية — بنحوّلها لأرقام عادية قبل الحساب."""
+    out = []
+    for ch in str(text or ""):
+        o = ord(ch)
+        if 0x0660 <= o <= 0x0669:
+            out.append(chr(o - 0x0660 + 48))
+        elif 0x06F0 <= o <= 0x06F9:
+            out.append(chr(o - 0x06F0 + 48))
+        elif ch in ("\u066c", "\u066b", "\u060c"):
+            out.append(",")
+        else:
+            out.append(ch)
+    txt = "".join(out)
+    txt = re.sub(r"(?i)\b(?:thousand|ألف|الف|آلاف)\b", "K", txt)
+    txt = re.sub(r"(?i)\b(?:million|مليون)\b", "M", txt)
+    txt = re.sub(r"(?i)\b(?:billion|مليار)\b", "B", txt)
+    return txt
+
+
 def _count(text):
     """'3.69K subscribers' -> {'full': '3,690', 'shown': '3.69K', 'abbr': True}.
 
@@ -219,6 +239,7 @@ def _page_items(cid=None):
         return []
 
     found = []
+    lockups = []
 
     def walk(node, depth=0):
         if depth > 14:
@@ -227,6 +248,9 @@ def _page_items(cid=None):
             v = node.get("videoRenderer")
             if isinstance(v, dict):
                 found.append(v)
+            lv = node.get("lockupViewModel")
+            if isinstance(lv, dict):
+                lockups.append(lv)
             for x in node.values():
                 walk(x, depth + 1)
         elif isinstance(node, list):
@@ -251,6 +275,37 @@ def _page_items(cid=None):
         c = _count(vt) if vt else None
         items.append({"id": vid, "title": title,
                       "views": (c or {}).get("num") if isinstance(c, dict) else None,
+                      "likes": None, "published": pub or None})
+
+    if items:
+        return items
+
+    # يوتيوب بقى بيبني القايمة بـlockupViewModel (مش videoRenderer) — نفس الفيديو، شكل تاني.
+    for lv in lockups[:15]:
+        if (lv.get("contentType") or "").endswith("VIDEO") is False:
+            continue
+        vid = lv.get("contentId") or ""
+        if not re.fullmatch(r"[\w-]{11}", vid):
+            continue
+        md = ((lv.get("metadata") or {}).get("lockupMetadataViewModel") or {})
+        title = ((md.get("title") or {}).get("content") or "") if isinstance(md.get("title"), dict) else ""
+        vt, pub = "", ""
+        rows = (((md.get("metadata") or {}).get("contentMetadataViewModel") or {}).get("metadataRows") or [])
+        for row in rows if isinstance(rows, list) else []:
+            for part in (row.get("metadataParts") or []) if isinstance(row, dict) else []:
+                if not isinstance(part, dict):
+                    continue
+                txt = ((part.get("text") or {}).get("content") or "").strip()
+                icon = ((part.get("leadingIcon") or {}).get("name") or "")
+                if icon == "PLAY_ARROW_OUTLINED" or (not vt and re.fullmatch(r"[\d.,\u0660-\u0669\u06f0-\u06f9]+", txt)):
+                    vt = (part.get("accessibilityLabel") or txt).strip()
+                elif not pub and txt:
+                    pub = txt
+        c = _count(_ascii_digits(vt)) if vt else None
+        items.append({"id": vid, "title": title,
+                      "views": (c or {}).get("num") if isinstance(c, dict) else None,
+                      "abbr": bool(isinstance(c, dict) and c.get("abbr")),
+                      "shown": (c.get("shown") if isinstance(c, dict) else None),
                       "likes": None, "published": pub or None})
     return items
 
@@ -624,7 +679,8 @@ def section_reply(section, ch=None, f=None, day=None, mon=None):
             if top:
                 out.append("🔥 <b>أعلى ٣ فيديوهات</b> (من آخر ١٥ فيديو)")
                 for i, it in enumerate(top, 1):
-                    out.append(f"{i}. {_e(it.get('title') or 'فيديو')} — {_num(it['views'])} مشاهدة")
+                    shown = ("≈ " + it["shown"]) if it.get("abbr") and it.get("shown") else _num(it["views"])
+                    out.append(f"{i}. {_e(it.get('title') or 'فيديو')} — {shown} مشاهدة")
             eng = _top_likes(items)
             if eng:
                 out.append(SEP)
