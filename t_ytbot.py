@@ -207,6 +207,8 @@ def t_threads():
     bot.store.get = lambda *a, **k: None
     bot.store.put = lambda *a, **k: True
     bot.store.delete = lambda *a, **k: None
+    real_cfg = bot._report_cfg
+    bot._report_cfg = lambda: {"on": True, "hour": 0}   # التقرير اليومي مالوش علاقة بالساعة الحقيقية في الفحص
     try:
         bot._ME["user"] = "tagropa_2026_bot"          # بوت الأرقام
         bot._BK_LAST[0] = 0; bot._RPT_LAST[0] = 0
@@ -226,10 +228,47 @@ def t_threads():
         (bot.backup_now, bot.store.ON, bot.BK_HOUR, bot._broadcast, bot._notice_targets,
          bot._notice_cids, bot._flag, bot._local_file, bot.requests.post,
          bot.store.get, bot.store.put, bot.store.delete) = real
+        bot._report_cfg = real_cfg
+
+
+# ---------------------------------------------------------------- 7) رسالة «رجعت أشتغل»
+def t_boot_notice():
+    """محمد زهق من رسالة «✅ بوت الأرقام رجع يشتغل» اللي كانت بتيجي كل ما العملية تعيد
+    تشغيل نفسها (كل ~٥ ساعات) أو الرن يسلّم النوبة (كل ~٦ ساعات) — ٦ مرات في ليلة.
+    دلوقتي بوت الأرقام مابيبعتهاش بنفسه خالص، والـworkflow بيبعتها بعد وقفة حقيقية بس."""
+    chk("وقفة ١٠ دقايق هي الحد: ٢ دقيقة مش وقفة", bot.yt_boot_gap_ok(1000, 1120) is False)
+    chk("١٠ دقايق بالظبط مش وقفة", bot.yt_boot_gap_ok(1000, 1600) is False)
+    chk("١١ دقيقة وقفة حقيقية", bot.yt_boot_gap_ok(1000, 1660) is True)
+    chk("مفيش نبضة سابقة => وقفة حقيقية", bot.yt_boot_gap_ok(None, 1660) is True)
+    chk("قيمة مش رقم => وقفة حقيقية", bot.yt_boot_gap_ok("x", 1660) is True)
+
+    os.environ["YT_ONLY"] = "1"
+    SENT.clear()
+    out = bot.boot_notify()
+    chk("بوت الأرقام مايبعتش رسالة إقلاع بنفسه", out is False and texts() == [], texts())
+    os.environ.pop("YT_ONLY", None)
+    bot._ME["user"] = "tagropa_2026_bot"
+    SENT.clear()
+    out = bot.boot_notify()
+    chk("ولا حتى لما يتعرف من اسم البوت", out is False and texts() == [], texts())
+
+    # البوت الحي: مساره زي ما هو — لسه بيبعت رسالة الإقلاع
+    real = (bot.send, bot.back_notice, bot.store.ON, bot.store._get, bot.store.put)
+    bot.send = lambda cid, text: SENT.append(("sendMessage", {"text": text}))
+    bot.back_notice = lambda: False
+    bot.store.ON = True
+    bot.store._get = lambda *a, **k: (None, None)
+    bot.store.put = lambda *a, **k: True
+    try:
+        bot._ME["user"] = "Office_Master_2026_bot"
+        SENT.clear()
+        chk("البوت الحي لسه بيبعت رسالة الإقلاع", bot.boot_notify() is True and len(texts()) == 1, texts())
+    finally:
+        bot.send, bot.back_notice, bot.store.ON, bot.store._get, bot.store.put = real
 
 
 def main():
-    for fn in (t_yt_bot, t_buttons, t_other_bot, t_menu, t_callbacks, t_threads):
+    for fn in (t_yt_bot, t_buttons, t_other_bot, t_menu, t_callbacks, t_threads, t_boot_notice):
         print("\n--- " + fn.__name__)
         fn()
     print("\n%d failure(s)" % len(FAILS))

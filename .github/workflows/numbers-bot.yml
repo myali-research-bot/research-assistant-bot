@@ -80,9 +80,30 @@ jobs:
           head = os.popen("git rev-parse HEAD").read().strip()[:12]
           api = f"https://api.github.com/repos/{repo}/contents/numbers/heartbeat.json"
           h = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
-          sha = None
+          sha, prev = None, None
           r = requests.get(api, headers=h, timeout=30)
-          if r.status_code == 200: sha = r.json().get("sha")
+          if r.status_code == 200:
+              j = r.json(); sha = j.get("sha")
+              try: prev = json.loads(base64.b64decode(j.get("content") or "").decode()).get("ts")
+              except Exception: prev = None
+          # رسالة «رجعت أشتغل» بتتبعت بعد وقفة حقيقية بس (أكتر من ١٠ دقايق). البوت بيعيد
+          # تشغيل نفسه كل ~٥ ساعات والرن بيسلّم النوبة كل ~٦ ساعات — دي مش وقفات، ورسالة
+          # مع كل واحدة كانت بتوصل ٦ مرات في الليلة.
+          try:
+              gap = None if prev is None else (time.time() - float(prev))
+              if gap is None or gap > 600:
+                  kb = {"keyboard": [[{"text": "📊 الإحصائيات"}],
+                                     [{"text": "🎬 الفيديوهات"}, {"text": "👥 المتابعين"}]],
+                        "resize_keyboard": True, "is_persistent": True}
+                  requests.post(f"https://api.telegram.org/bot{bt}/sendMessage", timeout=20,
+                                data={"chat_id": os.environ.get("OWNER_ID", ""),
+                                      "text": "✅ بوت الأرقام رجع يشتغل. ابعت /start لو الأزرار مش ظاهرة تحت.",
+                                      "reply_markup": json.dumps(kb, ensure_ascii=False)})
+                  print("boot notice sent, gap:", gap)
+              else:
+                  print("boot notice skipped, gap:", round(gap))
+          except Exception as e:
+              print("boot notice error", e)
           data = {"head": head, "ts": int(time.time()), "run": os.environ.get("GITHUB_RUN_ID", "")}
           data.update(info)
           body = {"message": "numbers bot heartbeat",
