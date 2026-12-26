@@ -61,7 +61,6 @@ jobs:
           STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
           STORE_REPO: ${{ secrets.STORE_REPO }}
           T: ${{ secrets.TEST_TG_TOKEN3 }}
-          OWNER_ID: ${{ secrets.OWNER_ID }}
         run: |
           mkdir -p /tmp/hb /tmp/numbers_store
           cat > /tmp/hb/put.py <<'PY2'
