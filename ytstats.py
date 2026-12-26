@@ -22,6 +22,7 @@
     المصدر الأساسي للفيديوهات، والصفحة محاولة تانية مش أساس.
 """
 import html
+import json
 import re
 import threading
 import time
@@ -70,6 +71,26 @@ def _num(n):
         return f"{int(n):,}"
     except Exception:
         return str(n)
+
+
+def _ascii_digits(text):
+    """أرقام الصفحة ممكن تيجي عربية (٣٠٣) أو فارسية — بنحوّلها لأرقام عادية قبل الحساب."""
+    out = []
+    for ch in str(text or ""):
+        o = ord(ch)
+        if 0x0660 <= o <= 0x0669:
+            out.append(chr(o - 0x0660 + 48))
+        elif 0x06F0 <= o <= 0x06F9:
+            out.append(chr(o - 0x06F0 + 48))
+        elif ch in ("\u066c", "\u066b", "\u060c"):
+            out.append(",")
+        else:
+            out.append(ch)
+    txt = "".join(out)
+    txt = re.sub(r"(?i)\b(?:thousand|ألف|الف|آلاف)\b", "K", txt)
+    txt = re.sub(r"(?i)\b(?:million|مليون)\b", "M", txt)
+    txt = re.sub(r"(?i)\b(?:billion|مليار)\b", "B", txt)
+    return txt
 
 
 def _count(text):
@@ -188,6 +209,107 @@ def channel(target=None):
 
 
 # ------------------------------------------------------------------ the feed (last 15 videos, exact views)
+def _page_items(cid=None):
+    """آخر ١٥ فيديو من صفحة القناة نفسها (ytInitialData) — بديل الخلاصة.
+
+    خلاصة feeds/videos.xml بترجع 503 من شبكات السيرفرات أحيانًا (زي رنر GitHub)،
+    وصفحة القناة العادية بتفتح من نفس الشبكة (زي صفحة /about اللي بنقرا منها الأرقام).
+    فبدل ما زرار الفيديوهات يقع، بنقرا الفيديوهات من الصفحة.
+    """
+    if cid and str(cid).startswith("UC"):
+        path = "/channel/" + str(cid)
+    else:
+        path = _channel_path(None) or ("/channel/" + CHANNEL_ID)
+    if not path:
+        return []
+    url = "https://www.youtube.com" + path.rstrip("/") + "/videos"
+    try:
+        r = _get(url)
+    except Exception:
+        return []
+    if r.status_code >= 400:
+        return []
+    page = r.text or ""
+    m = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", page, re.S)
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(1))
+    except Exception:
+        return []
+
+    found = []
+    lockups = []
+
+    def walk(node, depth=0):
+        if depth > 14:
+            return
+        if isinstance(node, dict):
+            v = node.get("videoRenderer")
+            if isinstance(v, dict):
+                found.append(v)
+            lv = node.get("lockupViewModel")
+            if isinstance(lv, dict):
+                lockups.append(lv)
+            for x in node.values():
+                walk(x, depth + 1)
+        elif isinstance(node, list):
+            for x in node:
+                walk(x, depth + 1)
+
+    walk(data)
+    items = []
+    for v in found[:15]:
+        vid = v.get("videoId") or ""
+        if not vid:
+            continue
+        title = ""
+        t = v.get("title") or {}
+        runs = t.get("runs") if isinstance(t, dict) else None
+        if isinstance(runs, list) and runs:
+            title = (runs[0] or {}).get("text") or ""
+        elif isinstance(t, dict):
+            title = t.get("simpleText") or ""
+        vt = ((v.get("viewCountText") or {}).get("simpleText") or "") if isinstance(v.get("viewCountText"), dict) else ""
+        pub = ((v.get("publishedTimeText") or {}).get("simpleText") or "") if isinstance(v.get("publishedTimeText"), dict) else ""
+        c = _count(vt) if vt else None
+        items.append({"id": vid, "title": title,
+                      "views": (c or {}).get("num") if isinstance(c, dict) else None,
+                      "likes": None, "published": pub or None})
+
+    if items:
+        return items
+
+    # يوتيوب بقى بيبني القايمة بـlockupViewModel (مش videoRenderer) — نفس الفيديو، شكل تاني.
+    for lv in lockups[:15]:
+        if (lv.get("contentType") or "").endswith("VIDEO") is False:
+            continue
+        vid = lv.get("contentId") or ""
+        if not re.fullmatch(r"[\w-]{11}", vid):
+            continue
+        md = ((lv.get("metadata") or {}).get("lockupMetadataViewModel") or {})
+        title = ((md.get("title") or {}).get("content") or "") if isinstance(md.get("title"), dict) else ""
+        vt, pub = "", ""
+        rows = (((md.get("metadata") or {}).get("contentMetadataViewModel") or {}).get("metadataRows") or [])
+        for row in rows if isinstance(rows, list) else []:
+            for part in (row.get("metadataParts") or []) if isinstance(row, dict) else []:
+                if not isinstance(part, dict):
+                    continue
+                txt = ((part.get("text") or {}).get("content") or "").strip()
+                icon = ((part.get("leadingIcon") or {}).get("name") or "")
+                if icon == "PLAY_ARROW_OUTLINED" or (not vt and re.fullmatch(r"[\d.,\u0660-\u0669\u06f0-\u06f9]+", txt)):
+                    vt = (part.get("accessibilityLabel") or txt).strip()
+                elif not pub and txt:
+                    pub = txt
+        c = _count(_ascii_digits(vt)) if vt else None
+        items.append({"id": vid, "title": title,
+                      "views": (c or {}).get("num") if isinstance(c, dict) else None,
+                      "abbr": bool(isinstance(c, dict) and c.get("abbr")),
+                      "shown": (c.get("shown") if isinstance(c, dict) else None),
+                      "likes": None, "published": pub or None})
+    return items
+
+
 def feed(channel_id=None):
     """The channel's public feed: last 15 videos with exact view counts and publish time."""
 
@@ -199,7 +321,10 @@ def feed(channel_id=None):
         except Exception:
             return {"ok": False, "why": "الخلاصة مفتحتش (شبكة)"}
         if r.status_code >= 400:
-            return {"ok": False, "why": f"الخلاصة رجّعت {r.status_code}"}
+            alt = _page_items(cid)      # الخلاصة اترفضت من شبكة السيرفر: نقرا صفحة القناة
+            if alt:
+                return {"ok": True, "items": alt, "read_ts": time.time(), "via": "page"}
+            return {"ok": False, "why": f"الخلاصة رجّعت {r.status_code} والصفحة مفيهاش فيديوهات"}
         items = []
         for e in (r.text or "").split("<entry>")[1:]:
             vid = re.search(r"<yt:videoId>([^<]+)</yt:videoId>", e)
@@ -215,6 +340,9 @@ def feed(channel_id=None):
                           "likes": int(likes.group(1)) if likes else None,
                           "published": pub.group(1).strip() if pub else None})
         if not items:
+            alt = _page_items(cid)
+            if alt:
+                return {"ok": True, "items": alt, "read_ts": time.time(), "via": "page"}
             return {"ok": False, "why": "الخلاصة رجعت فاضية"}
         return {"ok": True, "items": items, "read_ts": time.time()}
 
@@ -368,7 +496,7 @@ def channel_reply(res=None, f=None, day=None):
         out.append(SEP)
         out.append("📈 <b>النهاردة</b>")
         if day.get("first"):
-            out.append("أول قراءة — مفيش يوم سابق محفوظ للمقارنة")
+            out.append("أول قراءة — سجّلت قراية النهاردة · الفرق يظهر من بكرة")
         else:
             out.append(f"➕ مشتركين · {_signed(day.get('subs'), day.get('subs_approx'))}")
             out.append(f"👁 مشاهدات · {_signed(day.get('views'))}")
@@ -471,7 +599,7 @@ def monthly(store):
 def _monthly_lines(mon):
     out = ["📅 <b>الشهر ده مقابل اللي فات</b>"]
     if mon is None:
-        return out + ["محتاج بيانات شهرين"]
+        return out + ["بدأنا نسجّل من النهاردة · الفرق الشهري يظهر بعد شهرين بيانات"]
     a = "≈ " if mon.get("subs_abbr") else ""
     out.append(f"({mon['cur_label']} مقابل {mon['prev_label']} كامل)")
     for label, key, emo, sign in (("مشتركين", "subs", "👥", a), ("مشاهدات", "views", "👁", "")):
@@ -490,7 +618,7 @@ def _today_lines(day, subs_only=False):
     if day is None:
         return out + ["مش متاح دلوقتي"]
     if day.get("first"):
-        return out + ["أول قراءة — مفيش يوم سابق محفوظ للمقارنة"]
+        return out + ["أول قراءة — سجّلت قراية النهاردة · الفرق يظهر من بكرة"]
     out.append(f"➕ مشتركين · {_signed(day.get('subs'), day.get('subs_approx'))}")
     if not subs_only:
         out.append(f"👁 مشاهدات · {_signed(day.get('views'))}")
@@ -551,7 +679,8 @@ def section_reply(section, ch=None, f=None, day=None, mon=None):
             if top:
                 out.append("🔥 <b>أعلى ٣ فيديوهات</b> (من آخر ١٥ فيديو)")
                 for i, it in enumerate(top, 1):
-                    out.append(f"{i}. {_e(it.get('title') or 'فيديو')} — {_num(it['views'])} مشاهدة")
+                    shown = ("≈ " + it["shown"]) if it.get("abbr") and it.get("shown") else _num(it["views"])
+                    out.append(f"{i}. {_e(it.get('title') or 'فيديو')} — {shown} مشاهدة")
             eng = _top_likes(items)
             if eng:
                 out.append(SEP)

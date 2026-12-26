@@ -4,17 +4,20 @@ TOKEN = os.environ.get("STORE_TOKEN", "").strip(); REPO = os.environ.get("STORE_
 API = f"https://api.github.com/repos/{REPO}/contents/"
 H = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
 # Test bot only: no private repo in that workflow, so a local folder stands in for it (same functions, same semantics, lives for the run).
+# Optional: keep one bot's files on their own branch of the same private repo (main stays the live bot's files).
+BRANCH = os.environ.get("STORE_BRANCH", "").strip()
 LOCAL = (not (TOKEN and REPO)) and os.environ.get("NO_SELF_UPDATE", "").strip() == "1"
 LDIR = os.environ.get("STORE_LOCAL_DIR", "/tmp/teststore")
 ON = bool(TOKEN and REPO) or LOCAL
 def _lp(path): return os.path.join(LDIR, path)
+def _q(path): return path + (("?ref=" + BRANCH) if BRANCH else "")
 _lock = threading.Lock(); _sha = {}
 _plocks = {}
 def _pl(path):
     """One lock per file: slow GitHub calls on one file never block reads or writes of another."""
     with _lock: return _plocks.setdefault(path, threading.Lock())
 def _get(path):
-    r = requests.get(API + path, headers=H, timeout=30)
+    r = requests.get(API + _q(path), headers=H, timeout=30)
     if r.status_code == 404: return None, None
     r.raise_for_status(); j = r.json(); c = j.get("content") or ""
     if not c.strip() and j.get("size", 0) > 0 and j.get("git_url"):   # contents API leaves big files (over 1 MB) empty: read the blob instead, never mistake that for "no data"
@@ -62,6 +65,7 @@ def put(path, data):
         except Exception: return False
     with _pl(path):
         body = {"message": "state", "content": base64.b64encode(json.dumps(data, ensure_ascii=False).encode()).decode()}
+        if BRANCH: body["branch"] = BRANCH
         for _ in range(3):
             try:
                 if path not in _sha:
@@ -82,7 +86,9 @@ def delete(path):
     with _pl(path):
         try:
             _, s = _get(path)
-            if s: requests.delete(API + path, headers=H, json={"message": "done", "sha": s}, timeout=30)
+            dbody = {"message": "done", "sha": s}
+            if BRANCH: dbody["branch"] = BRANCH
+            if s: requests.delete(API + path, headers=H, json=dbody, timeout=30)
             _sha.pop(path, None)
         except Exception: pass
 def listdir(prefix, strict=False):
@@ -98,7 +104,7 @@ def listdir(prefix, strict=False):
         except Exception: pass
         return out
     try:
-        r = requests.get(API + prefix, headers=H, timeout=30)
+        r = requests.get(API + _q(prefix), headers=H, timeout=30)
         if r.status_code == 404: return []
         if r.status_code != 200:
             if strict: raise RuntimeError("store list failed %s %s" % (prefix, r.status_code))
@@ -148,6 +154,7 @@ def create(path, data):
         except Exception: return False
     with _pl(path):
         body = {"message": "ledger", "content": base64.b64encode(json.dumps(data, ensure_ascii=False).encode()).decode()}
+        if BRANCH: body["branch"] = BRANCH
         for _ in range(3):
             try:
                 r = requests.put(API + path, headers=H, json=body, timeout=40)

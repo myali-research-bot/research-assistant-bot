@@ -17,6 +17,7 @@ What this suite protects:
   كمان: أي صفحة مش موجودة / بتحوّل لتسجيل دخول / من غير أرقام => «مش متاح دلوقتي»،
   و«عدل الأرقام في يوتيوب» و«لخص الفيديو ده» مايتخطفوش من مسارهم العادي.
 """
+import json
 import os
 import sys
 
@@ -148,6 +149,17 @@ def t_channel():
     chk("consent redirect => not available", ytstats.channel().get("ok") is False)
 
 
+_PAGE_DATA = {"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"richGridRenderer": {"contents": [
+    {"richItemRenderer": {"content": {"videoRenderer": {
+        "videoId": "MJG0SQYWl8k", "title": {"runs": [{"text": "صلاة الجمعة"}]},
+        "viewCountText": {"simpleText": "1,223 views"}, "publishedTimeText": {"simpleText": "قبل ٣ أسابيع"}}}}},
+    {"richItemRenderer": {"content": {"videoRenderer": {
+        "videoId": "mCi_JKyTZtQ", "title": {"runs": [{"text": "الخشوع في الصلاة"}]},
+        "viewCountText": {"simpleText": "431,097 views"}}}}},
+]}}}}]}}}
+PAGE_VIDEOS = '<html><script>var ytInitialData = ' + json.dumps(_PAGE_DATA, ensure_ascii=False) + ';</script></html>'
+
+
 # ---------------------------------------------------------------- 3) the feed
 def t_feed():
     ytstats._recent.clear()
@@ -163,6 +175,40 @@ def t_feed():
     ytstats._recent.clear()
     ytstats.requests.get = fake_get_factory({"feeds/videos.xml": R(200, "<feed></feed>")})
     chk("empty feed => not available", ytstats.feed().get("ok") is False)
+
+    # الخلاصة بترجع 503 من شبكات السيرفرات (حصل مع محمد: زرار الفيديوهات قال «الخلاصة رجعت 503»).
+    # صفحة القناة نفسها بتفتح من نفس الشبكة، فبنقرا الفيديوهات منها بدل ما الزرار يقع.
+    ytstats._recent.clear()
+    ytstats.requests.get = fake_get_factory({"feeds/videos.xml": R(503, ""), "/videos": R(200, PAGE_VIDEOS)})
+    f = ytstats.feed()
+    chk("خلاصة 503 => فيديوهات من صفحة القناة", f.get("ok") is True and f.get("via") == "page", f)
+    chk("صفحة القناة: عدد الفيديوهات", len(f.get("items") or []) == 2, f.get("items"))
+    it = (f.get("items") or [{}])[0]
+    chk("صفحة القناة: مشاهدات الفيديو", it.get("views") == 1223, it)
+    chk("صفحة القناة: عنوان الفيديو", "صلاة" in (it.get("title") or ""), it.get("title"))
+
+    # الشكل الجديد للصفحة: lockupViewModel بأرقام مختصرة ("1.1 thousand views")
+    lock = {"contents": {"a": [{"lockupViewModel": {
+        "contentId": "qVSb1-codyU", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+        "metadata": {"lockupMetadataViewModel": {"title": {"content": "قصة سيدنا موسى"},
+            "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+                {"text": {"content": "1.1"}, "accessibilityLabel": "1.1 thousand views",
+                 "leadingIcon": {"name": "PLAY_ARROW_OUTLINED"}},
+                {"text": {"content": "3d ago"}, "accessibilityLabel": "3d ago"}]}]}}}}}}]}}
+    lock_page = '<html><script>var ytInitialData = ' + json.dumps(lock, ensure_ascii=False) + ';</script></html>'
+    ytstats._recent.clear()
+    ytstats.requests.get = fake_get_factory({"feeds/videos.xml": R(503, ""), "/videos": R(200, lock_page)})
+    f = ytstats.feed()
+    it = ((f.get("items") or [{}])[0])
+    chk("شكل الصفحة الجديد (lockup) => الفيديو اتقرا", f.get("ok") is True and it.get("id") == "qVSb1-codyU", it)
+    chk("عدد مختصر «1.1 thousand» => 1100 ومعلّم إنه مقرّب",
+        it.get("views") == 1100 and it.get("abbr") is True and it.get("shown") == "1.1K", it)
+
+    ytstats._recent.clear()
+    ytstats.requests.get = fake_get_factory({"feeds/videos.xml": R(503, "")})
+    bad = ytstats.feed()
+    chk("خلاصة 503 والصفحة مفيهاش فيديوهات => رسالة واضحة",
+        bad.get("ok") is False and "503" in (bad.get("why") or ""), bad)
 
 
 # ---------------------------------------------------------------- 4) one video
@@ -354,8 +400,8 @@ def t_sections():
         and "🎬 الفيديوهات · 67" in st, st)
     chk("stats section has النهاردة", "📈 <b>النهاردة</b>" in st, st)
     chk("stats section has no videos ranking", "أعلى ٣" not in st and "تفاعل" not in st, st)
-    chk("stats section says it needs two months when there is no history",
-        "محتاج بيانات شهرين" in st, st)
+    chk("stats section says when the monthly diff will show (not a failure)",
+        "الفرق الشهري يظهر بعد شهرين بيانات" in st and "محتاج بيانات" not in st, st)
 
     v = ytstats.section_reply("videos", None, f, None)
     chk("videos section header", v.split("\n")[0] == "🎬 الفيديوهات", v)

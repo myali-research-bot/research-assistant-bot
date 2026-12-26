@@ -194,7 +194,7 @@ def t_threads():
     hits = []
     real = (bot.backup_now, bot.store.ON, bot.BK_HOUR, bot._broadcast, bot._notice_targets,
             bot._notice_cids, bot._flag, bot._local_file, bot.requests.post,
-            bot.store.get, bot.store.put, bot.store.delete)
+            bot.store.get, bot.store.put, bot.store.delete, bot._report_cfg)
     bot.backup_now = lambda: hits.append("backup")
     bot.store.ON = True
     bot.BK_HOUR = 0
@@ -217,6 +217,8 @@ def t_threads():
         chk("the numbers bot runs no backup, no daily report and no handover",
             hits == [] and texts() == [], (hits, texts()))
 
+        real_cfg = bot._report_cfg
+        bot._report_cfg = lambda: {"on": True, "hour": 0}   # الساعة مش جزء من الاختبار: قبل ٩ الصبح التقرير مابيتبعتش
         bot._ME["user"] = "Office_Master_2026_bot"    # البوت الحي: نفس النداءات لازم توصل لمساراتها
         bot._BK_LAST[0] = 0; bot._RPT_LAST[0] = 0
         SENT.clear(); hits.clear()
@@ -225,7 +227,7 @@ def t_threads():
             hits.count("backup") == 1 and hits.count("broadcast") == 1 and len(texts()) >= 1,
             (hits, texts()[:2]))
     finally:
-        (bot.backup_now, bot.store.ON, bot.BK_HOUR, bot._broadcast, bot._notice_targets,
+        (bot.backup_now, bot.store.ON, bot.BK_HOUR, bot._broadcast, bot._notice_targets, bot._report_cfg,
          bot._notice_cids, bot._flag, bot._local_file, bot.requests.post,
          bot.store.get, bot.store.put, bot.store.delete) = real
         bot._report_cfg = real_cfg
