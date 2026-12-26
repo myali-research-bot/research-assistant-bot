@@ -5334,6 +5334,33 @@ def handover_check():
                 time.sleep(3); r2 = requests.post(f"https://api.github.com/repos/{repo}/actions/runs/{rid}/cancel", headers=h, timeout=30)
                 print("handover cancel", r2.status_code, flush=True); time.sleep(120)
         except Exception: _elog()
+YT_BOOT_GAP = 600      # ثانية: أقل من كده يبقى restart عادي، مش وقفة تستاهل رسالة
+
+
+def yt_boot_gap_ok(last_ts, now=None):
+    """True يعني فيه وقفة حقيقية (أكتر من ١٠ دقايق) — ساعتها بس تستاهل رسالة «رجعت أشتغل»."""
+    now = time.time() if now is None else now
+    try: last = float(last_ts)
+    except (TypeError, ValueError): return True
+    return (now - last) > YT_BOOT_GAP
+
+
+def boot_notify():
+    """رسالة الإقلاع للبوت الحي. بوت الأرقام مابيبعتهاش بنفسه: الـworkflow هو اللي شايف
+    النبضة الأخيرة في الستور، فبيبعت بعد وقفة حقيقية بس — مش مع كل restart عادي
+    (البوت بيعيد تشغيل نفسه كل ~٥ ساعات، والرن بيسلّم النوبة كل ~٦ ساعات)."""
+    try:
+        if yt_only(): return False
+        _noted = back_notice()
+        _bt, _ = store._get("boot.txt") if store.ON else (None, None)
+        if not _noted and time.time() - float(_bt or 0) > 1800:
+            send(OWNER, "✅ البوت رجع يشتغل بعد تحديث. لو كان عندك طلب وقف، ابعته تاني من الأول.")
+            if store.ON: store.put("boot.txt", str(time.time()))
+            return True
+    except Exception: _elog()
+    return False
+
+
 def back_notice():
     """Runs at boot: tell the owner the update finished (only when an update notice was announced before)."""
     f = _flag()
@@ -5452,17 +5479,7 @@ def main():
         if store.ON: store.put("build.json", {"head": (HEAD0 or "")[:12], "ts": int(time.time())})
     except Exception: _elog()
     setup_menu()
-    try:   # boot notice, throttled to once per 30 min via the store
-        _noted = back_notice()
-        _bt, _ = store._get("boot.txt") if store.ON else (None, None)
-        if not _noted and time.time() - float(_bt or 0) > 1800:
-            if yt_only():
-                # بوت الأرقام: الرسالة بأزرار الأرقام، عشان تليجرام يستبدل الكيبورد القديم فورًا
-                send_yt(OWNER, "✅ بوت الأرقام رجع يشتغل. ابعت /start لو الأزرار مش ظاهرة تحت.")
-            else:
-                send(OWNER, "✅ البوت رجع يشتغل بعد تحديث. لو كان عندك طلب وقف، ابعته تاني من الأول.")
-            if store.ON: store.put("boot.txt", str(time.time()))
-    except Exception: pass
+    boot_notify()
     _states_preload()
     try: ob_recover(True)   # a broadcast cut off by a restart: nothing is sent, the owner is asked
     except Exception: _elog()
