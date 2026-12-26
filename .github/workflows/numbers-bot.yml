@@ -9,7 +9,8 @@ name: numbers-bot
 #
 # النبضة: كل ٥ دقايق بيكتب numbers/heartbeat.json في الستور (وقت + كوميت + حالة الويب هوك)
 # عشان يبقى فيه دليل من بره إن البوت شغال، ومن غير ما البوت نفسه يلمس ستور البوت الحي
-# (البوت بيتشغّل بـenv -u STORE_TOKEN، فبيستخدم ستور محلي).
+# بوت الأرقام بيستخدم نفس الستور الخاص بس على برانش لوحده (STORE_BRANCH=numbers)،
+# فبيحفظ سنابشوت الأرقام بين الرنز من غير ما يلمس ملفات البوت الحي على main.
 
 on:
   workflow_dispatch:
@@ -54,8 +55,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           YT_ONLY: "1"
-          # ستور محلي للبوت نفسه: مايكتبش في ستور البوت الحي خالص
+          # ستور خاص بالبوت نفسه: برانش لوحده في نفس الستور الخاص، ملفات البوت الحي ما تتلمسش
           NO_SELF_UPDATE: "1"
+          STORE_BRANCH: numbers
           STORE_LOCAL_DIR: /tmp/numbers_store
           GH_TOKEN: ${{ github.token }}
           STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
@@ -99,8 +101,8 @@ jobs:
             _sha=$(git rev-parse --short HEAD 2>/dev/null || echo "?")
             _t0=$SECONDS
             echo "starting numbers bot on $_sha"
-            # من غير STORE_TOKEN: البوت بيستخدم الستور المحلي بس
-            timeout $((end-SECONDS)) env -u STORE_TOKEN -u STORE_REPO python -u bot.py || true
+            # الستور على برانش numbers: السنابشوت بيفضل بين الرنز، والبوت الحي على main مايتأثرش
+            timeout $((end-SECONDS)) python -u bot.py || true
             # لو البوت وقع بسرعة (توكن غلط أو تصادم) مايلفّش في لوب كل ثانيتين
             if [ $((SECONDS-_t0)) -lt 60 ]; then echo "bot.py exited fast, waiting a minute"; sleep 60; else echo "bot.py exited, restarting"; sleep 2; fi
           done
