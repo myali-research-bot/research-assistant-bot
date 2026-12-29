@@ -246,32 +246,36 @@ _unk = explain(Exception("boom"), url="https://site.test/empty", page_read=True)
 chk("لينك مش معروف + صفحة مفيهاش ميديا => «مش مدعوم»",
     _unk.user_message == media.MESSAGES["unsupported_platform"], _unk.user_message)
 
-# X لسه «مش مدعوم» من غير زرار محاولة، حتى لو الصفحة اتقرت
+# X منصة مدعومة: فشل استخراجها فشل مؤقت بزرار محاولة، مش طريق مسدود
 _x = explain(Exception("boom"), url="https://x.com/user/status/1", page_read=True)
-chk("لينك X + صفحة اتقرت => «مش مدعوم» من غير زرار",
-    _x.user_message == media.MESSAGES["unsupported_platform"] and _x.retry is False,
+chk("لينك X + صفحة اتقرت => فشل مؤقت مش «مش مدعوم»",
+    _x.user_message == media.MESSAGES["temporary"] and _x.retry is True,
     (_x.user_message, _x.retry))
 
 chk("صفحة مفيهاش فيديو => رسالة الصفحة",
     explain(Exception("ERROR: [Pinterest] 1: No video formats found!")).user_message
     == media.MESSAGES["no_media_page"])
 
-# منصة مش مدعومة (X/تويتر): الرسالة تقول «مش مدعوم»، مش «مفيهوش فيديو» — العميل شاف
-# «اللينك مفيهوش فيديو» على لينك فيه فيديو، وده بيخليه يدوّر على السبب الغلط.
-def explain_x(error):
+# X منصة مدعومة (البوت بينزّل منها فعلًا)، فمش مسموح نقول للعميل إنها «مش مدعومة»
+# ولا نوريه طريق مسدود: لينك X فاشل ياخد رسالة «مش قادر أوصل للفيديو دلوقتي»
+# وزرار محاولة — نفس اللي بياخده تيك توك وإنستجرام على فشل الشبكة.
+def explain_x(error, page_read=True):
     url = "https://x.com/user/status/1"
-    return media._explain(error, platforms.detect(url), url, SET)
+    return media._explain(error, platforms.detect(url), url, SET, page_read=page_read)
 
 
-x_err = explain_x(Exception("ERROR: No video formats found!"))
-chk("لينك X: رسالة «مش مدعوم» مش «مفيهوش فيديو»",
-    x_err.user_message == media.MESSAGES["unsupported_platform"], x_err.user_message)
-chk("لينك X: من غير زرار «جرّب تاني» (مفيش فايدة منه)",
-    x_err.retry is False, x_err.retry)
-chk("لينك X: الرسالة بتقترح منصات مدعومة",
-    "تيك توك" in x_err.user_message and "انستجرام" in x_err.user_message, x_err.user_message)
+x_err = explain_x(Exception("boom"))
+chk("لينك X: مش «مش مدعوم» (البوت بينزّل من إكس)",
+    x_err.user_message != media.MESSAGES["unsupported_platform"], x_err.user_message)
+chk("لينك X: فشل مؤقت زي تيك توك وإنستجرام",
+    x_err.user_message == media.MESSAGES["temporary"], x_err.user_message)
+chk("لينك X: فيه زرار «جرّب تاني»",
+    x_err.retry is True, x_err.retry)
+chk("لينك X + المستخرج قال «مفيش صيغ» => فشل مؤقت، مش «مفيهوش فيديو»",
+    explain_x(Exception("ERROR: No video formats found!")).user_message == media.MESSAGES["temporary"],
+    explain_x(Exception("ERROR: No video formats found!")).user_message)
 chk("لينك X: مفيش ادعاء إن الصفحة مفيهاش فيديو",
-    x_err.user_message != media.MESSAGES["no_media_page"])
+    explain_x(Exception("ERROR: No video formats found!")).user_message != media.MESSAGES["no_media_page"])
 chk("انستجرام لسه زي ما هو: «مفيهوش فيديو»",
     explain(Exception("ERROR: No video formats found!")).user_message
     == media.MESSAGES["no_media_page"])
