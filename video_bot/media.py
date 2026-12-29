@@ -94,8 +94,11 @@ MESSAGES = {
 }
 
 
-# منصات معروفة بس مش مدعومة للتنزيل: رسالتها «مش مدعوم»، مش «مفيهوش فيديو».
-UNSUPPORTED_PLATFORMS = frozenset({"x"})
+# منصات بننزّل منها فعلًا، بس مستخرجها بيرجّع «مفيش صيغ» على لينكات فيها فيديو
+# (إكس بتحجب سيرفرات زي سيرفر البوت). يعني «مفيش صيغ» منها مش دليل، فالفشل بياخد
+# رسالة «مش قادر أوصل للفيديو دلوقتي» بزرار محاولة — مش «مش مدعوم» (البوت بينزّل من
+# إكس فعلًا) ومش «الصفحة مفيهاش فيديو» (ادعاء ممكن يكون غلط).
+UNRELIABLE_NO_MEDIA = frozenset({"x"})
 
 
 class TooLarge(MediaError):
@@ -1589,10 +1592,10 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
             return MediaError(MESSAGES["youtube_blocked"], text)
         return MediaError(MESSAGES["login"], text)
     key = str(getattr(platform, "key", "") or "")
-    if (page_read or _no_video_formats(error)) and key in UNSUPPORTED_PLATFORMS:
-        # منصة إحنا مش بننزّل منها: «مفيهوش فيديو» ادعاء غلط — اللينك ممكن يكون فيه
-        # فيديو إحنا بس مش قادرين نوصله. بنقول الحقيقة ونقترح البدائل.
-        return MediaError(MESSAGES["unsupported_platform"], text)
+    if _no_video_formats(error) and key in UNRELIABLE_NO_MEDIA:
+        # المستخرج قال «مفيش صيغ» على منصة بننزّل منها فعلًا: ده مش دليل إن اللينك
+        # مفيهوش فيديو. بنقول اللي نعرفه: مش قادرين نوصله دلوقتي، وفيه محاولة.
+        return MediaError(MESSAGES["temporary"], text, retry=True)
     if _no_video_formats(error):
         # المستخرج قرا الصفحة بنفسه وقال إن مفيهاش فيديو: ده دليل كافي.
         return MediaError(MESSAGES["no_media_page"], text, retry=True)
@@ -1601,8 +1604,8 @@ def _explain(error: Exception | None, platform: Platform | None, url: str, setti
         # بتحمّل الفيديو بجافاسكريبت). لو المنصة معروفة ومدعومة، «مش مدعوم» ادعاء غلط
         # وبيتناقض مع نفس الرسالة اللي بتقترح المنصة دي (حصل مع لينك تيك توك) =>
         # نقول الحقيقة: مش قادرين نوصله دلوقتي، وفيه زرار محاولة.
-        # «مش مدعوم» تفضل للمنصات اللي إحنا فعلاً مش بننزّل منها (زي X) وللينك المجهول.
-        if platform is not None and key and key != "generic" and key not in UNSUPPORTED_PLATFORMS:
+        # «مش مدعوم» تفضل للينك المجهول بس — كل منصة معروفة عندنا مدعومة.
+        if platform is not None and key and key != "generic":
             return MediaError(MESSAGES["temporary"], text, retry=True)
         return MediaError(MESSAGES["unsupported_platform"], text)
     return MediaError(MESSAGES["unknown"], text, retry=True)
